@@ -116,6 +116,10 @@ node tooling/watch.mjs     # 监听 client/，保存即构建（DSH 热替换）
 - 引用结果包含 import 与声明本身；注释内命中会标记（名称级）。
 - 保存统一写 UTF-8；超过 8000 行的文件只读。
 
+### 收录声明
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
 ### 安装
 
 从 GitHub 安装（Desktop / Web profile 二选一）：
@@ -248,6 +252,10 @@ node tooling/watch.mjs     # watch client/, rebuild on save (DSH hot swap)
 - Mirrored modules (multiple copies of the same module in one repository) contain duplicate declarations; the copy nearest to the current file wins.
 - Reference results include imports and the declaration itself; comment hits are marked (name-level engine).
 - Saving always writes UTF-8; files over 8000 lines are read-only.
+
+### Listing authorization
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display plugin information on that site.
 
 ### Installation
 
