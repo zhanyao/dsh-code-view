@@ -21,7 +21,8 @@
     "docs",
     "icon.svg",
     "README.md",
-    "tooling"
+    "tooling",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
@@ -38,5 +39,28 @@
   "scripts": {
     "build": "node tooling/build.mjs",
     "watch": "node tooling/watch.mjs"
+  },
+  "license": "MIT",
+  "author": "zhanyao",
+  "homepage": "https://github.com/zhanyao/dsh-code-view",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhanyao/dsh-code-view.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zhanyao/dsh-code-view/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "code-viewer",
+    "java",
+    "ide",
+    "navigation",
+    "mybatis"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
   }
 }

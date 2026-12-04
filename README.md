@@ -118,14 +118,20 @@ node tooling/watch.mjs     # 监听 client/，保存即构建（DSH 热替换）
 
 ### 安装
 
-**Plugins → Add plugin** 选择本目录，或从 git 安装：
+从 GitHub 安装（Desktop / Web profile 二选一）：
 
 ```powershell
-git clone https://github.com/zhanyao/dsh-code-view.git
-dsh plugin add link:<本地路径>
+dsh plugin --profile desktop add git+https://github.com/zhanyao/dsh-code-view.git
+dsh plugin --profile web add git+https://github.com/zhanyao/dsh-code-view.git
 ```
 
-也可以使用 `plugin_manager install_bundle`。
+本地开发时也可以用 **Plugins → Add plugin** 选择本目录，或：
+
+```powershell
+dsh plugin --profile desktop add link:<本地绝对路径>
+```
+
+安装后在会话顶部「代码」标签使用。
 
 ---
 
@@ -245,11 +251,17 @@ node tooling/watch.mjs     # watch client/, rebuild on save (DSH hot swap)
 
 ### Installation
 
-Use **Plugins → Add plugin** and pick this directory, or install it from git:
+Install from GitHub (choose the Desktop or Web profile):
 
 ```powershell
-git clone https://github.com/zhanyao/dsh-code-view.git
-dsh plugin add link:<absolute path to the checkout>
+dsh plugin --profile desktop add git+https://github.com/zhanyao/dsh-code-view.git
+dsh plugin --profile web add git+https://github.com/zhanyao/dsh-code-view.git
 ```
 
-You can also install it from the DSH Plugins page or with `plugin_manager install_bundle`.
+For local development use **Plugins → Add plugin** and pick this directory, or:
+
+```powershell
+dsh plugin --profile desktop add link:<absolute path to the checkout>
+```
+
+After installation, open the **Code** tab at the top of a conversation.
