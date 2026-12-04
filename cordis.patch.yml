@@ -1,0 +1,20 @@
+# dsh-code-view bundle patch: one host row owning the read-only file routes.
+# The client half is discovered from package.json `dsh.client`; the row only
+# needs to be mounted for the browser module graph to include it.
+#
+# No project root is configured here on purpose: the page asks the user to pick
+# a folder, and that choice is remembered under $DSH_HOME/code-view/roots.json.
+- insert:
+    - id: code-view
+      name: dsh-code-view
+      config:
+        # Directory names skipped by the tree and by the index.
+        exclude:
+          - target
+          - logs
+          - archives
+          - node_modules
+          - .git
+          - .idea
+        # Refuse files larger than this (bytes).
+        maxFileBytes: 8388608

@@ -1,0 +1,2409 @@
+/**
+ * dsh-code-view — browser half.
+ *
+ * IDEA-style page: project tree, file tabs, Java highlighting, Ctrl+Click
+ * definition jumps, references, outline, quick open, breadcrumbs.
+ *
+ * `tooling/build.mjs` wraps this file in the loader envelope and stamps the
+ * build id into `__BUILD_ID__`; `tooling/watch.mjs` rebuilds on save.
+ */
+
+const React = require('react')
+const h = React.createElement
+
+const PANEL_ID = 'code-view'
+const NS = 'codeView'
+const BUILD = '__BUILD_ID__'
+const API = '/code-view'
+
+const DELEGATED_EXTENSIONS = new Set(['md', 'markdown', 'doc', 'docx', 'ppt', 'pptx', 'pdf', 'xlsx', 'xls', 'csv', 'tsv', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg'])
+
+
+const KEYWORDS = new Set([
+  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'const',
+  'continue', 'default', 'do', 'double', 'else', 'enum', 'extends', 'final', 'finally', 'float',
+  'for', 'goto', 'if', 'implements', 'import', 'instanceof', 'int', 'interface', 'long', 'native',
+  'new', 'package', 'private', 'protected', 'public', 'return', 'short', 'static', 'strictfp',
+  'super', 'switch', 'synchronized', 'this', 'throw', 'throws', 'transient', 'try', 'void',
+  'volatile', 'while', 'true', 'false', 'null', 'record', 'sealed', 'permits', 'yield', 'var',
+  'non-sealed',
+])
+
+const DICT = {
+  zh: {
+    panel: '代码', title: '代码', project: '项目',
+    emptyTitle: '打开一个文件',
+    emptyHint: '从左侧项目树选择，或使用快速打开',
+    emptyKeys: [['Ctrl+P', '快速打开'], ['Ctrl+Click', '跳转定义'], ['Shift+F12', '查找引用'], ['Ctrl+Shift+F', '全项目搜索']],
+    loading: '加载中…', close: '关闭', refresh: '刷新', collapse: '折叠全部', lines: '行',
+    searchPlaceholder: '按文件名搜索…', noResult: '没有匹配的文件', quickOpen: '快速打开',
+    outline: '大纲', references: '引用', candidates: '选择声明', noDefinition: '这里没有可跳转的定义',
+    noReferences: '没有找到引用', indexBuilding: '索引中', indexReady: '索引就绪',
+    failed: '加载失败', symbols: '个符号', files: '个文件',
+    openedPreview: '已在右侧预览打开',
+    findPlaceholder: '在当前文件中查找', findPrev: '上一个', findNext: '下一个',
+    caseSensitive: '区分大小写', searching: '搜索中…', searchHint: '输入至少 2 个字符',
+    noCursor: '先把光标放在标识符上（或 Ctrl+Click 一次）',
+    noRoot: '还没有选择项目目录', openFolder: '打开项目目录', pickerTitle: '选择项目目录',
+    choose: '打开此目录', cancel: '取消', up: '上一级',
+  },
+  en: {
+    panel: 'Code', title: 'Code', project: 'Project',
+    emptyTitle: 'Open a file',
+    emptyHint: 'Pick one from the project tree, or use quick open',
+    emptyKeys: [['Ctrl+P', 'Quick open'], ['Ctrl+Click', 'Go to definition'], ['Shift+F12', 'Find references']],
+    loading: 'Loading…', close: 'Close', refresh: 'Refresh', collapse: 'Collapse all', lines: 'lines',
+    searchPlaceholder: 'Search by file name…', noResult: 'No matching files', quickOpen: 'Quick open',
+    outline: 'Outline', references: 'References', candidates: 'Choose declaration', noDefinition: 'No definition here',
+    noReferences: 'No references found', indexBuilding: 'Indexing', indexReady: 'Index ready',
+    failed: 'Failed to load', symbols: 'symbols', files: 'files',
+    openedPreview: 'Opened in the right preview',
+    findPlaceholder: 'Find in file', findPrev: 'Previous', findNext: 'Next',
+    caseSensitive: 'Match case', searching: 'Searching…', searchHint: 'Type at least 2 characters',
+    noCursor: 'Put the cursor on an identifier first',
+    noRoot: 'No project folder selected', openFolder: 'Open project folder', pickerTitle: 'Choose project folder',
+    choose: 'Open this folder', cancel: 'Cancel', up: 'Up',
+  },
+}
+
+function detectLanguage() {
+  const language = (typeof navigator !== 'undefined' && navigator.language) || 'zh'
+  return language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+}
+
+function localT() {
+  const dict = DICT[detectLanguage()] || DICT.en
+  return key => (dict[key] !== undefined ? dict[key] : key)
+}
+
+async function api(path, body) {
+  const init = body === undefined
+    ? { method: 'GET', headers: { 'x-dsh-code-view': '1' } }
+    : { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-code-view': '1' }, body: JSON.stringify(body) }
+  const response = await fetch(API + path, init)
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    // A non-JSON body is reported by status below.
+  }
+  if (!response.ok || (payload && payload.ok === false)) {
+    const message = payload && payload.error && payload.error.message ? payload.error.message : 'HTTP ' + response.status
+    throw new Error(message)
+  }
+  return payload
+}
+
+function basename(path) {
+  const parts = String(path).split(/[\\/]/)
+  return parts[parts.length - 1]
+}
+
+function extname(path) {
+  const name = basename(path)
+  const index = name.lastIndexOf('.')
+  return index < 0 ? '' : name.slice(index + 1).toLowerCase()
+}
+
+/* ── Java highlighter ───────────────────────────────────────────────────── */
+
+function scanLine(text, mode) {
+  const tokens = []
+  let i = 0
+
+  if (mode === 'block' || mode === 'doc') {
+    const end = text.indexOf('*/')
+    if (end < 0) {
+      tokens.push({ v: text, cls: mode === 'doc' ? 'doc' : 'cmt', col: 1 })
+      return { tokens, mode }
+    }
+    tokens.push({ v: text.slice(0, end + 2), cls: mode === 'doc' ? 'doc' : 'cmt', col: 1 })
+    i = end + 2
+    mode = 'code'
+  }
+
+  while (i < text.length) {
+    const c = text[i]
+    if (c === ' ' || c === '\t') {
+      let j = i
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j += 1
+      tokens.push({ v: text.slice(i, j), cls: 'ws', col: i + 1 })
+      i = j
+      continue
+    }
+    if (c === '/' && text[i + 1] === '/') {
+      tokens.push({ v: text.slice(i), cls: 'cmt', col: i + 1 })
+      break
+    }
+    if (c === '/' && text[i + 1] === '*') {
+      const doc = text[i + 2] === '*'
+      const end = text.indexOf('*/', i + 2)
+      if (end < 0) {
+        tokens.push({ v: text.slice(i), cls: doc ? 'doc' : 'cmt', col: i + 1 })
+        return { tokens, mode: doc ? 'doc' : 'block' }
+      }
+      tokens.push({ v: text.slice(i, end + 2), cls: doc ? 'doc' : 'cmt', col: i + 1 })
+      i = end + 2
+      continue
+    }
+    if (c === '"') {
+      if (text.startsWith('"""', i)) {
+        const end = text.indexOf('"""', i + 3)
+        const stop = end < 0 ? text.length : end + 3
+        tokens.push({ v: text.slice(i, stop), cls: 'str', col: i + 1 })
+        i = stop
+        continue
+      }
+      let j = i + 1
+      while (j < text.length && text[j] !== '"') { if (text[j] === '\\') j += 1; j += 1 }
+      tokens.push({ v: text.slice(i, Math.min(j + 1, text.length)), cls: 'str', col: i + 1 })
+      i = j + 1
+      continue
+    }
+    if (c === "'") {
+      let j = i + 1
+      while (j < text.length && text[j] !== "'") { if (text[j] === '\\') j += 1; j += 1 }
+      tokens.push({ v: text.slice(i, Math.min(j + 1, text.length)), cls: 'chr', col: i + 1 })
+      i = j + 1
+      continue
+    }
+    if (c === '@' && /[A-Za-z_]/.test(text[i + 1] || '')) {
+      let j = i + 1
+      while (j < text.length && /[A-Za-z0-9_$.]/.test(text[j])) j += 1
+      tokens.push({ v: text.slice(i, j), cls: 'ann', col: i + 1 })
+      i = j
+      continue
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i
+      while (j < text.length && /[A-Za-z0-9_$]/.test(text[j])) j += 1
+      const word = text.slice(i, j)
+      const cls = KEYWORDS.has(word) ? 'kw' : (/^[A-Z]/.test(word) ? 'typ' : 'id')
+      tokens.push({ v: word, cls, col: i + 1 })
+      i = j
+      continue
+    }
+    if (/[0-9]/.test(c)) {
+      let j = i
+      while (j < text.length && /[0-9A-Fa-fxX._lLfFdD]/.test(text[j])) j += 1
+      tokens.push({ v: text.slice(i, j), cls: 'num', col: i + 1 })
+      i = j
+      continue
+    }
+    tokens.push({ v: c, cls: 'op', col: i + 1 })
+    i += 1
+  }
+
+  return { tokens, mode }
+}
+
+function tokenize(text) {
+  const lines = []
+  let mode = 'code'
+  for (const raw of text.split(/\r?\n/)) {
+    const scanned = scanLine(raw, mode)
+    lines.push(scanned.tokens)
+    mode = scanned.mode
+  }
+  return lines
+}
+
+
+function tokenizeXml(text) {
+  const lines = []
+  let comment = false
+  for (const raw of text.split(/\r?\n/)) {
+    const tokens = []
+    let i = 0
+    while (i < raw.length) {
+      if (comment) {
+        const end = raw.indexOf('-->', i)
+        if (end < 0) { tokens.push({ v: raw.slice(i), cls: 'cmt', col: i + 1 }); i = raw.length; break }
+        tokens.push({ v: raw.slice(i, end + 3), cls: 'cmt', col: i + 1 })
+        i = end + 3; comment = false; continue
+      }
+      if (raw.startsWith('<!--', i)) { comment = true; tokens.push({ v: '<!--', cls: 'cmt', col: i + 1 }); i += 4; continue }
+      const c = raw[i]
+      if (c === '<') {
+        let j = i + 1
+        if (raw[j] === '/') j += 1
+        let k = j
+        while (k < raw.length && /[A-Za-z0-9_:.-]/.test(raw[k])) k += 1
+        tokens.push({ v: raw.slice(i, j), cls: 'punct', col: i + 1 })
+        if (k > j) tokens.push({ v: raw.slice(j, k), cls: 'tag', col: j + 1, interactive: true })
+        i = k
+        continue
+      }
+      if (c === '>' || c === '/' || c === '=') { tokens.push({ v: c, cls: 'punct', col: i + 1 }); i += 1; continue }
+      let j = i
+      while (j < raw.length && raw[j] !== '<' && raw[j] !== '>' && raw[j] !== '"' && raw[j] !== "'" && raw[j] !== '=') j += 1
+      if (j > i) {
+        const chunk = raw.slice(i, j)
+        const isAttribute = /^[A-Za-z_:][A-Za-z0-9_:.-]*$/.test(chunk.trim())
+        tokens.push({ v: chunk, cls: isAttribute ? 'attr' : 'text', col: i + 1 })
+        i = j
+        continue
+      }
+      if (c === '"' || c === "'") {
+        let k = i + 1
+        while (k < raw.length && raw[k] !== c) k += 1
+        tokens.push({ v: raw.slice(i, Math.min(k + 1, raw.length)), cls: 'str', col: i + 1, interactive: true })
+        i = Math.min(k + 1, raw.length)
+        continue
+      }
+      i += 1
+    }
+    lines.push(tokens)
+  }
+  return lines
+}
+
+
+const SQL_WORDS = new Set((
+  'select from where and or not null is in like between case when then else end insert into values update set delete ' +
+  'join left right inner outer full on as group by order having limit offset union all create table drop alter index ' +
+  'primary key foreign references default constraint unique count sum avg min max distinct exists asc desc if begin commit rollback'
+).split(/\s+/))
+
+const SHELL_WORDS = new Set((
+  'if then else elif fi for while do done case esac function return exit export local echo cd read set unset source eval exec test shift break continue'
+).split(/\s+/))
+
+function languageOf(value) {
+  const ext = extname(String(value || '')).toLowerCase().replace(/^\./,'')
+  const name = basename(String(value || '')).toLowerCase()
+  if (ext === 'java') return 'java'
+  if (ext === 'xml' || ext === 'xsd' || ext === 'xsl') return 'xml'
+  if (ext === 'html' || ext === 'htm') return 'html'
+  if (ext === 'sql') return 'sql'
+  if (ext === 'json') return 'json'
+  if (ext === 'yml' || ext === 'yaml') return 'yaml'
+  if (ext === 'properties' || ext === 'ini' || ext === 'cfg' || ext === 'conf' || ext === 'config') return 'props'
+  if (ext === 'md' || ext === 'markdown') return 'md'
+  if (ext === 'sh' || ext === 'bash' || ext === 'cmd' || ext === 'bat' || ext === 'ps1') return 'shell'
+  if (name === 'dockerfile' || name.startsWith('dockerfile.') || name === '.gitignore' || name === '.editorconfig') return 'props'
+  return 'text'
+}
+
+function tokenizePlain(text) {
+  return text.split(/\r?\n/).map(line => (line ? [{ v: line, cls: 'text', col: 1 }] : []))
+}
+
+function tokenizeByLanguage(text, language) {
+  if (language === 'java') return tokenize(text)
+  if (language === 'xml' || language === 'html') return tokenizeXml(text)
+  if (language === 'sql') return tokenizeSql(text)
+  if (language === 'json') return tokenizeJson(text)
+  if (language === 'yaml') return tokenizeYaml(text)
+  if (language === 'props') return tokenizeProps(text)
+  if (language === 'md') return tokenizeMarkdown(text)
+  if (language === 'shell') return tokenizeShell(text)
+  return tokenizePlain(text)
+}
+
+function tokenizeSql(text) {
+  return tokenizeCLike(text, { lineComment: '--', block: true, keywords: SQL_WORDS, quotes: "'\"" })
+}
+
+function tokenizeShell(text) {
+  return tokenizeCLike(text, { lineComment: '#', block: false, keywords: SHELL_WORDS, quotes: "'\"", variables: true })
+}
+
+function tokenizeCLike(text, options) {
+  const lines = []
+  let block = false
+  for (const raw of text.split(/\r?\n/)) {
+    const tokens = []
+    let i = 0
+    while (i < raw.length) {
+      if (block) {
+        const end = raw.indexOf('*/', i)
+        const stop = end < 0 ? raw.length : end + 2
+        tokens.push({ v: raw.slice(i, stop), cls: 'cmt', col: i + 1 })
+        i = stop
+        if (end >= 0) block = false
+        continue
+      }
+      const rest = raw.slice(i)
+      if (options.lineComment && rest.startsWith(options.lineComment)) {
+        tokens.push({ v: raw.slice(i), cls: 'cmt', col: i + 1 })
+        break
+      }
+      if (options.block && rest.startsWith('/*')) {
+        tokens.push({ v: '/*', cls: 'cmt', col: i + 1 })
+        block = true
+        i += 2
+        continue
+      }
+      const c = raw[i]
+      if (options.quotes.includes(c)) {
+        let j = i + 1
+        while (j < raw.length && raw[j] !== c) j += 1
+        tokens.push({ v: raw.slice(i, Math.min(j + 1, raw.length)), cls: 'str', col: i + 1 })
+        i = Math.min(j + 1, raw.length)
+        continue
+      }
+      if (/\d/.test(c)) {
+        let j = i
+        while (j < raw.length && /[\d.]/.test(raw[j])) j += 1
+        tokens.push({ v: raw.slice(i, j), cls: 'num', col: i + 1 })
+        i = j
+        continue
+      }
+      if (options.variables && c === '$') {
+        let j = i + 1
+        while (j < raw.length && /[A-Za-z0-9_{}]/.test(raw[j])) j += 1
+        tokens.push({ v: raw.slice(i, j), cls: 'var', col: i + 1 })
+        i = j
+        continue
+      }
+      if (/[A-Za-z_]/.test(c)) {
+        let j = i
+        while (j < raw.length && /[A-Za-z0-9_]/.test(raw[j])) j += 1
+        const word = raw.slice(i, j)
+        tokens.push({ v: word, cls: options.keywords.has(word.toLowerCase()) ? 'kw' : 'word', col: i + 1 })
+        i = j
+        continue
+      }
+      tokens.push({ v: c, cls: '[(),;.*=<>+\\-/|!:]'.includes(c) ? 'punct' : 'text', col: i + 1 })
+      i += 1
+    }
+    lines.push(tokens)
+  }
+  return lines
+}
+
+function tokenizeJson(text) {
+  return text.split(/\r?\n/).map(raw => {
+    const tokens = []
+    let i = 0
+    while (i < raw.length) {
+      const c = raw[i]
+      if (c === '"') {
+        let j = i + 1
+        while (j < raw.length) {
+          if (raw[j] === '\\') { j += 2; continue }
+          if (raw[j] === '"') { j += 1; break }
+          j += 1
+        }
+        tokens.push({ v: raw.slice(i, j), cls: 'str', col: i + 1 })
+        i = j
+        continue
+      }
+      if (/[-\d]/.test(c)) {
+        let j = i + 1
+        while (j < raw.length && /[\d.eE+-]/.test(raw[j])) j += 1
+        tokens.push({ v: raw.slice(i, j), cls: 'num', col: i + 1 })
+        i = j
+        continue
+      }
+      if (/[A-Za-z]/.test(c)) {
+        let j = i
+        while (j < raw.length && /[A-Za-z]/.test(raw[j])) j += 1
+        const word = raw.slice(i, j)
+        tokens.push({ v: word, cls: /^(true|false|null)$/.test(word) ? 'kw' : 'text', col: i + 1 })
+        i = j
+        continue
+      }
+      tokens.push({ v: c, cls: /[{}\[\],:]/.test(c) ? 'punct' : 'text', col: i + 1 })
+      i += 1
+    }
+    return tokens
+  })
+}
+
+function tokenizeYaml(text) {
+  return text.split(/\r?\n/).map(raw => {
+    if (raw.trim() === '') return []
+    if (/^\s*#/.test(raw)) return [{ v: raw, cls: 'cmt', col: 1 }]
+    const match = /^(\s*)([\w.$-]+)(\s*:\s*)(.*)$/.exec(raw)
+    if (match) {
+      const tokens = []
+      if (match[1]) tokens.push({ v: match[1], cls: 'text', col: 1 })
+      tokens.push({ v: match[2], cls: 'key', col: match[1].length + 1 })
+      tokens.push({ v: match[3], cls: 'punct', col: match[1].length + match[2].length + 1 })
+      const rest = match[4]
+      if (rest) {
+        const cls = /^(true|false|null|~)$/.test(rest.trim()) ? 'kw' : /^['"]/.test(rest.trim()) ? 'str' : 'text'
+        tokens.push({ v: rest, cls, col: match[1].length + match[2].length + match[3].length + 1 })
+      }
+      return tokens
+    }
+    return [{ v: raw, cls: 'text', col: 1 }]
+  })
+}
+
+function tokenizeProps(text) {
+  return text.split(/\r?\n/).map(raw => {
+    if (/^\s*[#!]/.test(raw)) return [{ v: raw, cls: 'cmt', col: 1 }]
+    const match = /^(\s*)([^=:\s][^=:]*?)(\s*[=:]\s*)(.*)$/.exec(raw)
+    if (!match) return raw ? [{ v: raw, cls: 'text', col: 1 }] : []
+    return [
+      { v: match[1], cls: 'text', col: 1 },
+      { v: match[2], cls: 'key', col: match[1].length + 1 },
+      { v: match[3], cls: 'punct', col: match[1].length + match[2].length + 1 },
+      { v: match[4], cls: 'str', col: match[1].length + match[2].length + match[3].length + 1 },
+    ]
+  })
+}
+
+function tokenizeMarkdown(text) {
+  const TICK = String.fromCharCode(96)
+  const fencePattern = new RegExp('^\\s*' + TICK + TICK + TICK)
+  const inlinePattern = new RegExp('(' + TICK + '[^' + TICK + ']*' + TICK + '|\\[[^\\]]*\\]\\([^)]*\\))', 'g')
+  const lines = []
+  let fence = false
+  for (const raw of text.split(/\r?\n/)) {
+    if (fencePattern.test(raw)) { lines.push([{ v: raw, cls: 'cmt', col: 1 }]); fence = !fence; continue }
+    if (fence) { lines.push(raw ? [{ v: raw, cls: 'str', col: 1 }] : []); continue }
+    if (/^\s*#{1,6}\s/.test(raw)) { lines.push([{ v: raw, cls: 'head', col: 1 }]); continue }
+    if (/^\s*>/.test(raw)) { lines.push([{ v: raw, cls: 'cmt', col: 1 }]); continue }
+    const tokens = []
+    let last = 0
+    let match
+    while ((match = inlinePattern.exec(raw))) {
+      if (match.index > last) tokens.push({ v: raw.slice(last, match.index), cls: 'text', col: last + 1 })
+      tokens.push({ v: match[0], cls: match[0].startsWith(TICK) ? 'str' : 'link', col: match.index + 1 })
+      last = match.index + match[0].length
+    }
+    if (last < raw.length) tokens.push({ v: raw.slice(last), cls: 'text', col: last + 1 })
+    lines.push(tokens)
+  }
+  return lines
+}
+
+/* ── theme ──────────────────────────────────────────────────────────────── */
+
+const STYLES = `
+.cv-root { position:relative; z-index:5; display:flex; flex-direction:column;
+  height:100%; min-height:0; overflow:hidden;
+  font-family: var(--dsw-alias-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif);
+  font-size: 13px; line-height: 1.45; }
+.cv-root.cv-dark {
+  --cv-bg: #131519; --cv-panel: #191c22; --cv-panel-2: #1e222a; --cv-code-bg: #0f1115;
+  --cv-border: #272c35; --cv-border-soft: #20242b;
+  --cv-text: #dce0e6; --cv-muted: #8d95a3; --cv-faint: #5d6472;
+  --cv-accent: #4d8dff; --cv-accent-soft: rgba(77,141,255,.16);
+  --cv-hover: rgba(255,255,255,.045); --cv-active: rgba(77,141,255,.14);
+  --cv-kw: #c792ea; --cv-typ: #ffcb6b; --cv-str: #c3e88d; --cv-num: #f78c6c;
+  --cv-cmt: #667085; --cv-ann: #82aaff; --cv-op: #89ddff; --cv-ident: #dce0e6;
+  --cv-shadow: 0 18px 48px rgba(0,0,0,.5); --cv-cur-line: rgba(255,255,255,.035);
+  color-scheme: dark;
+}
+.cv-root.cv-light {
+  --cv-bg: #ffffff; --cv-panel: #f7f8fa; --cv-panel-2: #eef1f5; --cv-code-bg: #ffffff;
+  --cv-border: #e2e6ec; --cv-border-soft: #edf0f4;
+  --cv-text: #1f2328; --cv-muted: #5f6b7a; --cv-faint: #99a2b1;
+  --cv-accent: #0969da; --cv-accent-soft: rgba(9,105,218,.10);
+  --cv-hover: rgba(0,0,0,.045); --cv-active: rgba(9,105,218,.10);
+  --cv-kw: #cf222e; --cv-typ: #953800; --cv-str: #0a3069; --cv-num: #0550ae;
+  --cv-cmt: #6e7781; --cv-ann: #8250df; --cv-op: #57606a; --cv-ident: #1f2328;
+  --cv-shadow: 0 18px 48px rgba(31,35,40,.16); --cv-cur-line: rgba(0,0,0,.03);
+  color-scheme: light;
+}
+.cv-root { background: var(--cv-bg); color: var(--cv-text); max-height:100%; }
+
+.cv-icon { display:block; flex:0 0 auto; }
+
+/* header */
+.cv-head { display:flex; align-items:center; gap:10px; height:44px; padding:0 12px;
+  background: var(--cv-panel); border-bottom:1px solid var(--cv-border); flex:0 0 auto; }
+.cv-brand { display:flex; align-items:center; gap:8px; font-weight:600; font-size:13px; letter-spacing:.2px; }
+.cv-brand-icon { display:flex; align-items:center; justify-content:center; width:24px; height:24px;
+  border-radius:7px; background: var(--cv-accent-soft); color: var(--cv-accent); }
+.cv-root-chip { display:flex; align-items:center; gap:6px; max-width:46%;
+  padding:3px 8px; border-radius:6px; color: var(--cv-muted); font-size:11.5px;
+  background: var(--cv-panel-2); border:1px solid var(--cv-border-soft); }
+.cv-root-chip span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-head-spacer { flex:1 1 auto; }
+.cv-icon-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  height:26px; min-width:26px; padding:0 7px; border:0; border-radius:7px; cursor:pointer;
+  background:transparent; color: var(--cv-muted); font:inherit; font-size:11.5px; }
+.cv-icon-btn:hover { background: var(--cv-hover); color: var(--cv-text); }
+.cv-icon-btn.is-on { background: var(--cv-accent-soft); color: var(--cv-accent); }
+
+/* body layout */
+.cv-body { display:flex; flex:1 1 auto; min-height:0; overflow:hidden; }
+.cv-tree-pane { display:flex; flex-direction:column; min-width:200px; max-width:560px;
+  background: var(--cv-bg); border-right:1px solid var(--cv-border); flex:0 0 auto; }
+.cv-tree-head { display:flex; align-items:center; gap:6px; height:32px; padding:0 10px 0 12px;
+  color: var(--cv-muted); font-size:11px; font-weight:600; letter-spacing:.6px; text-transform:uppercase; }
+.cv-tree-head .cv-head-spacer { flex:1 1 auto; }
+.cv-tree-body { flex:1 1 auto; overflow:auto; padding:2px 6px 12px; }
+.cv-row { display:flex; align-items:center; gap:6px; height:26px; padding-right:8px;
+  border-radius:6px; cursor:pointer; white-space:nowrap; color: var(--cv-text); font-size:12.5px; }
+.cv-row:hover { background: var(--cv-hover); }
+.cv-row.is-active { background: var(--cv-active); box-shadow: inset 2px 0 0 var(--cv-accent); }
+.cv-row.is-active .cv-row-name { color: var(--cv-text); font-weight:600; }
+.cv-row-name { overflow:hidden; text-overflow:ellipsis; }
+.cv-row-faint { color: var(--cv-faint); }
+.cv-chevron { display:flex; align-items:center; justify-content:center; width:14px; height:14px;
+  color: var(--cv-faint); transition: transform .12s ease; }
+.cv-chevron.is-open { transform: rotate(90deg); }
+.cv-file-icon { display:flex; align-items:center; justify-content:center; width:16px; height:16px; flex:0 0 auto; }
+.cv-resizer { width:5px; margin-left:-1px; cursor: col-resize; background: transparent; flex:0 0 auto; }
+.cv-resizer:hover { background: var(--cv-accent-soft); }
+
+/* editor */
+.cv-editor { overflow:hidden; display:flex; flex-direction:column; flex:1 1 auto; min-width:0; background: var(--cv-code-bg); }
+.cv-tabs { display:flex; align-items:stretch; height:36px; overflow-x:auto; flex:0 0 auto;
+  background: var(--cv-panel); border-bottom:1px solid var(--cv-border); scrollbar-width:none; }
+.cv-tabs::-webkit-scrollbar { height:0; }
+.cv-tab { display:flex; align-items:center; gap:7px; padding:0 8px 0 12px; max-width:240px;
+  border-right:1px solid var(--cv-border-soft); cursor:pointer; color: var(--cv-muted); font-size:12.5px;
+  position:relative; }
+.cv-tab:hover { background: var(--cv-hover); color: var(--cv-text); }
+.cv-tab.is-active { background: var(--cv-code-bg); color: var(--cv-text); }
+.cv-tab.is-active::before { content:''; position:absolute; left:0; right:0; top:0; height:2px; background: var(--cv-accent); }
+.cv-tab-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-tab-x { display:flex; align-items:center; justify-content:center; width:18px; height:18px; border-radius:5px;
+  color: var(--cv-faint); opacity:0; }
+.cv-tab.is-active .cv-tab-x, .cv-tab:hover .cv-tab-x { opacity:1; }
+.cv-tab-x:hover { background: var(--cv-hover); color: var(--cv-text); }
+.cv-bread { display:flex; align-items:center; gap:2px; height:30px; padding:0 12px; flex:0 0 auto;
+  color: var(--cv-faint); font-size:11.5px; overflow:hidden; white-space:nowrap;
+  border-bottom:1px solid var(--cv-border-soft); background: var(--cv-code-bg); }
+.cv-crumb { padding:2px 5px; border-radius:5px; cursor:pointer; color: var(--cv-muted); }
+.cv-crumb:hover { background: var(--cv-hover); color: var(--cv-text); }
+.cv-crumb-sep { color: var(--cv-faint); opacity:.7; }
+.cv-code-wrap { flex:1 1 auto; min-height:0; overflow:auto; background: var(--cv-code-bg);
+  font-family: var(--dsw-alias-font-mono, ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace);
+  font-size: 12.8px; line-height: 20px; tab-size: 4; }
+.cv-code { min-width:100%; padding:10px 0 40px; }
+.cv-line { display:flex; white-space:pre; }
+.cv-line:hover { background: var(--cv-cur-line); }
+.cv-line.is-current { background: var(--cv-cur-line); }
+.cv-line.is-flash { background: var(--cv-accent-soft); }
+.cv-ln { width:58px; flex:0 0 auto; text-align:right; padding-right:16px;
+  color: var(--cv-faint); user-select:none; font-variant-numeric: tabular-nums; }
+.cv-src { flex:1 1 auto; padding-right:24px; }
+.cv-t-id, .cv-t-typ { cursor:pointer; }
+.cv-t-id:hover, .cv-t-typ:hover { text-decoration: underline; text-underline-offset:2px; text-decoration-color: var(--cv-accent); }
+.cv-t-kw { color: var(--cv-kw); }
+.cv-t-typ { color: var(--cv-typ); }
+.cv-t-str, .cv-t-chr { color: var(--cv-str); }
+.cv-t-num { color: var(--cv-num); }
+.cv-t-cmt, .cv-t-doc { color: var(--cv-cmt); font-style: italic; }
+.cv-t-ann { color: var(--cv-ann); }
+.cv-t-op { color: var(--cv-op); }
+.cv-t-tag { color: #7ee787; }
+.cv-t-kw { color: #ff7b72; }
+.cv-image-wrap { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 18px; background: var(--cv-code-bg); }
+.cv-image { max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; box-shadow: 0 2px 14px rgba(0,0,0,.25); }
+.cv-md-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 20px 30px; background: var(--cv-code-bg); }
+.cv-md-body { max-width: 880px; color: var(--cv-text); font-size: 13.5px; line-height: 1.75; }
+.cv-md-body h1, .cv-md-body h2, .cv-md-body h3, .cv-md-body h4 { margin: 18px 0 8px; line-height: 1.35; }
+.cv-md-body h1 { font-size: 20px; } .cv-md-body h2 { font-size: 17px; } .cv-md-body h3 { font-size: 15px; }
+.cv-md-body p { margin: 8px 0; }
+.cv-md-body code { background: rgba(127,127,127,.16); padding: 1px 4px; border-radius: 4px; font-family: var(--cv-mono); }
+.cv-md-body pre { background: rgba(127,127,127,.12); padding: 10px 12px; border-radius: 6px; overflow: auto; }
+.cv-md-body blockquote { margin: 8px 0; padding: 2px 12px; border-left: 3px solid var(--cv-border); color: var(--cv-muted); }
+.cv-md-body ul, .cv-md-body ol { padding-left: 22px; margin: 6px 0; }
+.cv-md-body hr { border: none; border-top: 1px solid var(--cv-border); margin: 16px 0; }
+.cv-md-body a { color: #58a6ff; }
+.cv-t-num { color: #79c0ff; }
+.cv-t-key { color: #7ee787; }
+.cv-t-head { color: #79c0ff; font-weight: 600; }
+.cv-t-link { color: #58a6ff; text-decoration: underline; }
+.cv-t-var { color: #ffa657; }
+.cv-t-word { color: var(--cv-text); }
+.cv-t-attr { color: #d2a8ff; }
+.cv-t-text { color: var(--cv-text); }
+.cv-t-punct { color: var(--cv-muted); }
+.cv-t-id { color: var(--cv-ident); }
+
+/* status bar */
+.cv-status { display:flex; align-items:center; gap:14px; height:26px; padding:0 12px; flex:0 0 auto;
+  background: var(--cv-panel); border-top:1px solid var(--cv-border); color: var(--cv-muted); font-size:11px; }
+.cv-status-item { display:flex; align-items:center; gap:6px; white-space:nowrap; overflow:hidden; }
+.cv-status-path { max-width:42%; overflow:hidden; text-overflow:ellipsis; }
+.cv-dot { width:7px; height:7px; border-radius:50%; background: var(--cv-faint); flex:0 0 auto; }
+.cv-dot.is-ready { background: #3fb950; }
+.cv-dot.is-building { background: #d29922; }
+
+/* side panel */
+.cv-side { width:300px; min-width:240px; max-width:420px; display:flex; flex-direction:column;
+  border-left:1px solid var(--cv-border); background: var(--cv-panel); flex:0 0 auto; }
+.cv-side-head { display:flex; align-items:center; gap:4px; height:34px; padding:0 8px;
+  border-bottom:1px solid var(--cv-border); }
+.cv-side-tab { padding:4px 8px; border-radius:6px; font-size:11.5px; color: var(--cv-muted); cursor:pointer; }
+.cv-side-tab:hover { background: var(--cv-hover); }
+.cv-side-tab.is-active { background: var(--cv-accent-soft); color: var(--cv-accent); }
+.cv-side-body { flex:1 1 auto; overflow:auto; padding:6px 0 16px; }
+.cv-side-section { padding:4px 12px; font-size:10.5px; letter-spacing:.5px; text-transform:uppercase;
+  color: var(--cv-faint); }
+.cv-out-row { display:flex; align-items:center; gap:8px; height:24px; padding:0 12px;
+  font-size:12px; cursor:pointer; white-space:nowrap; }
+.cv-out-row:hover { background: var(--cv-hover); }
+.cv-kind { flex:0 0 auto; width:34px; text-align:center; font-size:9.5px; text-transform:uppercase;
+  letter-spacing:.4px; color: var(--cv-faint); }
+.cv-kind.k-method { color: #7ee787; }
+.cv-kind.k-field { color: var(--cv-typ); }
+.cv-kind.k-class, .cv-kind.k-interface, .cv-kind.k-enum { color: var(--cv-ann); }
+.cv-ref-group { padding:6px 0 2px; }
+.cv-ref-file { display:flex; align-items:center; gap:6px; padding:3px 12px; font-size:11px;
+  color: var(--cv-muted); }
+.cv-ref-file-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-ref-count { margin-left:auto; color: var(--cv-faint); }
+.cv-ref-row { display:flex; gap:8px; padding:2px 12px 2px 26px; font-size:11.5px; cursor:pointer;
+  white-space:nowrap; overflow:hidden; }
+.cv-ref-row:hover { background: var(--cv-hover); }
+.cv-ref-line { color: var(--cv-faint); flex:0 0 auto; font-variant-numeric: tabular-nums; }
+.cv-ref-preview { overflow:hidden; text-overflow:ellipsis; opacity:.92; }
+.cv-ref-row.is-comment .cv-ref-preview { opacity:.5; }
+
+.cv-tree-empty { display:flex; flex-direction:column; align-items:center; gap:10px; padding:44px 16px;
+  color: var(--cv-muted); font-size:12px; text-align:center; }
+.cv-primary-btn { height:30px; padding:0 14px; border-radius:8px; border:1px solid transparent;
+  background: var(--cv-accent); color:#fff; font:inherit; font-size:12px; cursor:pointer; }
+.cv-primary-btn:hover { filter: brightness(1.08); }
+.cv-primary-btn[disabled] { opacity:.45; cursor:default; }
+.cv-picker { width:min(620px, 88%); margin-top:10vh; background: var(--cv-panel);
+  border:1px solid var(--cv-border); border-radius:12px; box-shadow: var(--cv-shadow);
+  display:flex; flex-direction:column; max-height:64vh; overflow:hidden; }
+.cv-picker-head { display:flex; align-items:center; gap:8px; padding:12px 14px;
+  border-bottom:1px solid var(--cv-border); color: var(--cv-faint); }
+.cv-picker-title { color: var(--cv-text); font-weight:600; font-size:12.5px; }
+.cv-picker-path { margin-left:auto; color: var(--cv-muted); font-size:11px; overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; max-width:60%; }
+.cv-picker-list { overflow:auto; padding:6px; min-height:180px; }
+.cv-picker-row { display:flex; align-items:center; gap:9px; height:32px; padding:0 10px;
+  border-radius:7px; cursor:pointer; font-size:12.5px; }
+.cv-picker-row:hover { background: var(--cv-hover); }
+.cv-picker-foot { display:flex; align-items:center; gap:8px; padding:10px 12px;
+  border-top:1px solid var(--cv-border); }
+
+/* empty / misc */
+.cv-empty { flex:1 1 auto; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:10px; color: var(--cv-muted); user-select:none; }
+.cv-empty-icon { color: var(--cv-faint); opacity:.75; }
+.cv-empty-title { font-size:14px; font-weight:600; color: var(--cv-text); }
+.cv-empty-hint { font-size:12px; }
+.cv-keys { display:flex; gap:14px; margin-top:6px; }
+.cv-key { display:flex; align-items:center; gap:6px; font-size:11px; color: var(--cv-faint); }
+.cv-kbd { padding:1px 6px; border-radius:5px; background: var(--cv-panel-2);
+  border:1px solid var(--cv-border); font-family: ui-monospace, Consolas, monospace; font-size:10.5px; color: var(--cv-muted); }
+.cv-msg { padding:14px 12px; color: var(--cv-muted); font-size:12px; }
+.cv-err { color: #f85149; }
+
+/* palette + modal */
+.cv-mask { position:absolute; inset:0; z-index:30; display:flex; align-items:flex-start; justify-content:center;
+  background: rgba(8,10,14,.48); }
+.cv-palette { width:min(680px, 88%); margin-top:9vh; background: var(--cv-panel);
+  border:1px solid var(--cv-border); border-radius:12px; box-shadow: var(--cv-shadow); overflow:hidden;
+  display:flex; flex-direction:column; max-height:62vh; }
+.cv-palette-head { display:flex; align-items:center; gap:8px; padding:0 14px; height:46px;
+  border-bottom:1px solid var(--cv-border); color: var(--cv-faint); }
+.cv-palette-input { flex:1 1 auto; border:0; outline:0; background:transparent; color: var(--cv-text);
+  font:inherit; font-size:13.5px; }
+.cv-palette-list { overflow:auto; padding:6px; }
+.cv-palette-item { display:flex; align-items:center; gap:9px; height:34px; padding:0 10px; border-radius:7px;
+  cursor:pointer; font-size:12.5px; }
+.cv-palette-item:hover { background: var(--cv-hover); }
+.cv-palette-item.is-active { background: var(--cv-accent-soft); }
+.cv-palette-name { flex:0 0 auto; }
+.cv-palette-path { margin-left:auto; color: var(--cv-faint); font-size:11px; overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; max-width:62%; direction: rtl; text-align:left; }
+.cv-palette-empty { padding:18px; text-align:center; color: var(--cv-muted); font-size:12px; }
+.cv-modal { width:min(720px, 90%); margin-top:12vh; background: var(--cv-panel);
+  border:1px solid var(--cv-border); border-radius:12px; box-shadow: var(--cv-shadow); overflow:hidden; }
+.cv-modal-title { padding:12px 16px; font-size:12px; color: var(--cv-muted); border-bottom:1px solid var(--cv-border); }
+.cv-modal-list { max-height:56vh; overflow:auto; padding:6px; }
+.cv-cand { display:flex; flex-direction:column; gap:2px; padding:8px 10px; border-radius:7px; cursor:pointer; }
+.cv-cand:hover { background: var(--cv-hover); }
+.cv-cand-top { display:flex; align-items:baseline; gap:8px; }
+.cv-cand-name { font-weight:600; font-size:12.5px; }
+.cv-cand-kind { font-size:10px; text-transform:uppercase; color: var(--cv-faint); }
+.cv-cand-path { font-size:11px; color: var(--cv-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+.cv-code-col { display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0; }
+.cv-find { display:flex; align-items:center; gap:6px; padding:6px 10px; border-bottom:1px solid var(--cv-border); background: var(--cv-panel); flex:0 0 auto; }
+.cv-find-input { flex:1 1 auto; min-width:0; height:26px; padding:0 8px; border-radius:6px; border:1px solid var(--cv-border); background: var(--cv-panel-2); color: var(--cv-text); font:inherit; font-size:12px; outline:none; }
+.cv-find-input:focus { border-color: var(--cv-accent); }
+.cv-find-count { font-size:11px; color: var(--cv-muted); white-space:nowrap; }
+.cv-find-btn { min-width:24px; height:24px; padding:0 5px; border-radius:5px; border:1px solid transparent; background:transparent; color: var(--cv-muted); cursor:pointer; font-size:12px; }
+.cv-find-btn:hover { background: var(--cv-hover); color: var(--cv-text); }
+.cv-find-btn.is-on { color: var(--cv-accent); border-color: var(--cv-border); }
+.cv-hit { background: color-mix(in srgb, #ffd33d 32%, transparent); border-radius:2px; }
+.cv-hit-active { background: color-mix(in srgb, #ff9f1a 55%, transparent); box-shadow: inset 0 0 0 1px rgba(255,159,26,.7); }
+.cv-search { max-height:64vh; display:flex; flex-direction:column; }
+.cv-search-status { padding:8px 14px; font-size:11.5px; color: var(--cv-muted); border-bottom:1px solid var(--cv-border); }
+.cv-search-list { max-height:52vh; overflow:auto; }
+.cv-search-group { padding:4px 6px; }
+.cv-search-file { font-size:11.5px; color: var(--cv-muted); padding:4px 6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-search-row { display:flex; gap:10px; padding:4px 10px; border-radius:6px; cursor:pointer; font-size:12px; }
+.cv-search-row:hover { background: var(--cv-hover); }
+.cv-search-line { color: var(--cv-faint); font-size:11px; flex:0 0 auto; }
+.cv-search-preview { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--cv-text); }
+
+.cv-edit { display:flex; flex:1 1 auto; min-width:0; min-height:0; height:100%; background: var(--cv-code-bg); }
+.cv-edit-gutter { flex:0 0 auto; overflow:hidden; padding:10px 8px; text-align:right; color: var(--cv-faint); font-family: ui-monospace, Consolas, monospace; font-size:13px; line-height:1.6; background: var(--cv-panel); border-right:1px solid var(--cv-border); user-select:none; }
+.cv-edit-ln { height:20.8px; }
+.cv-root .cv-edit-area { flex:1 1 auto; min-width:0; min-height:120px; border:0; outline:0; resize:none; padding:10px 14px; background: var(--cv-code-bg) !important; color: var(--cv-text) !important; -webkit-text-fill-color: var(--cv-text); caret-color: var(--cv-text); font-family: ui-monospace, Consolas, monospace; font-size:13px; line-height:1.6; white-space:pre; overflow:auto; tab-size:2; }
+.cv-git-head { display:flex; align-items:center; gap:8px; padding:6px 8px; }
+.cv-git-branch { font-size:11.5px; color: var(--cv-muted); }
+.cv-git-count { font-size:11px; color: var(--cv-faint); margin-left:auto; }
+.cv-git-row { display:flex; align-items:center; gap:6px; padding:4px 8px; border-radius:6px; cursor:pointer; font-size:12px; }
+.cv-git-row:hover { background: var(--cv-hover); }
+.cv-git-status { flex:0 0 auto; width:18px; text-align:center; font-size:10px; font-weight:700; border-radius:4px; padding:1px 0; background: var(--cv-panel-2); color: var(--cv-muted); }
+.cv-git-status.st-M { color: #d29922; } .cv-git-status.st-A { color: #3fb950; } .cv-git-status.st-D { color: #f85149; } .cv-git-status.st-U { color: #58a6ff; }
+.cv-git-name { flex:0 0 auto; max-width:45%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-git-rel { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--cv-faint); font-size:10.5px; direction:rtl; text-align:left; }
+.cv-git-stat { flex:0 0 auto; color: var(--cv-muted); font-size:10.5px; }
+
+/* tooltip */
+.cv-tip { position:fixed; z-index:40; max-width:520px; padding:9px 11px; border-radius:8px;
+  background: var(--cv-panel-2); border:1px solid var(--cv-border); box-shadow: var(--cv-shadow);
+  color: var(--cv-text); font-size:11.5px; pointer-events:none; }
+.cv-tip-sig { font-family: ui-monospace, Consolas, monospace; font-size:11.5px; white-space:pre-wrap; }
+.cv-tip-doc { margin-top:6px; color: var(--cv-muted); white-space:pre-wrap; }
+
+.cv-root, .cv-root * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.cv-root *:hover { scrollbar-color: color-mix(in srgb, var(--cv-muted) 38%, transparent) transparent; }
+.cv-root ::-webkit-scrollbar { width:7px; height:7px; }
+.cv-root ::-webkit-scrollbar-thumb { background: transparent; border-radius:8px; border:2px solid transparent; background-clip: padding-box; }
+.cv-root *:hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--cv-muted) 38%, transparent); background-clip: padding-box; }
+.cv-root ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--cv-muted) 58%, transparent); background-clip: padding-box; }
+.cv-root ::-webkit-scrollbar-track, .cv-root ::-webkit-scrollbar-corner { background: transparent; }
+.cv-menu-mask { position:fixed; inset:0; z-index:60; }
+.cv-menu { position:fixed; min-width:196px; padding:5px; background: var(--cv-panel); border:1px solid var(--cv-border); border-radius:8px; box-shadow: var(--cv-shadow); font-size:12px; }
+.cv-menu-item { padding:6px 10px; border-radius:6px; cursor:pointer; color: var(--cv-text); white-space:nowrap; }
+.cv-menu-item:hover { background: var(--cv-hover); }
+.cv-menu-sep { height:1px; margin:4px 6px; background: var(--cv-border); }
+`
+
+/* ── icons ──────────────────────────────────────────────────────────────── */
+
+function pathIcon(d, extra) {
+  return h('path', { d, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', ...extra })
+}
+
+function IconCode({ size = 16 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    pathIcon('M5.6 3.4 2.2 8l3.4 4.6M10.4 3.4 13.8 8l-3.4 4.6'))
+}
+
+function IconChevron({ size = 12 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    pathIcon('M6 3.5 10.5 8 6 12.5'))
+}
+
+function IconFolder({ open = false, size = 16 }) {
+  if (open) {
+    return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16', style: { color: 'var(--cv-typ)' } },
+      h('path', { d: 'M1.8 12.4 3.6 5.6h10.6l-1.8 6.8z', fill: 'currentColor', opacity: .9 }),
+      h('path', { d: 'M1.8 5.2V3.4h4.2l1.3 1.5h5.1v1', fill: 'currentColor', opacity: .55 }))
+  }
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16', style: { color: 'var(--cv-typ)' } },
+    h('path', { d: 'M1.8 3.6h4.1l1.3 1.5h7v7.3H1.8z', fill: 'currentColor', opacity: .9 }))
+}
+
+function IconFile({ ext, size = 16 }) {
+  const colors = {
+    java: '#e76f00', xml: '#8b949e', md: '#58a6ff', log: '#8b949e', yml: '#7ee787', yaml: '#7ee787',
+    json: '#e3b341', properties: '#8b949e', sql: '#f0883e', sh: '#7ee787', ps1: '#58a6ff',
+  }
+  const color = colors[ext] || 'var(--cv-faint)'
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16', style: { color } },
+    h('path', { d: 'M3.6 1.6h5.2l3.6 3.6v9.2H3.6z', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinejoin: 'round' }),
+    h('path', { d: 'M8.8 1.8v3.6h3.5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.1 }),
+    ext === 'java' ? h('text', { x: 7.6, y: 12.4, 'text-anchor': 'middle', fontSize: 5.4, fontWeight: 700, fill: 'currentColor' }, 'J') : null)
+}
+
+function IconSearch({ size = 15 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    h('circle', { cx: 7, cy: 7, r: 4.2, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+    pathIcon('M10.2 10.2 13.5 13.5'))
+}
+
+function IconRefresh({ size = 15 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    h('path', { d: 'M13 8a5 5 0 1 1-1.6-3.7', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+    h('path', { d: 'M13.2 2.4v3.4H9.8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+}
+
+function IconOutline({ size = 15 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    pathIcon('M3 4h10M3 8h7M3 12h9'))
+}
+
+function IconRefs({ size = 15 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    pathIcon('M6.2 9.8 9.8 6.2M7 4.6 8.5 3.1a2.6 2.6 0 0 1 3.7 3.7L10.7 8.3M9 11.4l-1.5 1.5a2.6 2.6 0 0 1-3.7-3.7L5.3 7.7'))
+}
+
+function IconClose({ size = 13 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    pathIcon('M4 4l8 8M12 4l-8 8'))
+}
+
+function IconBuilding({ size = 15 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    h('circle', { cx: 8, cy: 8, r: 5.4, fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeDasharray: '2.4 2.2' }))
+}
+
+/* ── components ─────────────────────────────────────────────────────────── */
+
+function PanelIcon(props) {
+  const size = (props && props.size) || 16
+  return h('span', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center' } }, h(IconCode, { size }))
+}
+
+function FileIcon({ path, open = false, size = 16 }) {
+  if (open) return h(IconFolder, { open: false, size })
+  return h(IconFile, { ext: extname(path), size })
+}
+
+function TreeRow({ entry, depth, open, active, onToggle, onOpen, onMenu }) {
+  const left = 8 + depth * 12
+  return h('div', {
+    className: 'cv-row' + (active ? ' is-active' : ''),
+    style: { paddingLeft: left },
+    title: entry.path,
+    'data-path': entry.path,
+    onClick: () => (entry.dir ? onToggle(entry) : onOpen(entry)),
+    onContextMenu: event => { if (entry.dir) return; event.preventDefault(); onMenu(event, entry.path) },
+    onDoubleClick: () => (entry.dir ? null : onOpen(entry)),
+  }, [
+    entry.dir
+      ? h('span', { key: 'chev', className: 'cv-chevron' + (open ? ' is-open' : '') }, h(IconChevron))
+      : h('span', { key: 'chev', className: 'cv-chevron' }),
+    h('span', { key: 'icon', className: 'cv-file-icon' }, h(FileIcon, { path: entry.path, open: entry.dir && open })),
+    h('span', { key: 'name', className: 'cv-row-name' }, entry.name),
+  ])
+}
+
+function TreePane({ root, levels, expanded, active, error, loading, width, onToggle, onOpen, onRefresh, onCollapse, onResizeStart, onPick, onMenu, t }) {
+  const entries = root ? (levels[root.path] || []) : []
+  let content
+  if (!root) content = h('div', { className: 'cv-tree-empty' }, [
+    h('div', { key: 'hint' }, t('noRoot')),
+    h('button', { key: 'pick', className: 'cv-primary-btn', onClick: onPick }, t('openFolder')),
+  ])
+  else if (error) content = h('div', { className: 'cv-msg cv-err' }, error)
+  else if (entries.length === 0) content = h('div', { className: 'cv-msg' }, loading ? t('loading') : t('emptyHint'))
+  else {
+    content = []
+    const renderLevel = (list, depth) => {
+      for (const entry of list) {
+        content.push(h(TreeRow, {
+          onMenu,
+          key: entry.path, entry, depth, open: expanded.has(entry.path), active: active === entry.path,
+          onToggle, onOpen,
+        }))
+        if (entry.dir && expanded.has(entry.path)) renderLevel(levels[entry.path] || [], depth + 1)
+      }
+    }
+    renderLevel(entries, 0)
+  }
+  return h('div', { className: 'cv-tree-pane', style: { width, maxWidth: 560 } }, [
+    h('div', { key: 'head', className: 'cv-tree-head' }, [
+      h('span', { key: 'label' }, t('project')),
+      h('span', { key: 'spacer', className: 'cv-head-spacer' }),
+      h('button', { key: 'refresh', className: 'cv-icon-btn', title: t('refresh'), onClick: onRefresh }, h(IconRefresh, { size: 13 })),
+      h('button', { key: 'collapse', className: 'cv-icon-btn', title: t('collapse'), onClick: onCollapse }, h(IconChevron, { size: 11 })),
+    ]),
+    h('div', { key: 'body', className: 'cv-tree-body' }, content),
+    h('div', { key: 'resize', className: 'cv-resizer', style: { position: 'absolute', right: -2, top: 0, bottom: 0 }, onMouseDown: onResizeStart }),
+  ])
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch { /* fall through */ }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.left = '-9999px'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(area)
+    return ok
+  } catch { return false }
+}
+
+function FileMenu({ menu, onClose, onCopy, onCloseTab, onCloseOthers }) {
+  const item = (key, label, run) => h('div', { key, className: 'cv-menu-item', onClick: () => { run(); onClose() } }, label)
+  return h('div', {
+    className: 'cv-menu-mask',
+    onMouseDown: event => { if (event.target === event.currentTarget) onClose() },
+    onContextMenu: event => event.preventDefault(),
+  }, h('div', { className: 'cv-menu', style: { left: menu.x + 'px', top: menu.y + 'px' } }, [
+    item('name', '复制文件名', () => onCopy(menu.path, 'name')),
+    item('rel', '复制相对路径', () => onCopy(menu.path, 'rel')),
+    item('abs', '复制绝对路径', () => onCopy(menu.path, 'abs')),
+    item('content', '复制文件内容', () => onCopy(menu.path, 'content')),
+    menu.open ? h('div', { key: 'sep', className: 'cv-menu-sep' }) : null,
+    menu.open ? item('close', '关闭标签', () => onCloseTab(menu.path)) : null,
+    menu.open ? item('others', '关闭其他标签', () => onCloseOthers(menu.path)) : null,
+  ]))
+}
+
+function TabBar({ tabs, active, onSelect, onClose, onMenu }) {
+  return h('div', { className: 'cv-tabs' }, tabs.map(tab => h('div', {
+    key: tab.path,
+    className: 'cv-tab' + (tab.path === active ? ' is-active' : ''),
+    title: tab.path,
+    onClick: () => onSelect(tab.path),
+    onContextMenu: event => { event.preventDefault(); onMenu(event, tab.path) },
+    onAuxClick: event => { if (event.button === 1) onClose(tab.path) },
+  }, [
+    h('span', { key: 'icon', className: 'cv-file-icon' }, h(IconFile, { ext: extname(tab.path), size: 14 })),
+    h('span', { key: 'name', className: 'cv-tab-name' }, tab.name),
+    h('span', {
+      key: 'x', className: 'cv-tab-x', title: 'Close', onClick: event => { event.stopPropagation(); onClose(tab.path) },
+    }, h(IconClose, { size: 12 })),
+  ])))
+}
+
+function Breadcrumbs({ crumbs, onJump }) {
+  const parts = []
+  crumbs.forEach((crumb, index) => {
+    if (index > 0) parts.push(h('span', { key: 'sep' + index, className: 'cv-crumb-sep' }, '/'))
+    parts.push(h('span', { key: 'c' + index, className: 'cv-crumb', onClick: () => onJump(crumb.line) }, crumb.label))
+  })
+  return h('div', { className: 'cv-bread' }, parts)
+}
+
+const CodeLine = React.memo(function CodeLine({ tokens, lineNumber, current, flash, hits, activeCol, onTokenClick, onTokenHover }) {
+  const pieces = []
+  const push = (token, text, interactive) => {
+    if (!text) return
+    pieces.push(h('span', {
+      key: pieces.length,
+      className: 'cv-t-' + token.cls + (interactive ? ' cv-t-id' : '') + (token.hit ? ' cv-hit' : '') + (token.hitActive ? ' cv-hit-active' : ''),
+      onMouseMove: interactive ? event => onTokenHover(lineNumber, token.col, event) : undefined,
+      onMouseLeave: interactive ? () => onTokenHover(null, 0, null) : undefined,
+      onClick: interactive ? event => onTokenClick(lineNumber, token.col, event) : undefined,
+    }, text))
+  }
+  const ranges = Array.isArray(hits) ? hits : []
+  for (const token of tokens) {
+    const start = token.col
+    const end = token.col + token.v.length
+    const overlaps = ranges.filter(range => range.start < end && range.end > start).sort((a, b) => a.start - b.start)
+    if (!overlaps.length) {
+      push(token, token.v, token.interactive === true || token.cls === 'id' || token.cls === 'typ')
+      continue
+    }
+    let cursor = start
+    for (const range of overlaps) {
+      const from = Math.max(range.start, start)
+      const to = Math.min(range.end, end)
+      if (from > cursor) push({ ...token, hit: false }, token.v.slice(cursor - start, from - start), false)
+      if (to > from) push({ ...token, hit: true, hitActive: range.start === activeCol }, token.v.slice(from - start, to - start), false)
+      cursor = Math.max(cursor, to)
+    }
+    if (cursor < end) push({ ...token, hit: false }, token.v.slice(cursor - start), false)
+  }
+  const spans = pieces.length ? pieces : ' '
+  return h('div', {
+    className: 'cv-line' + (current ? ' is-current' : '') + (flash ? ' is-flash' : ''),
+    'data-line': lineNumber,
+  }, [
+    h('span', { key: 'ln', className: 'cv-ln' }, lineNumber),
+    h('span', { key: 'src', className: 'cv-src' }, spans),
+  ])
+})
+
+function EmptyPane({ t }) {
+  return h('div', { className: 'cv-empty' }, [
+    h('div', { key: 'icon', className: 'cv-empty-icon' }, h(IconCode, { size: 46 })),
+    h('div', { key: 'title', className: 'cv-empty-title' }, t('emptyTitle')),
+    h('div', { key: 'hint', className: 'cv-empty-hint' }, t('emptyHint')),
+    h('div', { key: 'keys', className: 'cv-keys' }, t('emptyKeys').map(([key, label]) => h('span', { key, className: 'cv-key' },
+      h('kbd', { className: 'cv-kbd' }, key), label))),
+  ])
+}
+
+function StatusBar({ activeTab, cursor, index, toast, sideOpen, onToggleSide, onRefresh, hasRoot, engine, onToggleEngine, t }) {
+  const ready = index && index.state === 'ready'
+  const indexText = !hasRoot
+    ? ''
+    : (index
+        ? (ready ? t('indexReady') + ' \u00b7 ' + (index.stats ? index.stats.types : 0) + ' ' + t('symbols')
+            : t('indexBuilding') + ' ' + index.done + '/' + index.total)
+        : '')
+  return h('div', { className: 'cv-status' }, [
+    h('span', { key: 'path', className: 'cv-status-item cv-status-path', title: activeTab ? activeTab.path : '' },
+      activeTab ? activeTab.name : ''),
+    activeTab && activeTab.totalLines ? h('span', { key: 'lines', className: 'cv-status-item' }, activeTab.totalLines + ' ' + t('lines')) : null,
+    activeTab && activeTab.encoding ? h('span', { key: 'enc', className: 'cv-status-item' }, activeTab.encoding) : null,
+    h('span', { key: 'spacer', className: 'cv-head-spacer' }),
+    h('span', { key: 'pos', className: 'cv-status-item' }, 'Ln ' + cursor.line + ', Col ' + cursor.col),
+    h('span', { key: 'toast', className: 'cv-status-item' }, toast || ''),
+    h('button', {
+      key: 'engine',
+      className: 'cv-icon-btn' + (engine === 'javac' ? ' is-on' : ''),
+      title: engine === 'javac' ? '精确引擎（javac）：重载/泛型/精确引用' : '名称级索引：快，但重载与泛型为近似',
+      onClick: onToggleEngine,
+    }, engine === 'javac' ? '精确' : '名称'),
+    h('span', { key: 'index', className: 'cv-status-item', title: indexText }, [
+      h('span', { key: 'dot', className: 'cv-dot ' + (ready ? 'is-ready' : 'is-building') }),
+      h('span', { key: 'text' }, indexText),
+    ]),
+  ])
+}
+
+function SidePane({ tab, outline, references, calls, git, onJump, onJumpRef, onSelectTab, onOpenGitFile, onRefreshGit, t }) {
+  let body
+  if (tab === 'diff') {
+    const files = (git && git.files) || []
+    body = git && git.loading
+      ? h('div', { className: 'cv-msg' }, t('loading'))
+      : git && git.error
+        ? h('div', { className: 'cv-msg cv-err' }, git.error)
+        : !git || !git.repo
+          ? h('div', { className: 'cv-msg' }, '未检测到 Git 仓库')
+          : h('div', null, [
+              h('div', { key: 'head', className: 'cv-git-head' }, [
+                h('span', { key: 'branch', className: 'cv-git-branch' }, git.branch || 'HEAD'),
+                h('span', { key: 'repo', className: 'cv-git-branch', title: git.repo }, git.repo),
+                h('span', { key: 'at', className: 'cv-git-count' }, git.at ? new Date(git.at).toLocaleTimeString() : ''),
+                h('span', { key: 'count', className: 'cv-git-count' }, files.length + ' 个变更'),
+                h('button', { key: 'refresh', className: 'cv-icon-btn', title: t('refresh'), onClick: () => onRefreshGit() }, '↻'),
+              ]),
+              files.length === 0
+                ? h('div', { key: 'none', className: 'cv-msg' }, 'git status 无变更')
+                : files.map((file, index) => h('div', {
+                    key: file.path,
+                    className: 'cv-git-row',
+                    title: file.path,
+                    onClick: () => onOpenGitFile(file),
+                  }, [
+                    h('span', { key: 'st', className: 'cv-git-status st-' + file.status }, file.status),
+                    h('span', { key: 'name', className: 'cv-git-name' }, String(file.rel).split('/').pop()),
+                    h('span', { key: 'rel', className: 'cv-git-rel' }, file.rel),
+                    h('span', { key: 'stat', className: 'cv-git-stat' }, '+' + file.added + ' -' + file.removed),
+                  ])),
+            ])
+  } else if (tab === 'calls') {
+    const section = (title, list, keyPrefix) => h('div', { key: keyPrefix }, [
+      h('div', { key: 'title', className: 'cv-side-section' }, title),
+      list.length === 0
+        ? h('div', { key: 'none', className: 'cv-msg' }, '—')
+        : list.map((item, index) => h('div', {
+            key: keyPrefix + index,
+            className: 'cv-out-row',
+            title: item.path + ':' + item.line,
+            onClick: () => onJumpRef(item.path, item.line),
+          }, [
+            h('span', { key: 'k', className: 'cv-kind k-' + item.kind }, item.kind.slice(0, 4)),
+            h('span', { key: 'n' }, item.name),
+          ])),
+    ])
+    body = calls
+      ? h('div', null, [section('调用者', calls.callers, 'callers'), section('被调用', calls.callees, 'callees')])
+      : h('div', { className: 'cv-msg' }, t('loading'))
+  } else if (tab === 'outline') {
+    body = outline
+      ? outline.types.map(type => h('div', { key: type.fqn }, [
+          h('div', { key: 't', className: 'cv-out-row', onClick: () => onJump(type.line) }, [
+            h('span', { key: 'k', className: 'cv-kind k-' + type.kind }, type.kind.slice(0, 4)),
+            h('span', { key: 'n' }, type.name),
+          ]),
+          (type.children || []).map(member => h('div', {
+            key: member.name + ':' + member.line,
+            className: 'cv-out-row',
+            style: { paddingLeft: 26 },
+            onClick: () => onJump(member.line),
+          }, [
+            h('span', { key: 'k', className: 'cv-kind k-' + member.kind }, member.kind.slice(0, 4)),
+            h('span', { key: 'n' }, member.name),
+          ])),
+        ]))
+      : h('div', { className: 'cv-msg' }, t('loading'))
+  } else {
+    body = references
+      ? (references.groups.length === 0
+          ? h('div', { className: 'cv-msg' }, t('noReferences'))
+          : references.groups.map(group => h('div', { key: group.path, className: 'cv-ref-group' }, [
+              h('div', { key: 'f', className: 'cv-ref-file', title: group.path }, [
+                h('span', { key: 'icon', className: 'cv-file-icon' }, h(IconFile, { ext: extname(group.path), size: 13 })),
+                h('span', { key: 'name', className: 'cv-ref-file-name' }, group.name),
+                h('span', { key: 'count', className: 'cv-ref-count' }, group.matches.length),
+              ]),
+              group.matches.map((match, index) => h('div', {
+                key: index,
+                className: 'cv-ref-row' + (match.inComment ? ' is-comment' : ''),
+                title: match.preview,
+                onClick: () => onJumpRef(group.path, match.line),
+              }, [
+                h('span', { key: 'line', className: 'cv-ref-line' }, 'L' + match.line),
+                h('span', { key: 'p', className: 'cv-ref-preview' }, match.preview),
+              ])),
+            ])))
+      : h('div', { className: 'cv-msg' }, t('noReferences'))
+  }
+  return h('div', { className: 'cv-side' }, [
+    h('div', { key: 'head', className: 'cv-side-head' }, [
+      h('span', { key: 'o', className: 'cv-side-tab' + (tab === 'outline' ? ' is-active' : ''), onClick: () => onSelectTab('outline') }, t('outline')),
+      h('span', { key: 'r', className: 'cv-side-tab' + (tab === 'refs' ? ' is-active' : ''), onClick: () => onSelectTab('refs') }, t('references')),
+      h('span', { key: 'c', className: 'cv-side-tab' + (tab === 'calls' ? ' is-active' : ''), onClick: () => onSelectTab('calls') }, '调用'),
+      h('span', { key: 'd', className: 'cv-side-tab' + (tab === 'diff' ? ' is-active' : ''), onClick: () => onSelectTab('diff') }, '变更'),
+    ]),
+    h('div', { key: 'body', className: 'cv-side-body' }, body),
+  ])
+}
+
+/* ── page ───────────────────────────────────────────────────────────────── */
+
+function useTheme() {
+  const [theme, setTheme] = React.useState('dark')
+  React.useEffect(() => {
+    const read = () => {
+      try {
+        const body = getComputedStyle(document.body).backgroundColor
+        const html = getComputedStyle(document.documentElement).backgroundColor
+        const color = body && !/rgba?\(0, 0, 0, 0\)/.test(body) ? body : html
+        const parts = String(color).match(/\d+/g)
+        if (!parts || parts.length < 3) return
+        const [r, g, b] = parts.map(Number)
+        const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+        setTheme(luminance > 0.55 ? 'light' : 'dark')
+      } catch {
+        // Keep the dark default.
+      }
+    }
+    read()
+    const observer = new MutationObserver(read)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
+    return () => observer.disconnect()
+  }, [])
+  return theme
+}
+
+
+function renderInline(value, prefix) {
+  const nodes = []
+  const pattern = /(\*\*[^*]+\*\*|`[^`]*`|\[[^\]]*\]\([^)]*\)|\*[^*]+\*)/g
+  let last = 0
+  let match
+  let index = 0
+  while ((match = pattern.exec(value))) {
+    if (match.index > last) nodes.push(value.slice(last, match.index))
+    const token = match[0]
+    if (token.startsWith('**')) nodes.push(h('strong', { key: prefix + 'b' + index++ }, token.slice(2, -2)))
+    else if (token.startsWith('`')) nodes.push(h('code', { key: prefix + 'c' + index++ }, token.slice(1, -1)))
+    else if (token.startsWith('[')) {
+      const link = /^\[([^\]]*)\]\(([^)]*)\)$/.exec(token)
+      nodes.push(h('a', { key: prefix + 'a' + index++, href: link ? link[2] : '#', target: '_blank', rel: 'noreferrer' }, link ? link[1] : token))
+    }
+    else nodes.push(h('em', { key: prefix + 'i' + index++ }, token.slice(1, -1)))
+    last = match.index + token.length
+  }
+  if (last < value.length) nodes.push(value.slice(last))
+  return nodes
+}
+
+function MarkdownView({ text }) {
+  const lines = String(text || '').split(/\r?\n/)
+  const blocks = []
+  let i = 0
+  let key = 0
+  while (i < lines.length) {
+    const raw = lines[i]
+    if (/^\s*```/.test(raw)) {
+      const code = []
+      i += 1
+      while (i < lines.length && !/^\s*```/.test(lines[i])) { code.push(lines[i]); i += 1 }
+      i += 1
+      blocks.push(h('pre', { key: 'p' + key++ }, h('code', null, code.join('\n'))))
+      continue
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(raw)
+    if (heading) {
+      blocks.push(h('h' + heading[1].length, { key: 'h' + key++ }, renderInline(heading[2], 'h' + key)))
+      i += 1
+      continue
+    }
+    if (/^\s*([-*+])\s+/.test(raw)) {
+      const items = []
+      while (i < lines.length && /^\s*([-*+])\s+/.test(lines[i])) {
+        items.push(h('li', { key: 'li' + key++ }, renderInline(lines[i].replace(/^\s*[-*+]\s+/, ''), 'li' + key)))
+        i += 1
+      }
+      blocks.push(h('ul', { key: 'u' + key++ }, items))
+      continue
+    }
+    if (/^\s*\d+\.\s+/.test(raw)) {
+      const items = []
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(h('li', { key: 'li' + key++ }, renderInline(lines[i].replace(/^\s*\d+\.\s+/, ''), 'li' + key)))
+        i += 1
+      }
+      blocks.push(h('ol', { key: 'o' + key++ }, items))
+      continue
+    }
+    if (/^\s*>/.test(raw)) {
+      const quote = []
+      while (i < lines.length && /^\s*>/.test(lines[i])) { quote.push(lines[i].replace(/^\s*>\s?/, '')); i += 1 }
+      blocks.push(h('blockquote', { key: 'q' + key++ }, renderInline(quote.join(' '), 'q' + key)))
+      continue
+    }
+    if (/^\s*(---+|\*\*\*+)\s*$/.test(raw)) {
+      blocks.push(h('hr', { key: 'r' + key++ }))
+      i += 1
+      continue
+    }
+    if (raw.trim() === '') { i += 1; continue }
+    const paragraph = [raw]
+    i += 1
+    while (i < lines.length && lines[i].trim() !== '' && !/^(#{1,6}\s|\s*[-*+]\s|\s*\d+\.\s|>|\s*```)/.test(lines[i])) {
+      paragraph.push(lines[i])
+      i += 1
+    }
+    blocks.push(h('p', { key: 'p' + key++ }, renderInline(paragraph.join(' '), 'p' + key)))
+  }
+  return h('div', { className: 'cv-md-body' }, blocks)
+}
+function ProjectSearchModal({ state, onQuery, onClose, onOpen }) {
+  const groups = state.groups.slice(0, 40)
+  const total = state.groups.reduce((sum, group) => sum + group.matches.length, 0)
+  const status = state.error || (state.loading ? '搜索中…' : (total ? total + ' 处匹配' + (state.truncated ? '（已截断）' : '') : (state.query.trim().length >= 2 ? '没有匹配' : '输入至少 2 个字符')))
+  return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
+    h('div', { className: 'cv-palette cv-search' }, [
+      h('div', { key: 'head', className: 'cv-palette-head' }, [
+        h('span', { key: 'hint', className: 'cv-palette-name' }, '⌕'),
+        h('input', {
+          key: 'input',
+          autoFocus: true,
+          className: 'cv-palette-input',
+          value: state.query,
+          placeholder: '全项目搜索 Java / XML 内容（至少 2 个字符）',
+          onChange: event => onQuery(event.target.value),
+          onKeyDown: event => {
+            if (event.key === 'Escape') { event.preventDefault(); onClose() }
+            else if (event.key === 'Enter') {
+              event.preventDefault()
+              const group = state.groups.find(item => item.matches.length > 0)
+              if (group) onOpen(group.path, group.matches[0].line)
+            }
+          },
+        }),
+      ]),
+      h('div', { key: 'status', className: 'cv-search-status' }, status),
+      h('div', { key: 'list', className: 'cv-palette-list cv-search-list' }, groups.map(group => h('div', {
+        key: group.path,
+        className: 'cv-search-group',
+      }, [
+        h('div', { key: 'file', className: 'cv-search-file', title: group.path }, group.name + '  ' + group.path),
+        ...group.matches.slice(0, 30).map((match, index) => h('div', {
+          key: index,
+          className: 'cv-search-row',
+          onClick: () => onOpen(group.path, match.line),
+        }, [
+          h('span', { key: 'line', className: 'cv-search-line' }, 'L' + match.line),
+          h('span', { key: 'preview', className: 'cv-search-preview' }, match.preview),
+        ])),
+      ])))
+    ]))
+}
+
+function Page(props) {
+  const sessionId = props.sessionId
+  const openPreview = props.openPreview
+  const t = props && typeof props.t === 'function' ? props.t : localT()
+  const theme = useTheme()
+  const [root, setRoot] = React.useState(null)
+  const [levels, setLevels] = React.useState({})
+  const [expanded, setExpanded] = React.useState(() => new Set())
+  const [tabs, setTabs] = React.useState([])
+  const [active, setActive] = React.useState(null)
+  const [error, setError] = React.useState('')
+  const [loading, setLoading] = React.useState(true)
+  const [index, setIndex] = React.useState(null)
+  const [engine, setEngine] = React.useState(() => {
+    try { return localStorage.getItem('dsh.code-view.engine') === 'javac' ? 'javac' : 'index' } catch { return 'index' }
+  })
+
+  const toggleEngine = React.useCallback(() => {
+    setEngine(current => {
+      const next = current === 'javac' ? 'index' : 'javac'
+      try { localStorage.setItem('dsh.code-view.engine', next) } catch { /* quota */ }
+      return next
+    })
+  }, [])
+  const [cursor, setCursor] = React.useState({ line: 1, col: 1 })
+  const [flashLine, setFlashLine] = React.useState(0)
+  const [sideOpen, setSideOpen] = React.useState(true)
+  const [sideTab, setSideTab] = React.useState('outline')
+  const [references, setReferences] = React.useState(null)
+  const [calls, setCalls] = React.useState(null)
+  const [candidates, setCandidates] = React.useState(null)
+  const [quick, setQuick] = React.useState(null)
+  const [toast, setToast] = React.useState('')
+  const [treeWidth, setTreeWidth] = React.useState(() => {
+    try { return Number(localStorage.getItem('dsh.code-view.treeWidth')) || 300 } catch { return 272 }
+  })
+  const [tip, setTip] = React.useState(null)
+  const [mdPreview, setMdPreview] = React.useState(false)
+  const [fileMenu, setFileMenu] = React.useState(null)
+  const levelsRef = React.useRef({})
+  const [find, setFind] = React.useState({ open: false, query: '', caseSensitive: false, index: 0 })
+  const findInputRef = React.useRef(null)
+  const [projectSearch, setProjectSearch] = React.useState({ open: false, query: '', loading: false, groups: [], truncated: false, error: '' })
+  const [git, setGit] = React.useState({ loading: false, error: '', repo: '', branch: '', files: [], at: 0 })
+  const editorRef = React.useRef(null)
+  const gutterRef = React.useRef(null)
+  const rootRef = React.useRef(null)
+  const [viewHeight, setViewHeight] = React.useState(0)
+  const [picker, setPicker] = React.useState(null)
+  const codeRef = React.useRef(null)
+  const hoverRef = React.useRef({ line: 0, col: 0 })
+  const tipTimer = React.useRef(null)
+  const tipSeq = React.useRef(0)
+  const historyRef = React.useRef({ list: [], index: -1 })
+  const quickTimer = React.useRef(0)
+  const tabsRef = React.useRef(tabs)
+  const activeRef = React.useRef(active)
+  tabsRef.current = tabs
+  activeRef.current = active
+
+  const activeTab = tabs.find(tab => tab.path === active) || null
+
+
+  // The conversation view host gives plugins an auto-height wrapper, so 100%
+  // does not constrain us: measure the visible area and fix the height, which
+  // keeps the tree and tabs in place and scrolls only the code area.
+  React.useEffect(() => {
+    let frame = 0
+    const measure = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        const element = rootRef.current
+        if (!element) return
+        const rect = element.getBoundingClientRect()
+        let bottom = window.innerHeight
+        let parent = element.parentElement
+        while (parent) {
+          const style = getComputedStyle(parent)
+          if (/(auto|scroll|hidden)/.test(style.overflowY) && parent.clientHeight > 0) {
+            const parentRect = parent.getBoundingClientRect()
+            bottom = Math.min(bottom, parentRect.bottom)
+            break
+          }
+          parent = parent.parentElement
+        }
+        const next = Math.max(240, Math.round(bottom - rect.top - 2))
+        setViewHeight(current => (Math.abs(current - next) > 2 ? next : current))
+      })
+    }
+    measure()
+    const timer = setTimeout(measure, 350)
+    window.addEventListener('resize', measure)
+    const timer2 = setTimeout(measure, 900)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('resize', measure)
+      clearTimeout(timer2)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [])
+  const flash = React.useCallback(line => {
+    setFlashLine(line)
+    setTimeout(() => setFlashLine(current => (current === line ? 0 : current)), 1500)
+  }, [])
+
+  const scrollToLine = React.useCallback(line => {
+    const container = codeRef.current
+    if (container) {
+      const target = container.querySelector('[data-line="' + line + '"]')
+      if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center' })
+    }
+    flash(line)
+  }, [flash])
+
+  const loadRoot = React.useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const listing = await api('/tree', {})
+      if (!listing.roots || listing.roots.length === 0) {
+        setRoot(null)
+        setLevels({}); levelsRef.current = {}
+        setLoading(false)
+        return
+      }
+      setRoot(listing)
+      setLevels({ [listing.path]: listing.entries })
+      setLoading(false)
+      // restore this root's tabs
+      try {
+        const saved = JSON.parse(localStorage.getItem('dsh.code-view.tabs:' + listing.path) || 'null')
+        if (saved && Array.isArray(saved.tabs) && saved.tabs.length > 0) {
+          setTabs(saved.tabs.filter(path => !DELEGATED_EXTENSIONS.has(extname(path).toLowerCase().replace(/^\./, '')) && !String(path).startsWith('external:') && String(path).toLowerCase().startsWith(listing.path.toLowerCase())).slice(0, 12).map(path => ({ path, name: basename(path), loading: true, lines: null })))
+          const first = saved.active && saved.tabs.includes(saved.active) ? saved.active : saved.tabs[0]
+          setActive(first)
+        }
+      } catch {
+        // Ignore a corrupted saved session.
+      }
+    } catch (failure) {
+      setError(String(failure.message || failure))
+      setLoading(false)
+    }
+  }, [])
+
+  const openPicker = React.useCallback(async path => {
+    setPicker({ path: path || '', entries: [], parent: null, loading: true, error: '' })
+    try {
+      const listing = await api('/browse', { path: path || '' })
+      setPicker({ path: listing.path, parent: listing.parent, entries: listing.entries, loading: false, error: '' })
+    } catch (failure) {
+      setPicker(current => (current ? { ...current, loading: false, error: String(failure.message || failure) } : current))
+    }
+  }, [])
+
+  const chooseRoot = React.useCallback(async path => {
+    if (!path) return
+    try {
+      await api('/roots', { roots: [path] })
+      setPicker(null)
+      setRoot(null)
+      setLevels({}); levelsRef.current = {}
+      setTabs([])
+      setActive(null)
+      setIndex(null)
+      await loadRoot()
+    } catch (failure) {
+      setToast(String(failure.message || failure))
+    }
+  }, [loadRoot])
+
+  React.useEffect(() => { void loadRoot() }, [loadRoot])
+
+  React.useEffect(() => {
+    let stopped = false
+    const tick = async () => {
+      try {
+        const value = await api('/status')
+        if (!stopped) setIndex(value.index)
+      } catch {
+        // The host may be reloading.
+      }
+    }
+    void tick()
+    const timer = setInterval(tick, 8000)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [])
+
+  React.useEffect(() => {
+    let stopped = false
+    let info = null
+    api('/version').then(value => { if (!stopped) info = value }).catch(() => {})
+    const timer = setInterval(async () => {
+      try {
+        const value = await api('/version')
+        if (stopped) return
+        if (!info) info = value
+        if (info.build !== BUILD && value.build !== BUILD && value.build !== 'unknown') {
+          stopped = true
+          window.location.reload()
+        }
+      } catch {
+        // Retry next tick.
+      }
+    }, 4000)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [])
+
+  // Persist the open tabs per root.
+  React.useEffect(() => {
+    if (!root) return
+    const payload = { tabs: tabs.map(tab => tab.path).slice(0, 12), active }
+    try { localStorage.setItem('dsh.code-view.tabs:' + root.path, JSON.stringify(payload)) } catch { /* quota */ }
+  }, [root, tabs, active])
+
+  React.useEffect(() => {
+    try { localStorage.setItem('dsh.code-view.treeWidth', String(treeWidth)) } catch { /* quota */ }
+  }, [treeWidth])
+
+  // Load the active tab's content when it was restored lazily.
+  React.useEffect(() => {
+    const tab = tabs.find(item => item.path === active)
+    if (!tab || !tab.loading || tab.lines !== null || tab.external) return
+    void loadTabContent(tab.path)
+  }, [active, tabs])
+
+  const loadTabContent = React.useCallback(async path => {
+    try {
+      const imageExt = extname(path).toLowerCase().replace(/^\./, '')
+      if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico'].includes(imageExt)) {
+        const response = await fetch(API + '/raw', { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-code-view': '1' }, body: JSON.stringify({ path }) })
+        if (!response.ok) throw new Error('读取图片失败 HTTP ' + response.status)
+        const blob = await response.blob()
+        const imageUrl = URL.createObjectURL(blob)
+        setTabs(previous => previous.map(tab => (tab.path === path
+          ? { ...tab, loading: false, lines: [], imageUrl, outline: { types: [] } }
+          : tab)))
+        return
+      }
+      const page = await api('/read', { path, offset: 1, limit: 8000 })
+      let outline = null
+      try { outline = await api('/outline', { path }) } catch { outline = null }
+      setTabs(previous => previous.map(tab => (tab.path === path
+        ? { ...tab, loading: false, lines: page.lines, encoding: page.encoding, totalLines: page.totalLines, bytes: page.bytes, mtime: page.mtime, binary: page.binary === true, outline }
+        : tab)))
+    } catch (failure) {
+      const message = String(failure.message || failure)
+      setTabs(previous => previous.map(tab => (tab.path === path
+        ? { ...tab, loading: false, lines: [], error: message }
+        : tab)))
+      if (message.includes('outside configured roots')) {
+        setToast('该文件不在当前项目根目录下，请重新选择目录')
+        setTabs(previous => previous.filter(tab => tab.path !== path))
+      }
+    }
+  }, [])
+
+  const pushHistory = React.useCallback(entry => {
+    const history = historyRef.current
+    history.list = history.list.slice(0, history.index + 1)
+    history.list.push(entry)
+    history.index = history.list.length - 1
+  }, [])
+
+  const openFile = React.useCallback(async (path, line) => {
+    if (openPreview && sessionId) {
+      const delegatedExt = extname(path).toLowerCase().replace(/^\./, '')
+      if (DELEGATED_EXTENSIONS.has(delegatedExt)) {
+        const opened = openPreview(sessionId, path, line)
+        if (opened) {
+          setToast(t('openedPreview') + ' ' + basename(path))
+          return
+        }
+      }
+    }
+    setActive(path)
+    setTabs(previous => (previous.some(tab => tab.path === path)
+      ? previous
+      : [...previous, { path, name: basename(path), loading: true, lines: null }]))
+    const existing = tabsRef.current.find(tab => tab.path === path)
+    if (!existing || existing.lines === null) await loadTabContent(path)
+    if (line) setTimeout(() => scrollToLine(line), 40)
+  }, [loadTabContent, openPreview, scrollToLine, sessionId, t])
+
+  const openLocation = React.useCallback((location, remember = true) => {
+    if (!location || !location.path) return
+    const target = { path: location.path, line: location.line || 1, col: location.col || 1 }
+    if (remember) pushHistory(target)
+    setCursor({ line: target.line, col: target.col })
+    if (target.path === activeRef.current) {
+      scrollToLine(target.line)
+      return
+    }
+    void openFile(target.path, target.line)
+  }, [openFile, pushHistory, scrollToLine])
+
+  const openExternal = React.useCallback(async (external, fromPath) => {
+    const key = 'external:' + external.fqn
+    setTabs(previous => previous.some(tab => tab.path === key)
+      ? previous
+      : [...previous, { path: key, name: external.fqn.split('.').pop(), loading: true, lines: null, outline: { types: [] }, external: true }])
+    setActive(key)
+    try {
+      const data = await api('/external-class', { fqn: external.fqn, file: fromPath })
+      const text = String(data.text || '')
+      setTabs(previous => previous.map(tab => tab.path === key
+        ? { ...tab, name: data.title || external.fqn.split('.').pop(), loading: false, lines: text.split(/\r?\n/), encoding: 'utf-8', totalLines: 0, outline: { types: [] }, external: true }
+        : tab))
+      if (external.member) setToast('已打开外部类 ' + external.fqn)
+    } catch (failure) {
+      setTabs(previous => previous.filter(tab => tab.path !== key))
+      setToast(String(failure.message || failure))
+    }
+  }, [t])
+
+  const jumpFrom = React.useCallback(async (line, col) => {
+    if (!activeTab) return
+    setToast('')
+    try {
+      const ext = extname(activeTab.path).toLowerCase().replace(/^\./,'')
+      const isMarkup = ext === 'xml' || ext === 'html' || ext === 'htm'
+      const [result, impl, mapper] = await Promise.all([
+        isMarkup ? Promise.resolve({ locations: [] }) : api('/define', { path: activeTab.path, line, column: col, engine }),
+        isMarkup ? Promise.resolve(null) : api('/implementations-at', { path: activeTab.path, line, column: col }).catch(() => null),
+        api('/mapper-at', { path: activeTab.path, line, column: col }).catch(() => null),
+      ])
+      const mapperHits = mapper && Array.isArray(mapper.locations) ? mapper.locations : []
+      if (mapperHits.length === 1) { openLocation(mapperHits[0]); return }
+      if (mapperHits.length > 1) { setCandidates({ items: mapperHits }); return }
+      if (result.external && result.external.fqn) {
+        await openExternal(result.external, activeTab.path)
+        return
+      }
+      const preferred = impl && impl.prefer && Array.isArray(impl.locations) ? impl.locations : []
+      if (result.confidence !== 'override' && preferred.length === 1) { openLocation(preferred[0]); return }
+      if (result.confidence !== 'override' && preferred.length > 1) { setCandidates({ items: preferred }); return }
+      if (result.locations && result.locations.length === 1) { openLocation(result.locations[0]); return }
+      if (result.candidates && result.candidates.length > 0) { setCandidates({ items: result.candidates }); return }
+      if (result.note) { setToast(String(result.note)); return }
+      setToast(t('noDefinition'))
+    } catch (failure) {
+      setToast(String(failure.message || failure))
+    }
+  }, [activeTab, engine, openLocation, t])
+
+  const runReferences = React.useCallback(async () => {
+    if (!activeTab) return
+    const position = hoverRef.current
+    if (!position.line) { setToast(t('noCursor')); return }
+    setSideOpen(true)
+    setSideTab('refs')
+    try {
+      const result = await api('/references', { path: activeTab.path, line: position.line, column: position.col, limit: 400, engine })
+      setReferences(result)
+    } catch (failure) {
+      setToast(String(failure.message || failure))
+    }
+  }, [activeTab, engine])
+
+  const runImplementations = React.useCallback(async () => {
+    if (!activeTab) return
+    const position = hoverRef.current
+    if (!position.line) { setToast(t('noCursor')); return }
+    try {
+      const result = await api('/implementations-at', { path: activeTab.path, line: position.line, column: position.col })
+      const locations = result.locations || []
+      if (locations.length === 1) openLocation(locations[0])
+      else if (locations.length > 1) setCandidates({ items: locations })
+      else setToast(t('noDefinition'))
+    } catch (failure) {
+      setToast(String(failure.message || failure))
+    }
+  }, [activeTab, openLocation, t])
+
+  const runCalls = React.useCallback(async () => {
+    if (!activeTab) return
+    const position = hoverRef.current
+    if (!position.line) return
+    setSideOpen(true)
+    setSideTab('calls')
+    setCalls(null)
+    try {
+      const [callers, callees] = await Promise.all([
+        api('/callers', { path: activeTab.path, line: position.line, column: position.col }),
+        api('/callees', { path: activeTab.path, line: position.line, column: position.col }),
+      ])
+      setCalls({ callers: callers.locations || [], callees: callees.locations || [] })
+    } catch (failure) {
+      setToast(String(failure.message || failure))
+    }
+  }, [activeTab])
+
+  const toggle = React.useCallback(async entry => {
+    setExpanded(previous => {
+      const next = new Set(previous)
+      if (next.has(entry.path)) next.delete(entry.path)
+      else next.add(entry.path)
+      return next
+    })
+    if (!(entry.path in levels)) {
+      try {
+        const listing = await api('/tree', { path: entry.path })
+        setLevels(previous => ({ ...previous, [listing.path]: listing.entries }))
+      } catch (failure) {
+        setError(String(failure.message || failure))
+      }
+    }
+  }, [levels])
+
+  const openEntry = React.useCallback(entry => {
+    pushHistory({ path: entry.path, line: 1, col: 1 })
+    void openFile(entry.path, 1)
+  }, [openFile, pushHistory])
+
+  const closeTab = React.useCallback(path => {
+    setTabs(previous => {
+      const next = previous.filter(tab => tab.path !== path)
+      if (activeRef.current === path) setActive(next.length > 0 ? next[next.length - 1].path : null)
+      return next
+    })
+  }, [])
+
+  const quickOpen = React.useCallback(query => {
+    clearTimeout(quickTimer.current)
+    setQuick(current => (current ? { ...current, query, loading: true } : current))
+    const requested = query
+    quickTimer.current = setTimeout(async () => {
+      try {
+        const result = await api('/quick-open', { query: requested, limit: 80 })
+        setQuick(current => (current && current.query === requested ? { ...current, items: result.files || [], index: 0, loading: false } : current))
+      } catch {
+        setQuick(current => (current && current.query === requested ? { ...current, items: [], loading: false } : current))
+      }
+    }, 90)
+  }, [])
+
+  const openQuick = React.useCallback(async () => {
+    setQuick({ query: '', items: [], index: 0, loading: true })
+    try {
+      const result = await api('/quick-open', { query: '', limit: 80 })
+      setQuick(current => (current ? { ...current, items: result.files || [], loading: false } : current))
+    } catch {
+      setQuick(current => (current ? { ...current, items: [], loading: false } : current))
+    }
+  }, [])
+
+  const openPicked = React.useCallback(file => {
+    setQuick(null)
+    if (!file) return
+    pushHistory({ path: file.path, line: 1, col: 1 })
+    void openFile(file.path, 1)
+  }, [openFile, pushHistory])
+
+
+  const tokenLines = React.useMemo(() => {
+    if (!activeTab || !activeTab.lines) return []
+    const text = activeTab.lines.join('\n')
+    const ext = extname(activeTab.path).toLowerCase().replace(/^\./,'')
+    return tokenizeByLanguage(text, languageOf(activeTab.path))
+  }, [activeTab && activeTab.lines, activeTab && activeTab.path])
+
+  const findHits = React.useMemo(() => {
+    if (!find.open || !find.query || !activeTab || !activeTab.lines) return []
+    const needle = find.caseSensitive ? find.query : find.query.toLowerCase()
+    const hits = []
+    for (let i = 0; i < activeTab.lines.length && hits.length < 5000; i += 1) {
+      const line = activeTab.lines[i]
+      const hay = find.caseSensitive ? line : line.toLowerCase()
+      let from = 0
+      while (hits.length < 5000) {
+        const at = hay.indexOf(needle, from)
+        if (at < 0) break
+        hits.push({ line: i + 1, col: at + 1 })
+        from = at + Math.max(1, needle.length)
+      }
+    }
+    return hits
+  }, [find.open, find.query, find.caseSensitive, activeTab && activeTab.lines])
+
+  const findRanges = React.useMemo(() => {
+    const map = new Map()
+    if (!find.open || !find.query) return map
+    for (const hit of findHits) {
+      const list = map.get(hit.line) || []
+      list.push({ start: hit.col, end: hit.col + find.query.length })
+      map.set(hit.line, list)
+    }
+    return map
+  }, [findHits, find.open, find.query])
+
+  const currentHit = findHits.length ? findHits[Math.min(find.index, findHits.length - 1)] : null
+
+  const stepHit = React.useCallback(delta => {
+    if (!findHits.length) return
+    setFind(current => ({ ...current, index: (current.index + delta + findHits.length) % findHits.length }))
+  }, [findHits.length])
+
+  const openFind = React.useCallback(() => setFind(current => ({ ...current, open: true })), [])
+  const closeFind = React.useCallback(() => setFind(current => ({ ...current, open: false, index: 0 })), [])
+
+  React.useEffect(() => {
+    if (!root || !active || !String(active).toLowerCase().startsWith(String(root.path).toLowerCase())) return
+    let cancelled = false
+    const run = async () => {
+      const sepChar = root.path.includes('\\') ? '\\' : '/'
+      const rel = String(active).slice(root.path.length).replace(/^[\\/]/, '')
+      const parts = rel.split(/[\\/]/).filter(Boolean)
+      const loaded = {}
+      let dir = root.path
+      const nextExpanded = new Set()
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        dir = dir + sepChar + parts[i]
+        nextExpanded.add(dir)
+        try {
+          const listing = await api('/tree', { path: dir })
+          loaded[dir] = listing.entries || []
+        } catch { /* keep going */ }
+      }
+      if (cancelled) return
+      setLevels(previous => ({ ...previous, ...loaded }))
+      setExpanded(previous => {
+        const next = new Set(previous)
+        nextExpanded.forEach(item => next.add(item))
+        return next
+      })
+      requestAnimationFrame(() => {
+        try {
+          const row = document.querySelector('.cv-tree-body [data-path]')
+          if (!row) return
+          const nodes = document.querySelectorAll('.cv-tree-body [data-path]')
+          for (const node of nodes) {
+            if (node.getAttribute('data-path') === active) { node.scrollIntoView({ block: 'nearest' }); break }
+          }
+        } catch { /* ignore */ }
+      })
+    }
+    void run()
+    return () => { cancelled = true }
+  }, [active, root && root.path])
+
+  React.useEffect(() => {
+    if (!find.open || !currentHit) return
+    scrollToLine(currentHit.line)
+  }, [find.open, currentHit, scrollToLine])
+
+  React.useEffect(() => {
+    if (!find.open || !findInputRef.current) return
+    findInputRef.current.focus()
+    findInputRef.current.select()
+  }, [find.open])
+
+  React.useEffect(() => {
+    if (!projectSearch.open) return
+    const term = projectSearch.query.trim()
+    if (term.length < 2) {
+      setProjectSearch(current => (current.groups.length ? { ...current, groups: [], truncated: false, error: '' } : current))
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      setProjectSearch(current => ({ ...current, loading: true, error: '' }))
+      try {
+        const result = await api('/search', { query: term, limit: 300 })
+        if (!cancelled) setProjectSearch(current => ({ ...current, loading: false, groups: result.groups || [], truncated: result.truncated === true }))
+      } catch (failure) {
+        if (!cancelled) setProjectSearch(current => ({ ...current, loading: false, error: String(failure.message || failure) }))
+      }
+    }, 350)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [projectSearch.open, projectSearch.query])
+
+  const crumbs = React.useMemo(() => {
+    if (!activeTab || !activeTab.outline) return []
+    const outline = activeTab.outline
+    const line = cursor.line
+    let type = null
+    for (const candidate of outline.types) if (candidate.line <= line) type = candidate
+    const items = []
+    if (outline.package) items.push({ label: outline.package, line: 1 })
+    if (type) {
+      items.push({ label: type.name, line: type.line })
+      let member = null
+      for (const candidate of type.children || []) if (candidate.line <= line) member = candidate
+      if (member && member.kind !== 'enumconst') items.push({ label: member.name, line: member.line })
+    }
+    return items
+  }, [activeTab, cursor.line])
+
+  const showTip = React.useCallback(async (line, col, event) => {
+    if (line === null || !event) {
+      clearTimeout(tipTimer.current)
+      setTip(null)
+      return
+    }
+    hoverRef.current = { line, col }
+    clearTimeout(tipTimer.current)
+    const seq = ++tipSeq.current
+    const x = event.clientX
+    const y = event.clientY
+    tipTimer.current = setTimeout(async () => {
+      if (seq !== tipSeq.current || !activeTab) return
+      try {
+        const info = await api('/hover', { path: activeTab.path, line, column: col, engine })
+        if (seq !== tipSeq.current) return
+        if (!info.signature && !info.doc) return
+        setTip({ x, y, signature: info.signature || '', doc: info.doc || '', kind: info.kind || '' })
+      } catch {
+        // Hover is best effort.
+      }
+    }, 380)
+  }, [activeTab, engine])
+
+  const startResize = React.useCallback(event => {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = treeWidth
+    const move = moveEvent => {
+      const next = Math.max(220, Math.min(560, startWidth + moveEvent.clientX - startX))
+      setTreeWidth(next)
+    }
+    const up = () => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }, [treeWidth])
+
+  const sideVisible = sideOpen && Boolean(activeTab)
+
+
+  const toggleEdit = React.useCallback(() => {
+    const active = activeRef.current
+    setTabs(previous => previous.map(tab => {
+      if (tab.path !== active) return tab
+      if (tab.editing) return { ...tab, editing: false, draft: null }
+      return { ...tab, editing: true, draft: (tab.lines || []).join('\n') }
+    }))
+  }, [])
+
+  const saveDraft = React.useCallback(async () => {
+    const active = activeRef.current
+    const tab = tabsRef.current.find(item => item.path === active && item.editing)
+    if (!tab) return
+    try {
+      const result = await api('/write', { path: tab.path, text: tab.draft || '', baseMtime: tab.mtime })
+      setTabs(previous => previous.map(item => item.path === tab.path
+        ? { ...item, editing: false, draft: null, dirty: false, mtime: result.mtime, lines: String(tab.draft || '').split(/\r?\n/) }
+        : item))
+      setToast('已保存')
+      void loadGit()
+    } catch (failure) {
+      const message = String(failure.message || failure)
+      setToast(message.includes('changed on disk') ? '文件已在磁盘上被修改，保存已取消，请重新打开后再编辑' : message)
+    }
+  }, [])
+
+  const loadGit = React.useCallback(async () => {
+    setGit(current => ({ ...current, loading: true, error: '' }))
+    try {
+      const result = await api('/git', { path: root ? root.path : '' })
+      setGit({ loading: false, error: '', repo: result.repo || '', branch: result.branch || '', files: result.files || [], at: Date.now() })
+    } catch (failure) {
+      setGit({ loading: false, error: String(failure.message || failure), repo: '', branch: '', files: [] })
+    }
+  }, [root && root.path])
+
+  React.useEffect(() => {
+    if (sideOpen && sideTab === 'diff') void loadGit()
+  }, [sideOpen, sideTab, loadGit])
+
+  const editorView = activeTab && activeTab.editing
+    ? h('div', { className: 'cv-edit' }, [
+        h('div', { key: 'gutter', className: 'cv-edit-gutter', ref: gutterRef },
+          String(activeTab.draft || '').split(/\r?\n/).map((_, index) => h('div', { key: index, className: 'cv-edit-ln' }, index + 1))),
+        h('textarea', {
+          key: 'area',
+          ref: editorRef,
+          className: 'cv-edit-area',
+          spellCheck: false,
+          wrap: 'off',
+          value: activeTab.draft || '',
+          onChange: event => setTabs(previous => previous.map(tab => tab.path === activeTab.path ? { ...tab, draft: event.target.value } : tab)),
+          onScroll: event => { if (gutterRef.current) gutterRef.current.scrollTop = event.target.scrollTop },
+          onKeyDown: event => {
+            if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
+              event.preventDefault()
+              event.stopPropagation()
+              void saveDraft()
+            }
+          },
+        }),
+      ])
+    : null
+
+  React.useEffect(() => {
+    const onKey = event => {
+      const meta = event.ctrlKey || event.metaKey
+      if (event.key === 'Escape' && fileMenu) { event.preventDefault(); setFileMenu(null); return }
+      if (meta && (event.key === 's' || event.key === 'S')) {
+        if (activeTab && activeTab.editing) { event.preventDefault(); event.stopPropagation(); void saveDraft() }
+        return
+      }
+      if (meta && (event.key === 'f' || event.key === 'F')) {
+        event.preventDefault()
+        if (event.shiftKey) setProjectSearch(current => ({ ...current, open: true }))
+        else openFind()
+        return
+      }
+      if (event.key === 'F3') { event.preventDefault(); stepHit(event.shiftKey ? -1 : 1); return }
+      if (event.key === 'Escape' && find.open) { event.preventDefault(); closeFind(); return }
+      if (meta && !event.shiftKey && !event.altKey && (event.key === 'p' || event.key === 'P')) {
+        event.preventDefault()
+        void openQuick()
+        return
+      }
+      if (meta && !event.shiftKey && (event.key === 'w' || event.key === 'W')) {
+        if (activeRef.current) { event.preventDefault(); closeTab(activeRef.current) }
+        return
+      }
+      if (event.key === 'F12' && !event.shiftKey) {
+        if (activeTab) {
+          event.preventDefault()
+          const position = hoverRef.current
+          if (position.line) void jumpFrom(position.line, position.col)
+          else setToast(t('noCursor'))
+        }
+        return
+      }
+      if (event.shiftKey && event.key === 'F12') {
+        event.preventDefault()
+        void runReferences()
+        return
+      }
+      if (meta && event.altKey && (event.key === 'h' || event.key === 'H' || event.code === 'KeyH')) {
+        event.preventDefault()
+        void runCalls()
+        return
+      }
+      if (meta && event.altKey && (event.key === 'b' || event.key === 'B' || event.code === 'KeyB')) {
+        event.preventDefault()
+        void runImplementations()
+        return
+      }
+      if (event.altKey && event.key === 'ArrowLeft') {
+        const history = historyRef.current
+        if (history.index > 0) {
+          history.index -= 1
+          openLocation(history.list[history.index], false)
+        }
+        return
+      }
+      if (event.altKey && event.key === 'ArrowRight') {
+        const history = historyRef.current
+        if (history.index < history.list.length - 1) {
+          history.index += 1
+          openLocation(history.list[history.index], false)
+        }
+        return
+      }
+      if (event.key === 'Escape') {
+        setCandidates(null)
+        setQuick(null)
+        setTip(null)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [activeTab, closeFind, closeTab, find.open, jumpFrom, openFind, openLocation, openQuick, runCalls, runImplementations, runReferences, stepHit, activeTab, saveDraft, fileMenu])
+
+  const openFileMenu = React.useCallback((event, path) => {
+    if (!path) return
+    event.preventDefault()
+    event.stopPropagation()
+    const x = Math.min(event.clientX, Math.max(8, window.innerWidth - 236))
+    const y = Math.min(event.clientY, Math.max(8, window.innerHeight - 232))
+    setFileMenu({ x, y, path, open: tabsRef.current.some(tab => tab.path === path) })
+  }, [])
+
+  const copyFile = React.useCallback(async (path, kind) => {
+    const name = basename(path)
+    const relative = root && path.toLowerCase().startsWith(String(root.path).toLowerCase())
+      ? path.slice(root.path.length).replace(/^[\\/]/, '')
+      : path
+    const tab = tabsRef.current.find(item => item.path === path)
+    let text = ''
+    if (kind === 'name') text = name
+    else if (kind === 'rel') text = relative
+    else if (kind === 'abs') text = path
+    else if (kind === 'content') {
+      if (!tab || !Array.isArray(tab.lines)) { setToast('文件未打开，无法复制内容'); return }
+      text = tab.lines.join('\n')
+    }
+    const ok = await copyText(text)
+    setToast(ok ? '已复制' + ({ name: '文件名', rel: '相对路径', abs: '绝对路径', content: '文件内容' }[kind] || '') : '复制失败')
+  }, [root && root.path])
+
+  const closeOtherTabs = React.useCallback(path => {
+    setTabs(previous => previous.filter(tab => tab.path === path || tab.external === true))
+    setActive(path)
+  }, [])
+
+  const handleTokenClick = React.useCallback((line, col, event) => {
+    const currentTab = tabsRef.current.find(tab => tab.path === activeRef.current)
+    if (currentTab && currentTab.external) return
+    hoverRef.current = { line, col }
+    setCursor({ line, col })
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault()
+      void jumpFrom(line, col)
+    }
+  }, [jumpFrom])
+
+  const codePane = activeTab
+    ? (activeTab.error || activeTab.binary || activeTab.imageUrl
+        ? (activeTab.imageUrl
+            ? h('div', { className: 'cv-image-wrap' }, h('img', { className: 'cv-image', src: activeTab.imageUrl, alt: activeTab.name || 'image' }))
+            : h('div', { className: 'cv-empty' }, h('div', { className: 'cv-err' }, activeTab.binary ? '二进制文件 · ' + Math.max(1, Math.round(Number(activeTab.bytes || 0) / 1024)) + ' KB · 暂不支持预览' : t('failed') + ': ' + activeTab.error)))
+        : (activeTab.loading && activeTab.lines === null
+            ? h('div', { className: 'cv-empty' }, t('loading'))
+            : h('div', { className: 'cv-code-col' }, [
+                find.open ? h('div', { key: 'find', className: 'cv-find' }, [
+                  h('input', {
+                    key: 'input',
+                    ref: findInputRef,
+                    className: 'cv-find-input',
+                    value: find.query,
+                    placeholder: t('findPlaceholder'),
+                    onChange: event => setFind(current => ({ ...current, query: event.target.value, index: 0 })),
+                    onKeyDown: event => {
+                      if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); stepHit(event.shiftKey ? -1 : 1) }
+                      else if (event.key === 'Escape') { event.preventDefault(); closeFind() }
+                    },
+                  }),
+                  h('span', { key: 'count', className: 'cv-find-count' }, findHits.length ? ((find.index % findHits.length) + 1) + '/' + findHits.length : '0/0'),
+                  h('button', { key: 'prev', className: 'cv-find-btn', title: t('findPrev'), onClick: () => stepHit(-1) }, '↑'),
+                  h('button', { key: 'next', className: 'cv-find-btn', title: t('findNext'), onClick: () => stepHit(1) }, '↓'),
+                  h('button', { key: 'case', className: 'cv-find-btn' + (find.caseSensitive ? ' is-on' : ''), title: t('caseSensitive'), onClick: () => setFind(current => ({ ...current, caseSensitive: !current.caseSensitive, index: 0 })) }, 'Aa'),
+                  h('button', { key: 'close', className: 'cv-find-btn', title: t('close'), onClick: closeFind }, '×'),
+                ]) : null,
+                activeTab.editing ? editorView : h('div', { key: 'code', className: 'cv-code-wrap', ref: codeRef, onContextMenu: event => openFileMenu(event, activeTab.path) },
+                  h('div', { className: 'cv-code' }, tokenLines.map((tokens, index) => h(CodeLine, {
+                    key: index,
+                    tokens,
+                    lineNumber: index + 1,
+                    current: cursor.line === index + 1,
+                    flash: flashLine === index + 1,
+                    hits: findRanges.get(index + 1),
+                    activeCol: currentHit && currentHit.line === index + 1 ? currentHit.col : 0,
+                    onTokenClick: handleTokenClick,
+                    onTokenHover: showTip,
+                  }))))
+              ])))
+    : h(EmptyPane, { t })
+
+  return h('div', {
+    className: 'cv-root cv-' + theme,
+    ref: rootRef,
+    style: viewHeight ? { height: viewHeight + 'px', maxHeight: viewHeight + 'px' } : undefined,
+  }, [
+    h('style', { key: 'style' }, STYLES),
+    h('div', { key: 'head', className: 'cv-head' }, [
+      h('div', { key: 'brand', className: 'cv-brand' }, [
+        h('span', { key: 'icon', className: 'cv-brand-icon' }, h(IconCode, { size: 15 })),
+        h('span', { key: 'text' }, t('title')),
+      ]),
+      h('span', { key: 'root', className: 'cv-root-chip', title: root ? root.path : t('noRoot'), onClick: () => void openPicker(root ? root.path : '') }, [
+        h(IconFolder, { key: 'icon', size: 13 }),
+        h('span', { key: 'path' }, root ? root.name : t('openFolder')),
+      ]),
+      h('span', { key: 'spacer', className: 'cv-head-spacer' }),
+      h('button', { key: 'outline', className: 'cv-icon-btn' + (sideVisible && sideTab === 'outline' ? ' is-on' : ''), title: t('outline'), onClick: () => { setSideOpen(true); setSideTab('outline') } },
+        h(IconOutline, { size: 14 })),
+      h('button', { key: 'refs', className: 'cv-icon-btn' + (sideVisible && sideTab === 'refs' ? ' is-on' : ''), title: t('references') + ' (Shift+F12)', onClick: () => void runReferences() },
+        h(IconRefs, { size: 14 })),
+        h('button', { key: 'impl', className: 'cv-icon-btn', title: '转到实现 (Ctrl+Alt+B)', onClick: () => void runImplementations() }, '实现'),
+        h('button', { key: 'git', className: 'cv-icon-btn' + (sideVisible && sideTab === 'diff' ? ' is-on' : ''), title: 'Git 变更', onClick: () => { setSideOpen(true); setSideTab('diff'); void loadGit() } }, '变更'),
+        activeTab && !activeTab.external && !activeTab.binary && !activeTab.imageUrl && Array.isArray(activeTab.lines) && (!activeTab.totalLines || activeTab.totalLines <= activeTab.lines.length) && !activeTab.editing
+          ? h('button', { key: 'edit', className: 'cv-icon-btn', title: '编辑（Ctrl+S 保存）', onClick: toggleEdit }, '编辑')
+          : null,
+        activeTab && activeTab.editing
+          ? [h('button', { key: 'save', className: 'cv-icon-btn', onClick: () => void saveDraft() }, '保存'), h('button', { key: 'cancel', className: 'cv-icon-btn', onClick: toggleEdit }, '取消')]
+          : null,
+        h('button', { key: 'find', className: 'cv-icon-btn', title: '全项目搜索 (Ctrl+Shift+F)', onClick: () => setProjectSearch(current => ({ ...current, open: true })) }, '⌕'),
+        h('button', { key: 'calls', className: 'cv-icon-btn' + (sideVisible && sideTab === 'calls' ? ' is-on' : ''), title: '调用层次 (Ctrl+Alt+H)', onClick: () => void runCalls() },
+          h(IconOutline, { size: 14 })),
+      h('button', { key: 'refresh', className: 'cv-icon-btn', title: t('refresh'), onClick: () => { setExpanded(new Set()); setLevels({}); levelsRef.current = {}; void loadRoot() } },
+        h(IconRefresh, { size: 14 })),
+    ]),
+    h('div', { key: 'body', className: 'cv-body' }, [
+      h(TreePane, {
+        onMenu: openFileMenu,
+        key: 'tree', root, levels, expanded, active, error, loading, width: treeWidth, t,
+        onToggle: toggle, onOpen: openEntry, onResizeStart: startResize,
+        onRefresh: () => { setExpanded(new Set()); setLevels({}); levelsRef.current = {}; void loadRoot() },
+        onCollapse: () => setExpanded(new Set()),
+        onPick: () => void openPicker(root ? root.path : ''),
+      }),
+      h('div', { key: 'editor', className: 'cv-editor' }, [
+        h(TabBar, { key: 'tabs', tabs, active, onSelect: path => { setActive(path); const tab = tabsRef.current.find(item => item.path === path); if (tab && tab.lines === null) void loadTabContent(path) }, onClose: closeTab, onMenu: openFileMenu }),
+        activeTab ? h(Breadcrumbs, { key: 'bread', crumbs, onJump: line => { setCursor({ line, col: 1 }); scrollToLine(line) } }) : null,
+        codePane,
+        h(StatusBar, {
+          key: 'status', activeTab, cursor, index, toast, sideOpen: sideVisible, hasRoot: Boolean(root), engine, onToggleEngine: toggleEngine, t,
+          onToggleSide: () => setSideOpen(open => !open), onRefresh: () => { setExpanded(new Set()); setLevels({}); levelsRef.current = {}; void loadRoot() },
+        }),
+      ]),
+      sideVisible ? h(SidePane, {
+        key: 'side', tab: sideTab, outline: activeTab.outline, references, calls, git, t,
+        onOpenGitFile: file => openLocation({ path: file.path, line: (file.hunks && file.hunks[0] && file.hunks[0].line) || 1 }, true),
+        onRefreshGit: () => void loadGit(),
+        onSelectTab: setSideTab,
+        onJump: line => { setCursor({ line, col: 1 }); scrollToLine(line) },
+        onJumpRef: (path, line) => openLocation({ path, line, col: 1 }),
+      }) : null,
+    ]),
+    fileMenu ? h(FileMenu, {
+      key: 'filemenu', menu: fileMenu,
+      onClose: () => setFileMenu(null),
+      onCopy: (path, kind) => void copyFile(path, kind),
+      onCloseTab: path => closeTab(path),
+      onCloseOthers: path => closeOtherTabs(path),
+    }) : null,
+    quick ? h('div', { key: 'quick', className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) setQuick(null) } },
+      h('div', { className: 'cv-palette' }, [
+        h('div', { key: 'head', className: 'cv-palette-head' }, [
+          h(IconSearch, { key: 'icon', size: 15 }),
+          h('input', {
+            key: 'input',
+            className: 'cv-palette-input',
+            autoFocus: true,
+            placeholder: t('searchPlaceholder'),
+            value: quick.query,
+            onChange: event => quickOpen(event.target.value),
+            onKeyDown: event => {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                setQuick(current => current ? { ...current, index: Math.min(current.items.length - 1, current.index + 1) } : current)
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                setQuick(current => current ? { ...current, index: Math.max(0, current.index - 1) } : current)
+              } else if (event.key === 'Enter') {
+                event.preventDefault()
+                const item = quick.items[quick.index] || quick.items[0]
+                openPicked(item)
+              }
+            },
+          }),
+        ]),
+        h('div', { key: 'list', className: 'cv-palette-list' },
+          quick.loading
+            ? h('div', { className: 'cv-palette-empty' }, t('loading'))
+            : (quick.items.length === 0
+                ? h('div', { className: 'cv-palette-empty' }, t('noResult'))
+                : quick.items.map((file, index2) => h('div', {
+                    key: file.path,
+                    className: 'cv-palette-item' + (index2 === quick.index ? ' is-active' : ''),
+                    onMouseEnter: () => setQuick(current => current ? { ...current, index: index2 } : current),
+                    onClick: () => openPicked(file),
+                  }, [
+                    h('span', { key: 'icon', className: 'cv-file-icon' }, h(IconFile, { ext: extname(file.path), size: 14 })),
+                    h('span', { key: 'name', className: 'cv-palette-name' }, file.name),
+                    h('span', { key: 'path', className: 'cv-palette-path' }, file.rel),
+                  ])))),
+      ])) : null,
+    projectSearch.open ? h(ProjectSearchModal, {
+      key: 'psearch',
+      state: projectSearch,
+      onQuery: value => setProjectSearch(current => ({ ...current, query: value })),
+      onClose: () => setProjectSearch(current => ({ ...current, open: false })),
+      onOpen: (path, line) => {
+        setProjectSearch(current => ({ ...current, open: false }))
+        openLocation({ path, line }, true)
+      },
+    }) : null,
+    candidates ? h('div', { key: 'cand', className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) setCandidates(null) } },
+      h('div', { className: 'cv-modal' }, [
+        h('div', { key: 'title', className: 'cv-modal-title' }, t('candidates')),
+        h('div', { key: 'list', className: 'cv-modal-list' },
+          candidates.items.map((item, index2) => h('div', {
+            key: index2,
+            className: 'cv-cand',
+            onClick: () => { setCandidates(null); openLocation(item) },
+          }, [
+            h('div', { key: 'top', className: 'cv-cand-top' }, [
+              h('span', { key: 'name', className: 'cv-cand-name' }, item.name),
+              h('span', { key: 'kind', className: 'cv-cand-kind' }, item.kind),
+            ]),
+            h('div', { key: 'path', className: 'cv-cand-path', title: item.path },
+              (item.container ? item.container + ' · ' : '') + item.path + ':' + item.line),
+          ]))),
+      ])) : null,
+    picker ? h('div', { key: 'picker', className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) setPicker(null) } },
+      h('div', { className: 'cv-picker' }, [
+        h('div', { key: 'head', className: 'cv-picker-head' }, [
+          h(IconFolder, { key: 'icon', size: 15 }),
+          h('span', { key: 'title', className: 'cv-picker-title' }, t('pickerTitle')),
+          h('span', { key: 'path', className: 'cv-picker-path', title: picker.path || '' }, picker.path || '…'),
+        ]),
+        h('div', { key: 'list', className: 'cv-picker-list' },
+          picker.loading
+            ? h('div', { className: 'cv-palette-empty' }, t('loading'))
+            : (picker.error
+                ? h('div', { className: 'cv-palette-empty cv-err' }, picker.error)
+                : (picker.entries.length === 0
+                    ? h('div', { className: 'cv-palette-empty' }, t('noResult'))
+                    : picker.entries.map(entry => h('div', {
+                        key: entry.path,
+                        className: 'cv-picker-row',
+                        onClick: () => void openPicker(entry.path),
+                      }, [
+                        h('span', { key: 'icon', className: 'cv-file-icon' }, h(IconFolder, { open: true, size: 15 })),
+                        h('span', { key: 'name' }, entry.name),
+                      ]))))),
+        h('div', { key: 'foot', className: 'cv-picker-foot' }, [
+          h('button', { key: 'up', className: 'cv-icon-btn', disabled: !picker.parent, onClick: () => void openPicker(picker.parent || '') }, t('up')),
+          h('span', { key: 'spacer', className: 'cv-head-spacer' }),
+          h('button', { key: 'cancel', className: 'cv-icon-btn', onClick: () => setPicker(null) }, t('cancel')),
+          h('button', { key: 'open', className: 'cv-primary-btn', disabled: !picker.path, onClick: () => void chooseRoot(picker.path) }, t('choose')),
+        ]),
+      ])) : null,
+    tip ? h('div', { key: 'tip', className: 'cv-tip', style: { left: Math.min(tip.x + 14, window.innerWidth - 380), top: tip.y + 16 } }, [
+      tip.signature ? h('div', { key: 'sig', className: 'cv-tip-sig' }, tip.signature) : null,
+      tip.doc ? h('div', { key: 'doc', className: 'cv-tip-doc' }, tip.doc) : null,
+    ]) : null,
+  ])
+}
+
+function createT(ctx) {
+  try {
+    if (ctx && ctx.locale && typeof ctx.locale.bind === 'function') return ctx.locale.bind(NS)
+  } catch {
+    // Fall back to the local dictionary.
+  }
+  return localT()
+}
+
+
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null } }
+  static getDerivedStateFromError(error) { return { error } }
+  componentDidCatch(error) {
+    try {
+      void fetch(API + '/client-log', { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-code-view': '1' }, body: JSON.stringify({ message: String(error && error.message || error), stack: String(error && error.stack || ''), url: location.href }) })
+    } catch { /* diagnostics only */ }
+  }
+  render() {
+    if (this.state.error) {
+      return h('div', { style: { padding: 16, color: '#f85149', fontFamily: 'monospace', fontSize: 12, whiteSpace: 'pre-wrap' } }, '代码插件出错：' + String(this.state.error && this.state.error.message || this.state.error))
+    }
+    return this.props.children
+  }
+}
+
+function PageBoundary(props) {
+  return h(ErrorBoundary, null, h(Page, props))
+}
+
+function apply(ctx) {
+  const t = createT(ctx)
+  try {
+    const report = payload => { try { void fetch(API + '/client-log', { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-code-view': '1' }, body: JSON.stringify(payload) }) } catch { /* ignore */ } }
+    window.addEventListener('error', event => report({ message: String(event.message || ''), stack: String(event.error && event.error.stack || ''), url: location.href }))
+    window.addEventListener('unhandledrejection', event => report({ message: String(event.reason && event.reason.message || event.reason || ''), stack: String(event.reason && event.reason.stack || ''), url: location.href }))
+  } catch { /* diagnostics only */ }
+  const previewAddress = (sessionId, filePath) => {
+    const encode = value => encodeURIComponent(String(value)).replace(/%3A/gi, ':')
+    const normalized = String(filePath).replace(/\\/g, '/')
+    return 'dsh-resource://file/session/' + encode(sessionId) + '/' + normalized.split('/').map(encode).join('/')
+  }
+
+  const openPreview = (sessionId, filePath, line) => {
+    const service = ctx.sidebarRight
+    if (!service || typeof service.openResource !== 'function' || !sessionId) return false
+    try {
+      service.openResource(previewAddress(sessionId, filePath), line ? { params: { line } } : undefined)
+      return true
+    } catch (error) {
+      try { void fetch(API + '/client-log', { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-code-view': '1' }, body: JSON.stringify({ message: 'openPreview failed: ' + String(error && error.message || error) }) }) } catch { /* ignore */ }
+      return false
+    }
+  }
+
+  const ViewRoot = props => h(PageBoundary, Object.assign({}, props, { openPreview }))
+
+  ctx.effect(() => ctx.locale.register(NS, DICT), 'dsh-code-view: dictionaries')
+  ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register({
+    name: 'conversation.view',
+    id: PANEL_ID,
+    order: 20,
+    label: () => t('panel'),
+    locale: NS,
+    inject: () => ({}),
+  }, ViewRoot)), 'dsh-code-view: conversation view')
+}
+
+return {
+  inject: ['slots', 'locale', 'sidebarRight'],
+  apply,
+}

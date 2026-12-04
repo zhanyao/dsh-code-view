@@ -1,0 +1,42 @@
+{
+  "name": "dsh-code-view",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "IDEA-style code viewer for DeepSeek Harness: project tree on the left, file tabs on the right, hot reload.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "host",
+    "client.js",
+    "client",
+    "build.json",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "tooling"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node tooling/build.mjs",
+    "watch": "node tooling/watch.mjs"
+  }
+}

@@ -1,0 +1,713 @@
+/**
+ * Host half of dsh-code-view.
+ *
+ * Loaded through a cache-busted dynamic import from index.js, so editing this
+ * file (or any host module) hot-reloads the routes without restarting DSH.
+ *
+ * Everything is read-only. The plugin starts with no project root: the user
+ * picks a directory from the page, and the choice persists under DSH_HOME.
+ */
+
+import { promises as fs, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import { createBuilder } from './index/builder.js'
+import { createQuery } from './index/query.js'
+import { openStore } from './index/store.js'
+import { gitStatus } from './git.js'
+import { createJavacService, findModuleRoot } from './javac/engine.js'
+
+/** Bumped on every behaviour change; surfaced by /code-view/ping. */
+export const HOST_VERSION = 4
+
+const DEFAULT_EXCLUDE = ['target', 'logs', 'archives', 'node_modules', '.git', '.idea']
+const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
+const MAX_ENTRIES = 4000
+const MAX_PAGE_LINES = 8000
+
+const isWindows = process.platform === 'win32'
+
+function normalizeRoots(config) {
+  const raw = Array.isArray(config?.roots) ? config.roots.filter(value => typeof value === 'string' && value.trim() !== '') : []
+  return raw.map(value => resolve(String(value)))
+}
+
+function normalizeExclude(config) {
+  const raw = Array.isArray(config?.exclude) ? config.exclude : DEFAULT_EXCLUDE
+  return new Set(raw.filter(value => typeof value === 'string' && value !== ''))
+}
+
+function normalizeMaxBytes(config) {
+  const value = Number(config?.maxFileBytes)
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_MAX_BYTES
+}
+
+function indexDirectory(config) {
+  if (typeof config?.indexDir === 'string' && config.indexDir.trim() !== '') return resolve(config.indexDir)
+  return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'code-view', 'index')
+}
+
+function rootsFile(config) {
+  return join(dirname(indexDirectory(config)), 'roots.json')
+}
+
+function readPersistedRoots(config) {
+  try {
+    const parsed = JSON.parse(readFileSync(rootsFile(config), 'utf8'))
+    if (Array.isArray(parsed?.roots)) return parsed.roots.filter(value => typeof value === 'string' && value.trim() !== '')
+  } catch {
+    // No saved choice yet.
+  }
+  return []
+}
+
+async function persistRoots(config, roots) {
+  try {
+    await fs.writeFile(rootsFile(config), JSON.stringify({ roots }, null, 2) + '\n', 'utf8')
+  } catch {
+    // The choice still lives for this process.
+  }
+}
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-store',
+  })
+  res.end(payload)
+}
+
+function sendError(res, status, code, message) {
+  sendJson(res, status, { ok: false, error: { code, message } })
+}
+
+function deny(reason) {
+  const error = new Error(reason)
+  error.code = 'forbidden'
+  return error
+}
+
+function sameOrigin(req) {
+  const origin = req.headers.origin
+  if (typeof origin !== 'string' || origin === '') return true
+  try {
+    return new URL(origin).host === req.headers.host
+  } catch {
+    return false
+  }
+}
+
+function guard(req, res, method) {
+  if (method !== undefined && req.method !== method) {
+    sendError(res, 405, 'method-not-allowed', `${method} only`)
+    return false
+  }
+  if (req.headers['x-dsh-code-view'] !== '1') {
+    sendError(res, 403, 'forbidden', 'missing x-dsh-code-view header')
+    return false
+  }
+  if (!sameOrigin(req)) {
+    sendError(res, 403, 'forbidden', 'cross-origin request')
+    return false
+  }
+  return true
+}
+
+function readBody(req, limit = 1024 * 1024) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks = []
+    let size = 0
+    req.on('data', chunk => {
+      size += chunk.length
+      if (size > limit) {
+        rejectPromise(Object.assign(new Error('body too large'), { code: 'too-large' }))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolvePromise(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', rejectPromise)
+  })
+}
+
+async function readJson(req) {
+  const text = await readBody(req)
+  if (text.trim() === '') return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw Object.assign(new Error('invalid JSON body'), { code: 'bad-request' })
+  }
+}
+
+function isInside(root, candidate) {
+  const a = isWindows ? root.toLowerCase() : root
+  const b = isWindows ? candidate.toLowerCase() : candidate
+  return b === a || b.startsWith(a + sep)
+}
+
+async function resolveTarget(roots, requested) {
+  if (!roots || roots.length === 0) throw Object.assign(new Error('no project root selected'), { code: 'no-root' })
+  if (typeof requested !== 'string' || requested.trim() === '') throw Object.assign(new Error('path required'), { code: 'bad-request' })
+  const absolute = resolve(requested)
+  if (!roots.some(root => isInside(root, absolute))) throw deny('path outside configured roots')
+  let real = absolute
+  try {
+    real = await fs.realpath(absolute)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  if (!roots.some(root => isInside(root, real))) throw deny('path outside configured roots')
+  return real
+}
+
+function errorStatus(error) {
+  if (error?.code === 'forbidden') return 403
+  if (error?.code === 'bad-request') return 400
+  if (error?.code === 'no-root') return 409
+  if (error?.code === 'ENOENT') return 404
+  if (error?.code === 'too-large') return 413
+  return 500
+}
+
+async function readBuild(dir) {
+  try {
+    const text = await fs.readFile(join(dir, 'build.json'), 'utf8')
+    const parsed = JSON.parse(text)
+    return typeof parsed?.build === 'string' ? parsed.build : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+async function listDirectory(state, requested) {
+  const dir = requested ? await resolveTarget(state.roots, requested) : state.roots[0]
+  const info = await fs.stat(dir)
+  if (!info.isDirectory()) throw Object.assign(new Error('not a directory'), { code: 'bad-request' })
+  const dirents = await fs.readdir(dir, { withFileTypes: true })
+  const entries = []
+  for (const dirent of dirents) {
+    if (state.exclude.has(dirent.name)) continue
+    const full = join(dir, dirent.name)
+    let isDir = dirent.isDirectory()
+    let size
+    if (dirent.isSymbolicLink()) {
+      try {
+        const target = await fs.stat(full)
+        isDir = target.isDirectory()
+        size = isDir ? undefined : target.size
+      } catch {
+        continue
+      }
+    }
+    entries.push({ name: dirent.name, path: full, dir: isDir, size })
+    if (entries.length >= MAX_ENTRIES) break
+  }
+  entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1))
+  return { path: dir, name: basename(dir), entries, truncated: entries.length >= MAX_ENTRIES }
+}
+
+function decodeText(buffer) {
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buffer), encoding: 'utf-8' }
+  } catch {
+    try {
+      return { text: new TextDecoder('gbk', { fatal: true }).decode(buffer), encoding: 'gbk' }
+    } catch {
+      return { text: buffer.toString('latin1'), encoding: 'latin1' }
+    }
+  }
+}
+
+async function readTextFile(state, requested, offset, limit) {
+  const file = await resolveTarget(state.roots, requested)
+  const info = await fs.stat(file)
+  if (!info.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'bad-request' })
+  if (info.size > state.maxFileBytes) throw Object.assign(new Error(`file larger than ${state.maxFileBytes} bytes`), { code: 'too-large' })
+  const buffer = await fs.readFile(file)
+  if (buffer.subarray(0, 8192).includes(0)) {
+    return { path: file, name: basename(file), encoding: 'binary', offset: 1, lines: [], totalLines: 0, bytes: info.size, mtime: Math.floor(info.mtimeMs), eof: true, binary: true }
+  }
+  const { text, encoding } = decodeText(buffer)
+  const lines = text.split(/\r\n|\r|\n/)
+  const first = Math.max(1, Math.floor(Number(offset) || 1))
+  const size = Math.min(MAX_PAGE_LINES, Math.max(1, Math.floor(Number(limit) || MAX_PAGE_LINES)))
+  const start = first - 1
+  const page = lines.slice(start, start + size)
+  return { path: file, name: basename(file), encoding, offset: first, lines: page, totalLines: lines.length, bytes: info.size, mtime: Math.floor(info.mtimeMs), eof: start + page.length >= lines.length }
+}
+
+/** Directory listing for the in-app folder picker (directories only, any location). */
+async function browseDirectories(requested) {
+  if (typeof requested !== 'string' || requested.trim() === '') {
+    const entries = [{ name: '主目录', path: homedir(), dir: true }]
+    if (isWindows) {
+      for (const letter of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
+        const root = letter + ':\\'
+        try { await fs.access(root); entries.push({ name: root, path: root, dir: true }) } catch { /* absent drive */ }
+      }
+    } else {
+      entries.push({ name: '/', path: '/', dir: true })
+    }
+    return { path: '', parent: null, entries }
+  }
+  const dir = resolve(requested)
+  const info = await fs.stat(dir)
+  if (!info.isDirectory()) throw Object.assign(new Error('not a directory'), { code: 'bad-request' })
+  const dirents = await fs.readdir(dir, { withFileTypes: true })
+  const entries = []
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) continue
+    if (dirent.name === 'node_modules' || dirent.name.startsWith('.')) continue
+    entries.push({ name: dirent.name, path: join(dir, dirent.name), dir: true })
+    if (entries.length >= 1000) break
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name))
+  const parent = dirname(dir)
+  return { path: dir, parent: parent === dir ? '' : parent, entries }
+}
+
+/** Create the index session for one root list (null when there is no root). */
+function createSession({ roots, exclude, indexDir, log }) {
+  if (roots.length === 0) return null
+  const store = openStore(indexDir, roots)
+  const builder = createBuilder({ roots, exclude, store, log })
+  let query = null
+  try {
+    query = createQuery({ store, log })
+  } catch (error) {
+    log('query init failed', error)
+  }
+  const timer = setTimeout(() => builder.autoStart(), 2500)
+  return {
+    store,
+    builder,
+    query,
+    roots,
+    dispose() {
+      clearTimeout(timer)
+      builder.stop()
+      store.close()
+    },
+  }
+}
+
+export async function createApp({ ctx, config, version, dir }) {
+  const configured = normalizeRoots(config)
+  const persisted = readPersistedRoots(config)
+  const initialRoots = configured.length > 0 ? configured : persisted
+  const exclude = normalizeExclude(config)
+  const maxFileBytes = normalizeMaxBytes(config)
+  const state = { roots: [...initialRoots], exclude, maxFileBytes }
+  const log = (...args) => {
+    try { ctx.logger?.warn?.(...args) } catch { /* logging is best effort */ }
+  }
+  const disposers = []
+  let session = createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config), log })
+  const javac = createJavacService({ dir, indexDir: indexDirectory(config), log })
+
+  const emptyIndex = () => ({ state: 'idle', done: 0, total: 0, parsed: 0, removed: 0, startedAt: 0, finishedAt: 0, error: null, generation: 0, stats: { files: 0, types: 0, members: 0 } })
+
+  const register = (path, handler) => {
+    disposers.push(ctx.webServer.register({ kind: 'exact', path, handler }))
+  }
+
+  register('/code-view/ping', async (req, res) => {
+    if (!guard(req, res, 'GET')) return
+    try {
+      const build = await readBuild(dir)
+      sendJson(res, 200, {
+        ok: true,
+        hostVersion: HOST_VERSION,
+        generation: version,
+        build,
+        roots: state.roots,
+        root: state.roots[0] || null,
+        index: session ? session.builder.status() : emptyIndex(),
+      })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/version', async (req, res) => {
+    if (!guard(req, res, 'GET')) return
+    try {
+      const build = await readBuild(dir)
+      sendJson(res, 200, { ok: true, build, hostVersion: HOST_VERSION, generation: version })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/tree', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      if (state.roots.length === 0) {
+        sendJson(res, 200, { ok: true, path: null, name: '', entries: [], truncated: false, roots: [] })
+        return
+      }
+      const listing = await listDirectory(state, body.path)
+      sendJson(res, 200, { ok: true, ...listing, roots: state.roots })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/browse', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      const listing = await browseDirectories(body.path)
+      sendJson(res, 200, { ok: true, ...listing })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/roots', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      const requested = Array.isArray(body.roots) ? body.roots.filter(value => typeof value === 'string' && value.trim() !== '') : []
+      const next = []
+      for (const value of requested) {
+        const absolute = resolve(value)
+        const info = await fs.stat(absolute)
+        if (!info.isDirectory()) throw Object.assign(new Error('not a directory: ' + absolute), { code: 'bad-request' })
+        next.push(absolute)
+      }
+      if (session) session.dispose()
+      state.roots = next
+      await persistRoots(config, next)
+      session = createSession({ roots: next, exclude, indexDir: indexDirectory(config), log })
+      sendJson(res, 200, { ok: true, roots: state.roots, index: session ? session.builder.status() : emptyIndex() })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/read', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      const page = await readTextFile(state, body.path, body.offset, body.limit)
+      sendJson(res, 200, { ok: true, ...page })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/write', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      const file = await resolveTarget(state.roots, body.path)
+      const info = await fs.stat(file)
+      if (!info.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'bad-request' })
+      if (info.size > state.maxFileBytes) throw Object.assign(new Error('file larger than ' + state.maxFileBytes + ' bytes'), { code: 'too-large' })
+      const text = String(body.text === undefined ? '' : body.text)
+      if (Buffer.byteLength(text, 'utf8') > state.maxFileBytes) throw Object.assign(new Error('text larger than ' + state.maxFileBytes + ' bytes'), { code: 'too-large' })
+      const baseMtime = body.baseMtime === undefined || body.baseMtime === null ? null : Number(body.baseMtime)
+      if (baseMtime !== null && Math.floor(info.mtimeMs) !== baseMtime) {
+        return sendJson(res, 409, { ok: false, error: { code: 'conflict', message: 'file changed on disk', mtime: Math.floor(info.mtimeMs) } })
+      }
+      await fs.writeFile(file, text, 'utf8')
+      const after = await fs.stat(file)
+      sendJson(res, 200, { ok: true, mtime: Math.floor(after.mtimeMs), bytes: after.size })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/git', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const base = body.path ? await resolveTarget(state.roots, String(body.path)) : state.roots[0]
+      const result = await gitStatus(base)
+      const root = state.roots[0] || ''
+      const files = (result.files || []).filter(file => !root || file.path.toLowerCase().startsWith(root.toLowerCase()))
+      sendJson(res, 200, { ok: true, ...result, files })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+  register('/code-view/engine', async (req, res) => {
+    if (!guard(req, res, 'GET')) return
+    try { await javac.ensureCompiled() } catch { /* status carries the error */ }
+    sendJson(res, 200, { ok: true, ...javac.status() })
+  })
+
+  register('/code-view/status', async (req, res) => {
+    if (!guard(req, res, 'GET')) return
+    sendJson(res, 200, { ok: true, roots: state.roots, index: session ? session.builder.status() : emptyIndex() })
+  })
+
+  register('/code-view/reindex', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      if (session) session.builder.ensure(Boolean(body.full))
+      sendJson(res, 200, { ok: true, index: session ? session.builder.status() : emptyIndex() })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  const needSession = res => {
+    if (session && session.query) return session
+    sendError(res, 409, 'no-root', 'no project root selected')
+    return null
+  }
+
+  const preciseOps = new Set(['define', 'implementations', 'references', 'hover'])
+
+  const normalizePrecise = (name, precise) => {
+    const result = { ...precise }
+    delete result.ms
+    if (name === 'references' && Array.isArray(result.groups)) {
+      result.groups = result.groups.map(group => ({
+        path: group.path,
+        name: basename(group.path),
+        matches: (group.matches || []).map(match => ({ ...match, preview: '', inComment: false })),
+      }))
+    }
+    return result
+  }
+
+  const queryRoute = (name, handler) => {
+    register('/code-view/' + name, async (req, res) => {
+      if (!guard(req, res, 'POST')) return
+      const active = needSession(res)
+      if (!active) return
+      try {
+        const body = await readJson(req)
+        const path = resolve(String(body.path))
+        await resolveTarget(state.roots, path)
+        active.builder.ensure()
+        if (body.engine === 'javac' && preciseOps.has(name)) {
+          try {
+            const moduleRoot = (await findModuleRoot(path)) || state.roots[0]
+            const precise = await javac.query(moduleRoot, { op: name, path, line: Number(body.line) || 0, column: Number(body.column) || 0 })
+            const locations = (precise && precise.locations) || []
+            const selfOnly = locations.length === 1 && locations[0].path && resolve(String(locations[0].path)).toLowerCase() === path.toLowerCase() && Number(locations[0].line) === Number(body.line)
+            const useful = precise && precise.ok && !selfOnly && (locations.length > 0
+              || (precise.groups && precise.groups.length > 0)
+              || (precise.signature && precise.signature.length > 0))
+            if (useful) {
+              sendJson(res, 200, { ok: true, engine: 'javac', ...normalizePrecise(name, precise) })
+              return
+            }
+          } catch (error) {
+            log('javac query failed: %s', error?.message)
+          }
+        }
+        const result = await handler(active.query, body)
+        sendJson(res, 200, { ok: true, engine: 'index', ...result })
+      } catch (error) {
+        sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+      }
+    })
+  }
+
+  queryRoute('define', (query, body) => query.definition({
+    path: resolve(String(body.path)), line: Number(body.line), column: Number(body.column),
+    arity: body.arity === undefined ? undefined : Number(body.arity),
+  }))
+  queryRoute('implementations', (query, body) => query.implementations({
+    path: resolve(String(body.path)), line: Number(body.line), column: Number(body.column),
+  }))
+  queryRoute('references', (query, body) => query.references({
+    path: resolve(String(body.path)), line: Number(body.line), column: Number(body.column),
+    limit: Number(body.limit) || 800,
+  }))
+  queryRoute('outline', (query, body) => query.outline({ path: resolve(String(body.path)) }))
+  queryRoute('hover', (query, body) => query.hover({
+    path: resolve(String(body.path)), line: Number(body.line), column: Number(body.column),
+  }))
+
+  const preciseRoute = (name, op) => {
+    register('/code-view/' + name, async (req, res) => {
+      if (!guard(req, res, 'POST')) return
+      const active = needSession(res)
+      if (!active) return
+      try {
+        const body = await readJson(req)
+        const file = resolve(String(body.path))
+        await resolveTarget(state.roots, file)
+        const moduleRoot = (await findModuleRoot(file)) || state.roots[0]
+        const result = await javac.query(moduleRoot, { op, path: file, line: Number(body.line) || 0, column: Number(body.column) || 0 })
+        sendJson(res, 200, { ok: true, engine: 'javac', locations: result.locations || [] })
+      } catch (error) {
+        sendError(res, 500, 'javac-unavailable', String(error?.message || error))
+      }
+    })
+  }
+
+  preciseRoute('callers', 'callers')
+  preciseRoute('callees', 'callees')
+
+  const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon', svg: 'image/svg+xml' }
+
+  register('/code-view/raw', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const file = await resolveTarget(state.roots, body.path)
+      const info = await fs.stat(file)
+      if (!info.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'bad-request' })
+      if (info.size > 16 * 1024 * 1024) throw Object.assign(new Error('image larger than 16 MB'), { code: 'too-large' })
+      const mime = IMAGE_TYPES[file.toLowerCase().split('.').pop()] || 'application/octet-stream'
+      const data = await fs.readFile(file)
+      res.writeHead(200, { 'content-type': mime, 'content-length': data.length, 'cache-control': 'no-store', 'x-dsh-code-view': '1' })
+      res.end(data)
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/external-class', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const fqn = String(body.fqn || '').trim()
+      if (!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(fqn)) return sendError(res, 400, 'invalid', 'bad class name')
+      const file = body.file ? resolve(String(body.file)) : null
+      const moduleRoot = (file && (await findModuleRoot(file))) || state.roots[0]
+      const result = await javac.readExternal(moduleRoot, fqn)
+      sendJson(res, 200, { ok: true, engine: 'javac', ...result })
+    } catch (error) {
+      sendError(res, 500, 'external-unavailable', String(error?.message || error))
+    }
+  })
+
+  register('/code-view/search', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      active.builder.ensure()
+      const result = await active.query.searchContent({
+        query: String(body.query || ''),
+        caseSensitive: body.caseSensitive === true,
+        limit: Number(body.limit) || 300,
+      })
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+  register('/code-view/mapper-at', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const file = resolve(String(body.path))
+      await resolveTarget(state.roots, file)
+      active.builder.ensure()
+      const result = await active.query.mapperAt({ path: file, line: Number(body.line) || 0, column: Number(body.column) || 0 })
+      sendJson(res, 200, { ok: true, engine: 'index', ...result })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/implementations-at', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const file = resolve(String(body.path))
+      await resolveTarget(state.roots, file)
+      active.builder.ensure()
+      const result = await active.query.implementationsAt({ path: file, line: Number(body.line) || 0, column: Number(body.column) || 0 })
+      sendJson(res, 200, { ok: true, engine: 'index', ...result })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/client-log', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      const file = join(indexDirectory(config), '..', 'client.log')
+      await fs.appendFile(file, JSON.stringify({ time: new Date().toISOString(), message: body.message, stack: body.stack, url: body.url }) + '\n', 'utf8')
+      sendJson(res, 200, { ok: true })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/quick-open', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const result = await active.query.quickOpen({ query: String(body.query || ''), limit: Number(body.limit) || 50 })
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/files', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      await readJson(req)
+      const rows = active.store.db.prepare('SELECT path, rel FROM files ORDER BY rel').all()
+      sendJson(res, 200, { ok: true, files: rows.map(row => ({ path: row.path, rel: row.rel, name: row.rel.split('/').pop() })) })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/symbols', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const result = await active.query.symbols({ query: String(body.query || ''), limit: Number(body.limit) || 40 })
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  return {
+    version,
+    roots: state.roots,
+    async dispose() {
+      while (disposers.length > 0) {
+        const disposer = disposers.pop()
+        try {
+          if (typeof disposer === 'function') await disposer()
+          else if (disposer && typeof disposer.dispose === 'function') await disposer.dispose()
+        } catch {
+          // A route that never registered needs no teardown.
+        }
+      }
+      javac.dispose()
+      if (session) session.dispose()
+      session = null
+    },
+  }
+}

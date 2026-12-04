@@ -1,0 +1,267 @@
+/**
+ * SQLite symbol store for the Java index (node:sqlite, no native dependency).
+ * One database per configured root set, under DSH_HOME.
+ */
+
+import { createHash } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+const SCHEMA_VERSION = '1'
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT UNIQUE NOT NULL,
+  rel TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL,
+  pkg TEXT,
+  error TEXT
+);
+CREATE TABLE IF NOT EXISTS types (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id INTEGER NOT NULL,
+  fqn TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  col INTEGER NOT NULL,
+  container TEXT,
+  extends TEXT,
+  implements TEXT,
+  doc TEXT
+);
+CREATE TABLE IF NOT EXISTS members (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type_id INTEGER NOT NULL,
+  file_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  signature TEXT,
+  type TEXT,
+  params TEXT,
+  arity INTEGER,
+  line INTEGER NOT NULL,
+  col INTEGER NOT NULL,
+  modifiers TEXT,
+  doc TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_types_name ON types(name);
+CREATE INDEX IF NOT EXISTS idx_types_fqn ON types(fqn);
+CREATE INDEX IF NOT EXISTS idx_members_name ON members(name);
+CREATE INDEX IF NOT EXISTS idx_members_type ON members(type_id);
+CREATE INDEX IF NOT EXISTS idx_files_rel ON files(rel);
+CREATE TABLE IF NOT EXISTS xml_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT UNIQUE NOT NULL,
+  size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mappers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL,
+  namespace TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  col INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mapper_statements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL,
+  namespace TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  col INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mappers_ns ON mappers(namespace);
+CREATE INDEX IF NOT EXISTS idx_mapper_statements_ns ON mapper_statements(namespace, name);
+`
+
+export function rootFingerprint(roots) {
+  return createHash('sha1').update(roots.join('|')).digest('hex').slice(0, 12)
+}
+
+export function openStore(indexDir, roots) {
+  mkdirSync(indexDir, { recursive: true })
+  const file = join(indexDir, `java-${rootFingerprint(roots)}.db`)
+  const db = new DatabaseSync(file)
+  db.exec('PRAGMA journal_mode = WAL')
+  db.exec('PRAGMA synchronous = NORMAL')
+  db.exec(SCHEMA)
+
+  const version = getMeta('schemaVersion')
+  if (version !== SCHEMA_VERSION) {
+    db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files;')
+    setMeta('schemaVersion', SCHEMA_VERSION)
+  }
+
+  const statements = {
+    upsertFile: db.prepare(`
+      INSERT INTO files (path, rel, size, mtime, pkg, error) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET rel=excluded.rel, size=excluded.size, mtime=excluded.mtime,
+        pkg=excluded.pkg, error=excluded.error
+      RETURNING id
+    `),
+    fileByPath: db.prepare('SELECT * FROM files WHERE path = ?'),
+    insertType: db.prepare(`
+      INSERT INTO types (file_id, fqn, name, kind, line, col, container, extends, implements, doc)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    insertMember: db.prepare(`
+      INSERT INTO members (type_id, file_id, kind, name, signature, type, params, arity, line, col, modifiers, doc)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    deleteTypesByFile: db.prepare('DELETE FROM types WHERE file_id = ?'),
+    deleteMembersByFile: db.prepare('DELETE FROM members WHERE file_id = ?'),
+    deleteFile: db.prepare('DELETE FROM files WHERE id = ?'),
+    allFiles: db.prepare('SELECT id, path, size, mtime FROM files'),
+    typesByFile: db.prepare('SELECT * FROM types WHERE file_id = ?'),
+    deleteMissing: db.prepare('DELETE FROM files WHERE path = ?'),
+    countFiles: db.prepare('SELECT COUNT(*) AS n FROM files'),
+    countTypes: db.prepare('SELECT COUNT(*) AS n FROM types'),
+    countMembers: db.prepare('SELECT COUNT(*) AS n FROM members'),
+    allFilePaths: db.prepare('SELECT path FROM files'),
+    allXmlFiles: db.prepare('SELECT id, path, size, mtime FROM xml_files'),
+    upsertXmlFile: db.prepare('INSERT INTO xml_files (path, size, mtime) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime RETURNING id'),
+    deleteMappersByPath: db.prepare('DELETE FROM mappers WHERE path = ?'),
+    deleteStatementsByPath: db.prepare('DELETE FROM mapper_statements WHERE path = ?'),
+    mapperStatements: db.prepare('SELECT * FROM mapper_statements WHERE namespace = ? AND name = ? LIMIT 10'),
+    mapperRoot: db.prepare('SELECT * FROM mappers WHERE namespace = ? LIMIT 3'),
+    mapperNamespaces: db.prepare('SELECT DISTINCT namespace FROM mappers'),
+    insertMapper: db.prepare('INSERT INTO mappers (path, namespace, line, col) VALUES (?, ?, ?, ?)'),
+    insertStatement: db.prepare('INSERT INTO mapper_statements (path, namespace, name, kind, line, col) VALUES (?, ?, ?, ?, ?, ?)'),
+    deleteXmlFile: db.prepare('DELETE FROM xml_files WHERE id = ?'),
+  }
+
+  function getMeta(key) {
+    const row = db.prepare('SELECT v FROM meta WHERE k = ?').get(key)
+    return row ? row.v : null
+  }
+
+  function setMeta(key, value) {
+    db.prepare('INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(key, String(value))
+  }
+
+  function transaction(fn) {
+    db.exec('BEGIN')
+    try {
+      fn()
+      db.exec('COMMIT')
+    } catch (error) {
+      try { db.exec('ROLLBACK') } catch { /* already rolled back */ }
+      throw error
+    }
+  }
+
+  const typeIdStatement = db.prepare('SELECT id FROM types WHERE file_id = ? AND fqn = ?')
+
+  const memberStatements = new Map()
+
+  /** One multi-row INSERT per chunk of members: node:sqlite pays a lot per call. */
+  function insertMembers(rows) {
+    const CHUNK = 40
+    for (let start = 0; start < rows.length; start += CHUNK) {
+      const chunk = rows.slice(start, start + CHUNK)
+      const placeholders = chunk.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(',')
+      let statement = memberStatements.get(chunk.length)
+      if (!statement) {
+        statement = db.prepare('INSERT INTO members (type_id, file_id, kind, name, signature, type, params, arity, line, col, modifiers, doc) VALUES ' + placeholders)
+        memberStatements.set(chunk.length, statement)
+      }
+      statement.run(...chunk.flat())
+    }
+  }
+
+  /** Insert one parsed file; members are keyed by their owner fqn. */
+  function writeFile(filePath, rel, size, mtime, parsed, inTransaction = false, existed = false) {
+    const write = () => {
+      const inserted = statements.upsertFile.get(filePath, rel, size, mtime, parsed.package || '', null)
+      const fileId = Number(inserted.id)
+      if (existed) {
+        statements.deleteMembersByFile.run(fileId)
+        statements.deleteTypesByFile.run(fileId)
+      }
+      const typeIds = new Map()
+      for (const type of parsed.types) {
+        const typeRow = statements.insertType.run(fileId, type.fqn, type.name, type.kind, type.line, type.col,
+          type.container || '', (type.extends || []).join(','), (type.implements || []).join(','), type.doc || '')
+        typeIds.set(type.fqn, Number(typeRow.lastInsertRowid))
+      }
+      const memberRows = []
+      for (const member of parsed.members) {
+        const typeId = typeIds.get(member.owner) || null
+        if (typeId === null) continue
+        memberRows.push([
+          typeId, fileId, member.kind, member.name, member.signature || '',
+          member.returnType || member.type || '', '', member.arity ?? null,
+          member.line, member.col, member.modifiers || '', member.doc || '',
+        ])
+      }
+      insertMembers(memberRows)
+    }
+    if (inTransaction) write()
+    else transaction(write)
+  }
+
+  function removeFile(fileId) {
+    statements.deleteMembersByFile.run(fileId)
+    statements.deleteTypesByFile.run(fileId)
+    statements.deleteFile.run(fileId)
+  }
+
+
+  /** Insert one mapper XML; the namespace and every statement id are replaced. */
+  function writeXmlFile(path, size, mtime, parsed) {
+    transaction(() => {
+      const row = statements.upsertXmlFile.get(path, size, mtime)
+      const fileId = Number(row.id)
+      statements.deleteMappersByPath.run(path)
+      statements.deleteStatementsByPath.run(path)
+      if (parsed.namespace) {
+        const at = parsed.namespacePosition || { line: 1, col: 1 }
+        statements.insertMapper.run(path, parsed.namespace, at.line, at.col)
+      }
+      for (const statement of parsed.statements) {
+        statements.insertStatement.run(path, parsed.namespace || '', statement.id, statement.kind, statement.line, statement.col)
+      }
+      return fileId
+    })
+  }
+
+  function removeXmlFile(fileId, path) {
+    statements.deleteMappersByPath.run(path)
+    statements.deleteStatementsByPath.run(path)
+    statements.deleteXmlFile.run(fileId)
+  }
+
+  return {
+    file,
+    db,
+    getMeta,
+    setMeta,
+    transaction,
+    begin: () => db.exec('BEGIN'),
+    commit: () => db.exec('COMMIT'),
+    rollback: () => {
+      try { db.exec('ROLLBACK') } catch { /* not in a transaction */ }
+    },
+    writeFile,
+    removeFile,
+    writeXmlFile,
+    removeXmlFile,
+    statements,
+    stats() {
+      return {
+        files: statements.countFiles.get().n,
+        types: statements.countTypes.get().n,
+        members: statements.countMembers.get().n,
+      }
+    },
+    close() {
+      try { db.close() } catch { /* already closed */ }
+    },
+  }
+}

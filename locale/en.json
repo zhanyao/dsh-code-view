@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Code viewer",
+    "description": "Read-only code viewer with an IDEA-style layout: a project tree on the left, file tabs on the right, Ctrl+Click navigation, and hot reload while editing the plugin."
+  }
+}
