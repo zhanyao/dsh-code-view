@@ -1,5 +1,7 @@
 # dsh-code-view
 
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/zhanyao/dsh-code-view)
+
 [中文](#chinese) | [English](#english)
 
 <a id="chinese"></a>
