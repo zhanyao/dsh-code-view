@@ -99,7 +99,19 @@ function sameOrigin(req) {
   }
 }
 
+let trustFence = null
+
 function guard(req, res, method) {
+  if (trustFence) {
+    try {
+      const rejection = trustFence(req)
+      if (rejection !== undefined) {
+        res.statusCode = rejection
+        res.end()
+        return false
+      }
+    } catch { /* trust fence unavailable: the header and origin checks below still apply */ }
+  }
   if (method !== undefined && req.method !== method) {
     sendError(res, 405, 'method-not-allowed', `${method} only`)
     return false
@@ -296,6 +308,7 @@ function createSession({ roots, exclude, indexDir, log }) {
 }
 
 export async function createApp({ ctx, config, version, dir }) {
+  trustFence = req => ctx.connection.requestRejection(req)
   const configured = normalizeRoots(config)
   const persisted = readPersistedRoots(config)
   const initialRoots = configured.length > 0 ? configured : persisted

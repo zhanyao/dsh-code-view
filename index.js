@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 export const name = 'dsh-code-view'
 
 /** The routes need the host web server; without it the plugin stays inactive. */
-export const inject = ['webServer']
+export const inject = ['webServer', 'connection']
 
 const here = dirname(fileURLToPath(import.meta.url))
 const hostBase = pathToFileURL(join(here, 'host') + sep).href
