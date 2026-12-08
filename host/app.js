@@ -471,7 +471,7 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!active) return
     try {
       const body = await readJson(req)
-      const base = body.path ? await resolveTarget(state.roots, String(body.path)) : state.roots[0]
+      const base = state.roots[0]
       const result = await gitDiff(base, String(body.rel || ''))
       sendJson(res, 200, result)
     } catch (error) {
