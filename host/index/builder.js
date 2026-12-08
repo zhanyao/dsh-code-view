@@ -286,7 +286,8 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       progress.generation += 1
       try { store.db.exec('PRAGMA synchronous = OFF') } catch { /* optional */ }
       if (options.full) {
-        store.db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners;')
+        store.db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners; DELETE FROM table_refs;')
+        store.db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
       }
       try {
         const files = await collectJavaFiles(roots, exclude)

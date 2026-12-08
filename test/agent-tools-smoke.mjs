@@ -101,6 +101,7 @@ async function main() {
     JOIN owners fo ON fo.id = c.from_owner
     JOIN owners too ON too.id = c.to_owner
     WHERE c.kind = 'call' AND c.from_member <> ''
+      AND c.name GLOB '[a-z]*'
       AND EXISTS (SELECT 1 FROM types t JOIN members m ON m.type_id = t.id WHERE t.fqn = too.fqn AND m.name = c.name)
     LIMIT 1
   `).get()
@@ -146,6 +147,17 @@ async function main() {
     const callees = await call('code_nav', { action: 'callees', path: caller.path, line: caller.line, column: 1, limit: 20 })
     if (!callees.locations.length) throw new Error('callees returned nothing for ' + caller.fqn + '.' + caller.name)
     if (callees.engine !== 'index') throw new Error('callees did not use the index: ' + callees.engine)
+  }
+
+  // Table impact reads the SQL side: mapper XML -> statements -> Java callers.
+  const table = db.prepare(`
+    SELECT table_name, COUNT(*) AS n FROM table_refs GROUP BY table_name ORDER BY n DESC LIMIT 1
+  `).get()
+  if (table) {
+    const impact = await call('code_impact', { subject: 'table:' + table.table_name })
+    if (!impact.ok) throw new Error('table impact failed: ' + impact.text)
+    if (impact.kind !== 'table') throw new Error('table impact did not use table mode')
+    if (!impact.mappers.length) throw new Error('table impact found no mapper statements for ' + table.table_name)
   }
 
   const diff = await call('code_diff', {})

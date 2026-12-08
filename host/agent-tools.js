@@ -496,6 +496,61 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const base = root()
       const subject = String(args.subject || '').trim()
       if (!subject) fail('subject is required')
+
+      // `table:orders` (or a plain snake_case name that exists) switches to the
+      // SQL side of the graph: mapper statements plus their Java callers.
+      const tablePrefix = /^table:(.+)$/i.exec(subject)
+      let tableName = tablePrefix ? tablePrefix[1].trim() : ''
+      if (!tableName && /^[a-z][a-z0-9_]*$/.test(subject)) {
+        const probe = await active.query.tableImpact({ table: subject, limit: 1 })
+        if (probe.refs.length > 0) tableName = subject
+      }
+      if (tableName) {
+        const report = await active.query.tableImpact({ table: tableName })
+        const lines = [`impact of table ${report.table}`]
+        if (report.refs.length === 0) {
+          lines.push('No mapper SQL names this table in the index.')
+          if (report.suggestions.length > 0) lines.push('similar tables: ' + report.suggestions.slice(0, 10).join(', '))
+          return { ok: true, kind: 'table', table: report.table, refs: [], mappers: [], callers: [], suggestions: report.suggestions, text: lines.join('\n') }
+        }
+        lines.push(`${report.mappers.length} mapper statement(s) in ${report.refs.length} reference(s)`)
+        const byNamespace = new Map()
+        for (const mapper of report.mappers) {
+          const key = mapper.namespace || '(anonymous)'
+          const entry = byNamespace.get(key) || { namespace: key, path: mapper.path, count: 0, statements: [] }
+          entry.count += 1
+          if (!entry.path && mapper.path) entry.path = mapper.path
+          if (entry.statements.length < 5) entry.statements.push(mapper.statement)
+          byNamespace.set(key, entry)
+        }
+        const namespaces = [...byNamespace.values()].sort((a, b) => b.count - a.count)
+        lines[1] = `${report.mappers.length} mapper statement(s) in ${namespaces.length} mapper class(es)`
+        for (const entry of namespaces.slice(0, 12)) {
+          lines.push(`  ${String(entry.namespace).split('.').pop()}  ${entry.path ? relativeTo(base, entry.path) : ''}  (${entry.count})  ` +
+            entry.statements.join(', ') + (entry.count > entry.statements.length ? ' …' : ''))
+        }
+        if (namespaces.length > 12) lines.push(`  … ${namespaces.length - 12} more mapper classes`)
+        if (report.callers.length > 0) {
+          const byType = new Map()
+          for (const caller of report.callers) {
+            const entry = byType.get(caller.type) || { type: caller.type, path: caller.path, methods: [] }
+            if (!entry.path && caller.path) entry.path = caller.path
+            if (entry.methods.length < 4) entry.methods.push(caller.member)
+            byType.set(caller.type, entry)
+          }
+          const classes = [...byType.values()]
+          lines.push('', `called from ${report.callers.length} method(s) in ${classes.length} class(es)`)
+          for (const entry of classes.slice(0, 12)) {
+            lines.push(`  ${entry.type.split('.').pop()}  ${entry.path ? relativeTo(base, entry.path) : ''}  ${entry.methods.join(', ')}` +
+              (entry.methods.length >= 4 ? ' …' : ''))
+          }
+          if (classes.length > 12) lines.push(`  … ${classes.length - 12} more classes`)
+        } else {
+          lines.push('', 'No Java callers found (BaseMapper methods or raw SQL may bypass the index).')
+        }
+        return { ok: true, kind: 'table', ...report, text: lines.join('\n') }
+      }
+
       const positional = /^(.*\.java):(\d+)(?::(\d+))?$/i.exec(subject)
       const resolved = positional && !isAbsolute(positional[1])
         ? await active.query.resolveSymbolRef(`${join(base, positional[1])}:${positional[2]}${positional[3] ? ':' + positional[3] : ''}`)

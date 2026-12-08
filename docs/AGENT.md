@@ -18,7 +18,7 @@
 | `code_read` | 读取一个符号或有限行区间 | 带行号的代码片段 |
 | `code_nav` | 定义 / 引用 / 实现 / 调用者 / 被调用 / 类型层次 | 位置与使用统计 |
 | `code_path` | 两个方法之间的最短调用链 | 逐跳的方法位置与调用点 |
-| `code_impact` | 反向调用图：谁会被影响 | 分层调用者、受影响接口与测试 |
+| `code_impact` | 反向调用图：谁会被影响（`table:表名` 查 SQL 影响面） | 分层调用者、受影响接口与测试、Mapper 语句 |
 | `code_diff` | 查看工作区改动 | 变更文件列表或统一 diff |
 | `code_context` | 组装带预算的上下文包 | 目标方法体、类型头、imports、Mapper、测试 |
 
@@ -61,6 +61,7 @@ code_path { from: "src/main/java/OrderController.java:42", to: "OrderService" }
 
 ```text
 code_impact { subject: "OrderService#place", depth: 3 }
+code_impact { subject: "table:order_item" }
 ```
 
 审查改动：
@@ -165,7 +166,7 @@ navigation, while keeping exact line reads available.
 | `code_read` | Read one symbol body or a bounded range | Line-numbered snippet |
 | `code_nav` | Definition / references / implementations / callers / callees / type hierarchy | Locations and usage counts |
 | `code_path` | Shortest call chain between two methods | Hop-by-hop locations and call sites |
-| `code_impact` | Reverse call graph: what a change affects | Callers by level, affected endpoints and tests |
+| `code_impact` | Reverse call graph: what a change affects (`table:<name>` for SQL) | Callers by level, affected endpoints and tests, mapper statements |
 | `code_diff` | Review working-tree changes | Changed files or unified diff |
 | `code_context` | Assemble a budgeted context pack | Target body, type header, imports, mapper, tests |
 
@@ -208,6 +209,7 @@ Assess impact before editing:
 
 ```text
 code_impact { subject: "OrderService#place", depth: 3 }
+code_impact { subject: "table:order_item" }
 ```
 
 Review changes:

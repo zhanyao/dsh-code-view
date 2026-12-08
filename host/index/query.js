@@ -179,6 +179,8 @@ export function createQuery({ store, log }) {
       FROM calls c JOIN files f ON f.id = c.file_id JOIN owners o ON o.id = c.from_owner
       WHERE c.to_owner = ? LIMIT 1200`),
     ownerId: db.prepare('SELECT id FROM owners WHERE fqn = ?'),
+    tableRefsByName: db.prepare('SELECT * FROM table_refs WHERE table_name = ? ORDER BY path, line LIMIT 600'),
+    tableNames: db.prepare('SELECT DISTINCT table_name FROM table_refs WHERE table_name LIKE ? ORDER BY table_name LIMIT 100'),
     memberOfType: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.col AS col, m.arity AS arity,
       m.signature AS signature, f.path AS path FROM members m JOIN files f ON f.id = m.file_id
       JOIN types t ON t.id = m.type_id WHERE t.fqn = ? AND m.name = ? LIMIT 20`),
@@ -1396,9 +1398,23 @@ export function createQuery({ store, log }) {
       }
       if (path.length - 1 >= depthLimit) continue
       expansions += 1
+      const calls = statements.callsFrom.all(ownerIdOf(current.type), current.member)
       const queued = new Set()
+      // A path can only end with a call whose name is the goal member, so the
+      // direct hit is checked first and independent of the fan-out cap.
+      if (goal.member) {
+        for (const call of calls) {
+          if (call.name !== goal.member) continue
+          for (const target of callTargets(call)) {
+            if (target.type !== goal.type) continue
+            const hit = [...path, { ...target, via: { path: call.path, line: call.line, col: call.col } }]
+            return { ok: true, hops: hit.length - 1, nodes: hit.map(bareNode), edges: hit.slice(1).map(node => node.via), truncated: false }
+          }
+        }
+      }
       let pushed = 0
-      for (const call of statements.callsFrom.all(ownerIdOf(current.type), current.member)) {
+      for (const call of calls) {
+        if (pushed >= fanout) break
         for (const target of callTargets(call)) {
           const key = nodeKey(target.type, target.member)
           if (visited.has(key) || queued.has(key)) continue
@@ -1408,7 +1424,6 @@ export function createQuery({ store, log }) {
           pushed += 1
           if (pushed >= fanout) break
         }
-        if (pushed >= fanout) break
       }
     }
     return { ok: false, reason: 'no-path', hops: 0, nodes: [], edges: [], truncated: queue.length > 0 }
@@ -1526,6 +1541,50 @@ export function createQuery({ store, log }) {
     return { root: { type, member: member || '' }, levels, total, truncated }
   }
 
+  /**
+   * "Who touches this table": mapper statements that name it, plus the Java
+   * methods that call those mapper methods. Table names come from mapper XML
+   * parsing, so this works for dynamic SQL too as long as the table literal is
+   * written out.
+   */
+  async function tableImpact({ table, limit = 300 }) {
+    const name = String(table || '').trim().toLowerCase()
+    if (!name) return { table: '', refs: [], mappers: [], callers: [], suggestions: [] }
+    const refs = statements.tableRefsByName.all(name)
+    if (refs.length === 0) {
+      const suggestions = statements.tableNames.all('%' + name + '%').map(row => row.table_name)
+      return { table: name, refs: [], mappers: [], callers: [], suggestions }
+    }
+    const max = Math.max(1, Math.min(600, Number(limit) || 300))
+    const mappers = new Map()
+    const callers = []
+    const seen = new Set()
+    for (const ref of refs) {
+      const key = String(ref.namespace || '') + '#' + String(ref.statement || '')
+      if (!mappers.has(key)) {
+        mappers.set(key, {
+          namespace: ref.namespace || '', statement: ref.statement || '',
+          kind: ref.kind || '', path: ref.path, line: ref.line,
+        })
+      }
+      if (!ref.namespace || !ref.statement) continue
+      for (const row of statements.callsTo.all(ownerIdOf(ref.namespace), ref.statement)) {
+        const callerKey = row.from_type + '#' + row.from_member
+        if (seen.has(callerKey)) continue
+        seen.add(callerKey)
+        if (callers.length >= max) continue
+        const declaration = statements.memberOfType.all(row.from_type, row.from_member)[0]
+        callers.push({
+          type: row.from_type, member: row.from_member,
+          path: declaration ? declaration.path : row.path,
+          line: declaration ? declaration.line : row.line,
+          via: { path: row.path, line: row.line },
+        })
+      }
+    }
+    return { table: name, refs: refs.slice(0, max), mappers: [...mappers.values()], callers, suggestions: [] }
+  }
+
   function findTypeRow(text) {
     const clean = String(text || '').trim()
     if (!clean) return null
@@ -1628,5 +1687,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact }
 }

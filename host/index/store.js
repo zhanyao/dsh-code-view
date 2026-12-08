@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-const SCHEMA_VERSION = '3'
+const SCHEMA_VERSION = '4'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -100,6 +100,19 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 CREATE INDEX IF NOT EXISTS idx_calls_from ON calls(from_owner, from_member);
 CREATE INDEX IF NOT EXISTS idx_calls_to ON calls(to_owner, name);
+-- Tables named by mapper SQL. One row per (statement, table): schema changes and
+-- "who reads this table" questions start here.
+CREATE TABLE IF NOT EXISTS table_refs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  table_name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  namespace TEXT,
+  statement TEXT,
+  kind TEXT,
+  line INTEGER,
+  col INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_table_refs_name ON table_refs(table_name);
 `
 
 export function rootFingerprint(roots) {
@@ -112,11 +125,18 @@ export function openStore(indexDir, roots) {
   const db = new DatabaseSync(file)
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA synchronous = NORMAL')
+  // A 60 MB call graph does not fit in the 2 MB default page cache; without
+  // these the same query re-reads pages from disk (seconds on cold storage).
+  try { db.exec('PRAGMA cache_size = -32000') } catch { /* optional */ }
+  try { db.exec('PRAGMA mmap_size = 268435456') } catch { /* optional */ }
   db.exec(SCHEMA)
 
   const version = getMeta('schemaVersion')
   if (version !== SCHEMA_VERSION) {
-    db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners;')
+    db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners; DELETE FROM table_refs;')
+    // XML state is versioned with the same schema: keep it in step with the
+    // Java side, otherwise mapper files look "unchanged" and never re-parse.
+    db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
 
@@ -154,6 +174,11 @@ export function openStore(indexDir, roots) {
     upsertXmlFile: db.prepare('INSERT INTO xml_files (path, size, mtime) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime RETURNING id'),
     deleteMappersByPath: db.prepare('DELETE FROM mappers WHERE path = ?'),
     deleteStatementsByPath: db.prepare('DELETE FROM mapper_statements WHERE path = ?'),
+    deleteTableRefsByPath: db.prepare('DELETE FROM table_refs WHERE path = ?'),
+    insertTableRef: db.prepare('INSERT INTO table_refs (table_name, path, namespace, statement, kind, line, col) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    tableRefsByName: db.prepare('SELECT * FROM table_refs WHERE table_name = ? ORDER BY path, line LIMIT 600'),
+    tableNames: db.prepare('SELECT DISTINCT table_name FROM table_refs WHERE table_name LIKE ? ORDER BY table_name LIMIT 100'),
+    countTableRefs: db.prepare('SELECT COUNT(*) AS n FROM table_refs'),
     mapperStatements: db.prepare('SELECT * FROM mapper_statements WHERE namespace = ? AND name = ? LIMIT 10'),
     mapperRoot: db.prepare('SELECT * FROM mappers WHERE namespace = ? LIMIT 3'),
     mapperNamespaces: db.prepare('SELECT DISTINCT namespace FROM mappers'),
@@ -290,12 +315,16 @@ export function openStore(indexDir, roots) {
       const fileId = Number(row.id)
       statements.deleteMappersByPath.run(path)
       statements.deleteStatementsByPath.run(path)
+      statements.deleteTableRefsByPath.run(path)
       if (parsed.namespace) {
         const at = parsed.namespacePosition || { line: 1, col: 1 }
         statements.insertMapper.run(path, parsed.namespace, at.line, at.col)
       }
       for (const statement of parsed.statements) {
         statements.insertStatement.run(path, parsed.namespace || '', statement.id, statement.kind, statement.line, statement.col)
+        for (const table of statement.tables || []) {
+          statements.insertTableRef.run(table, path, parsed.namespace || '', statement.id, statement.kind, statement.line, statement.col)
+        }
       }
       return fileId
     })
@@ -304,6 +333,7 @@ export function openStore(indexDir, roots) {
   function removeXmlFile(fileId, path) {
     statements.deleteMappersByPath.run(path)
     statements.deleteStatementsByPath.run(path)
+    statements.deleteTableRefsByPath.run(path)
     statements.deleteXmlFile.run(fileId)
   }
 
@@ -330,6 +360,7 @@ export function openStore(indexDir, roots) {
         types: statements.countTypes.get().n,
         members: statements.countMembers.get().n,
         calls: statements.countCalls.get().n,
+        tableRefs: statements.countTableRefs.get().n,
       }
     },
     close() {

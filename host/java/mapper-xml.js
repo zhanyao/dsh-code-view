@@ -47,9 +47,34 @@ function tagEnd(text, start) {
 
 const STATEMENT_TAGS = ['select', 'insert', 'update', 'delete', 'sql', 'resultMap']
 
+const TABLE_PATTERN = /\b(?:from|join|into|update|delete\s+from)\s+([`"[]?)([A-Za-z_][\w.$]*)\1?/gi
+
+function normalizeTable(name) {
+  let value = String(name || '').trim()
+  value = value.replace(/^[`"[]+/, '').replace(/[`"\]]+$/, '')
+  if (!value || value.includes('${') || value.includes('#{')) return ''
+  // Schema-qualified names keep only the last segment: `shop.order` -> `order`.
+  const dot = value.lastIndexOf('.')
+  if (dot >= 0) value = value.slice(dot + 1)
+  return value.toLowerCase()
+}
+
+/** Tables referenced by one SQL statement body, de-duplicated. */
+function tablesIn(body) {
+  const found = new Map()
+  TABLE_PATTERN.lastIndex = 0
+  let match
+  while ((match = TABLE_PATTERN.exec(body)) !== null) {
+    const name = normalizeTable(match[2])
+    if (!name || found.has(name)) continue
+    found.set(name, match.index)
+  }
+  return [...found.keys()]
+}
+
 /**
  * @param {string} text
- * @returns {{namespace:string, namespacePosition:{line:number,col:number}|null, statements:Array<{id:string, kind:string, line:number, col:number}>}}
+ * @returns {{namespace:string, namespacePosition:{line:number,col:number}|null, statements:Array<{id:string, kind:string, line:number, col:number, tables:string[]}>}}
  */
 export function parseMapperXml(text) {
   const starts = lineStarts(text)
@@ -71,7 +96,13 @@ export function parseMapperXml(text) {
       if (end < 0) break
       const id = attribute(text, match.index + match[0].length, end, 'id')
       if (id) {
-        result.statements.push({ id: id.value, kind: tag, ...position(starts, id.offset) })
+        // Statement body: up to the matching close tag. `<select ... />` has none.
+        let tables = []
+        if (text[end - 1] !== '/') {
+          const close = text.toLowerCase().indexOf('</' + tag, end + 1)
+          if (close > 0) tables = tablesIn(text.slice(end + 1, close))
+        }
+        result.statements.push({ id: id.value, kind: tag, tables, ...position(starts, id.offset) })
       }
       pattern.lastIndex = end
     }

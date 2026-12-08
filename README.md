@@ -52,7 +52,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 ### Agent 工具
 
-插件把项目索引暴露给 DSH Agent（`code_status` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_path` / `code_impact` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。工具调用时优先使用**会话工作区**（含 `pom.xml` / `build.gradle` 时）作为项目根，没有构建文件则回退到页面手动选择的根；页面仍可手动切换目录。
+插件把项目索引暴露给 DSH Agent（`code_status` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_path` / `code_impact` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。`code_impact` 支持 `table:<表名>`，从 Mapper SQL 反查表被哪些语句和 Java 方法使用。工具调用时优先使用**会话工作区**（含 `pom.xml` / `build.gradle` 时）作为项目根，没有构建文件则回退到页面手动选择的根；页面仍可手动切换目录。
 
 插件会向系统提示注入一段简短的 Java/非 Java 路由说明（`agentInstructions: false` 可关闭），并在模型对 Java 文件使用 grep/read 时追加一次建议（10 分钟冷却，不阻断；`agentNudges: false` 可关闭），并安装用户级 skill（`$DSH_HOME/skills/dsh-code-view/SKILL.md`）提示 Agent 何时使用这些工具；用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
 
@@ -92,7 +92,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - `.dsh-code-view/manifest.json` 记录 `compatSchema` 和插件主版本；任一不匹配会自动清理生成物并重建索引。
 - SQLite 内部 `schemaVersion` 不匹配时也会清空表并重建。
 - 文本导出是可选的；重建时旧文档会被删除，避免读到过期内容。
-- 回归测试：`compat-smoke`、`agent-tools-smoke`、`client-smoke`、`parse-smoke`、`calls-smoke`、`callgraph-smoke`。
+- 回归测试：`compat-smoke`、`agent-tools-smoke`、`client-smoke`、`parse-smoke`、`calls-smoke`、`callgraph-smoke`、`callgraph-fixture`。
 
 ## 快捷键
 
@@ -251,7 +251,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 
 ### Agent tools
 
-The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_path`, `code_impact`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. Tools prefer the **session workspace** as the project root when it contains `pom.xml` / `build.gradle`; otherwise they fall back to the manually selected root. The page can still switch directories manually.
+The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_path`, `code_impact`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. `code_impact` also accepts `table:<name>` to resolve a database table to the mapper SQL and Java methods that touch it. Tools prefer the **session workspace** as the project root when it contains `pom.xml` / `build.gradle`; otherwise they fall back to the manually selected root. The page can still switch directories manually.
 
 The plugin also injects a short routing section into the system prompt and adds a one-time advisory note when grep/read touches Java (10-minute cooldown; disable with `agentNudges: false`) (disable with `agentInstructions: false`) and installs a user-level skill (`$DSH_HOME/skills/dsh-code-view/SKILL.md`) telling agents when to use the tools. See [docs/AGENT.md](docs/AGENT.md).
 
@@ -292,7 +292,7 @@ Tool latency with a warm index: locate **27 ms**, read **4 ms**, references **39
 - `.dsh-code-view/manifest.json` records `compatSchema` and the plugin major; a mismatch clears generated state and rebuilds automatically.
 - The SQLite `schemaVersion` mismatch also clears tables and rebuilds.
 - The text export is optional; regeneration removes stale documents.
-- Regression tests: `compat-smoke`, `agent-tools-smoke`, `client-smoke`, `parse-smoke`, `calls-smoke`, `callgraph-smoke`.
+- Regression tests: `compat-smoke`, `agent-tools-smoke`, `client-smoke`, `parse-smoke`, `calls-smoke`, `callgraph-smoke`, `callgraph-fixture`.
 
 ## Shortcuts
 

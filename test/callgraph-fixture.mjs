@@ -1,0 +1,75 @@
+/**
+ * Deterministic call-graph test over a tiny fixture project (A -> B -> C -> D),
+ * plus a mapper XML that names a table. Unlike the big-repo smoke test, every
+ * expected hop is known, so it also exercises multi-hop BFS and table impact.
+ *
+ *   node test/callgraph-fixture.mjs
+ */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createBuilder } from '../host/index/builder.js'
+import { createQuery } from '../host/index/query.js'
+import { openStore } from '../host/index/store.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = join(here, 'fixtures', 'callgraph')
+const indexDir = mkdtempSync(join(tmpdir(), 'code-view-fixture-'))
+const exclude = new Set(['target', 'logs', 'node_modules', '.git', '.idea'])
+const store = openStore(indexDir, [root])
+const builder = createBuilder({ roots: [root], exclude, store, log: () => {}, onIndexFinish: () => {} })
+await builder.run()
+const query = createQuery({ store, log: () => {} })
+
+const failures = []
+const check = (reason, ok) => { if (!ok) failures.push(reason) }
+
+const stats = store.stats()
+check('expected at least 4 call sites, got ' + stats.calls, stats.calls >= 4)
+check('expected table references, got ' + stats.tableRefs, stats.tableRefs >= 2)
+
+const a = await query.resolveSymbolRef('com.example.A#a')
+const b = await query.resolveSymbolRef('com.example.B#b')
+const c = await query.resolveSymbolRef('com.example.C#c')
+const d = await query.resolveSymbolRef('com.example.D#d')
+check('could not resolve fixture symbols', Boolean(a && b && c && d))
+
+if (a && b && c && d) {
+  const one = await query.callPath({ from: a, to: b })
+  check('A.a -> B.b should be 1 hop, got ' + one.hops, one.ok && one.hops === 1)
+
+  const three = await query.callPath({ from: a, to: d })
+  check('A.a -> D.d should be 3 hops, got ' + three.hops + ' (' + three.reason + ')', three.ok && three.hops === 3)
+  if (three.ok) {
+    const names = three.nodes.map(node => node.type.split('.').pop() + '.' + node.member)
+    check('unexpected chain: ' + names.join(' -> '), names.join(' -> ') === 'A.a -> B.b -> C.c -> D.d')
+  }
+
+  const reachType = await query.callPath({ from: a, to: { type: 'com.example.D' } })
+  check('A.a should reach type D', reachType.ok)
+
+  const impact = await query.impactOf({ type: d.type, member: d.member, depth: 3 })
+  check('impact of D.d should find 3 callers, got ' + impact.total, impact.total === 3)
+  check('impact levels should be 3, got ' + impact.levels.length, impact.levels.length === 3)
+
+  const callers = await query.callersOf({ path: d.path, line: d.line, column: 1 })
+  check('callersOf(D.d) should find C.c', callers.locations.some(row => row.name === 'c'))
+}
+
+const table = await query.tableImpact({ table: 'order_item' })
+check('table impact should find mapper statements, got ' + table.mappers.length, table.mappers.length >= 1)
+check('table impact should find the mapper namespace', table.mappers.some(row => row.namespace === 'com.example.mapper.OrderMapper'))
+check('table impact should find a Java caller', table.callers.some(row => row.member === 'find'))
+
+const missing = await query.tableImpact({ table: 'order_ite' })
+check('a unknown table should suggest close names', missing.suggestions.includes('order_item'))
+
+store.close()
+rmSync(indexDir, { recursive: true, force: true })
+
+if (failures.length > 0) {
+  for (const failure of failures) console.error('FAIL:', failure)
+  process.exit(1)
+}
+console.log('callgraph fixture OK —', stats.calls, 'calls,', stats.tableRefs, 'table refs')
