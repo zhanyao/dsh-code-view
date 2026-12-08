@@ -27,6 +27,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **Git 变更**：侧栏「变更」页列出工作区改动（M/A/D/U、±行数），点击跳到该文件首个改动行；只执行只读 git 查询。
 - **文件内查找**：Ctrl+F，整文件高亮匹配、计数、Enter / Shift+Enter 上下一个、Aa 区分大小写、Esc 关闭。
 - **全项目搜索**：Ctrl+Shift+F（或顶部 ⌕ 按钮），扫描索引内的 Java 与 Mapper XML，按文件分组显示行号与预览，点击跳到对应行。
+- **书签**：Ctrl+F11 在当前行切换书签，Shift+F11 打开全部书签（按文件分组、可过滤），持久化在 localStorage，行号处显示标记。
 - **Search Everywhere**：Ctrl+Shift+S，统一检索文件、类、方法与 Mapper XML statement，支持 `Class.method` 限定与 `/` 文件、`#` 符号、`>` 动作前缀；↑/↓ 选择、回车跳转。
 - **Spring 接口**：侧栏「接口」页扫描 `@RestController` / `@Controller` 的请求映射，合并类级 `@RequestMapping` 前缀，支持字符串常量、`{"/a","/b"}` 数组路径与 `RequestMethod.*`；行内显示 body/参数摘要，支持面板过滤与复制 cURL，点击跳到方法。
 - **导航**：
@@ -57,6 +58,8 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 | 转到行 | Ctrl+G |
 | 文件结构 | Ctrl+F12 |
 | 最近文件 | Ctrl+E |
+| 切换书签 | Ctrl+F11 |
+| 书签列表 | Shift+F11 |
 | 文件内查找 | Ctrl+F |
 | 全项目搜索 | Ctrl+Shift+F |
 | 保存编辑 | Ctrl+S |
@@ -169,6 +172,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Git changes**: the **Changes** panel lists working-tree modifications (`M/A/D/U`, added/removed counts); clicking a file jumps to its first changed line. Only read-only git commands are executed.
 - **Find in file**: `Ctrl+F`, whole-file highlights, match counter, `Enter` / `Shift+Enter` for next/previous, `Aa` for case sensitivity, `Esc` to close.
 - **Search the project**: `Ctrl+Shift+F` (or the `⌕` button) searches indexed Java and mapper XML, groups matches by file with line numbers and previews, and jumps on click.
+- **Bookmarks**: `Ctrl+F11` toggles a bookmark on the current line; `Shift+F11` lists all bookmarks grouped by file with filtering. They persist in localStorage and show a gutter marker.
 - **Search Everywhere**: `Ctrl+Shift+S` searches files, classes, methods, mapper XML statements and commands in one list; supports `Class.method` qualification and `/` file, `#` symbol, `>` action prefixes; Enter opens the highlighted result.
 - **Spring endpoints**: the **Endpoints** side panel scans `@RestController` / `@Controller` request mappings, applies the class-level `@RequestMapping` prefix, resolves string constants, `{"/a","/b"}` arrays and `RequestMethod.*`; rows show body/parameter summaries, support filtering and copying a cURL, and jump to the method on click.
 - **Navigation**:
@@ -199,6 +203,8 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 | Go to line | Ctrl+G |
 | File structure | Ctrl+F12 |
 | Recent files | Ctrl+E |
+| Toggle bookmark | Ctrl+F11 |
+| Bookmarks | Shift+F11 |
 | Find in file | Ctrl+F |
 | Search project | Ctrl+Shift+F |
 | Save edit | Ctrl+S |

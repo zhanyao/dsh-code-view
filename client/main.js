@@ -574,6 +574,8 @@ const STYLES = `
 .cv-line:hover { background: var(--cv-cur-line); }
 .cv-line.is-current { background: var(--cv-cur-line); }
 .cv-line.is-flash { background: var(--cv-accent-soft); }
+.cv-bm { width:14px; flex:0 0 auto; text-align:center; color: var(--cv-accent); font-size:9px; line-height:20px; user-select:none; }
+.cv-line.is-bookmarked .cv-ln { color: var(--cv-accent); }
 .cv-ln { width:58px; flex:0 0 auto; text-align:right; padding-right:16px;
   color: var(--cv-faint); user-select:none; font-variant-numeric: tabular-nums; }
 .cv-src { flex:1 1 auto; padding-right:24px; }
@@ -990,7 +992,7 @@ function Breadcrumbs({ crumbs, onJump }) {
   return h('div', { className: 'cv-bread' }, parts)
 }
 
-const CodeLine = React.memo(function CodeLine({ tokens, lineNumber, current, flash, hits, activeCol, onTokenClick, onTokenHover }) {
+const CodeLine = React.memo(function CodeLine({ tokens, lineNumber, current, flash, bookmarked, hits, activeCol, onTokenClick, onTokenHover }) {
   const pieces = []
   const push = (token, text, interactive) => {
     if (!text) return
@@ -1023,9 +1025,10 @@ const CodeLine = React.memo(function CodeLine({ tokens, lineNumber, current, fla
   }
   const spans = pieces.length ? pieces : ' '
   return h('div', {
-    className: 'cv-line' + (current ? ' is-current' : '') + (flash ? ' is-flash' : ''),
+    className: 'cv-line' + (current ? ' is-current' : '') + (flash ? ' is-flash' : '') + (bookmarked ? ' is-bookmarked' : ''),
     'data-line': lineNumber,
   }, [
+h('span', { key: 'bm', className: 'cv-bm' }, bookmarked ? '●' : ''),
     h('span', { key: 'ln', className: 'cv-ln' }, lineNumber),
     h('span', { key: 'src', className: 'cv-src' }, spans),
   ])
@@ -1537,6 +1540,45 @@ function RecentModal({ state, items, onQuery, onClose, onOpen }) {
     ]))
 }
 
+function BookmarksModal({ state, items, onQuery, onClose, onOpen }) {
+  const term = state.query.trim().toLowerCase()
+  const filtered = (term ? items.filter(item => (item.name + ' ' + item.path).toLowerCase().includes(term)) : items).slice(0, 300)
+  const current = filtered[Math.min(state.index, Math.max(0, filtered.length - 1))]
+  const move = delta => {
+    if (!filtered.length) return
+    onQuery({ index: (state.index + delta + filtered.length) % filtered.length })
+  }
+  return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
+    h('div', { className: 'cv-palette cv-structure' },[
+      h('div', { key: 'head', className: 'cv-palette-head' },[
+        h('span', { key: 'name', className: 'cv-palette-name' }, '书签'),
+        h('input', {
+          key: 'input',
+          autoFocus: true,
+          className: 'cv-palette-input',
+          value: state.query,
+          placeholder: '过滤文件 / 行号',
+          onChange: event => onQuery({ query: event.target.value, index: 0 }),
+          onKeyDown: event => {
+            if (event.key === 'Escape') { event.preventDefault(); onClose() }
+            else if (event.key === 'ArrowDown') { event.preventDefault(); move(1) }
+            else if (event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
+            else if (event.key === 'Enter') { event.preventDefault(); onOpen(current) }
+          },
+        }),
+      ]),
+      h('div', { key: 'list', className: 'cv-palette-list cv-search-list' }, filtered.map((item, index) => h('div', {
+        key: index,
+        className: 'cv-palette-item' + (index === state.index ? ' is-active' : ''),
+        onMouseEnter: () => onQuery({ index }),
+        onClick: () => onOpen(item),
+      }, [
+        h('span', { key: 'n', className: 'cv-palette-name' }, item.name),
+        h('span', { key: 'd', className: 'cv-palette-path' }, 'L' + item.line + ' · ' + item.path),
+      ]))),
+    ]))
+}
+
 function Page(props) {
   const sessionId = props.sessionId
   const openPreview = props.openPreview
@@ -1587,6 +1629,13 @@ function Page(props) {
     } catch { return [] }
   })
   const [recentOpen, setRecentOpen] = React.useState({ open: false, query: '', index: 0 })
+  const [bookmarks, setBookmarks] = React.useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('dsh.code-view.bookmarks') || '{}')
+      return saved && typeof saved === 'object' ? saved : {}
+    } catch { return {} }
+  })
+  const [bookmarkOpen, setBookmarkOpen] = React.useState({ open: false, query: '', index: 0 })
   const levelsRef = React.useRef({})
   const [find, setFind] = React.useState({ open: false, query: '', caseSensitive: false, index: 0 })
   const findInputRef = React.useRef(null)
@@ -2281,6 +2330,7 @@ function Page(props) {
   React.useEffect(() => {
     const onKey = event => {
       const meta = event.ctrlKey || event.metaKey
+      if (event.key === 'Escape' && bookmarkOpen.open) { event.preventDefault(); setBookmarkOpen(current => ({ ...current, open: false })); return }
       if (event.key === 'Escape' && recentOpen.open) { event.preventDefault(); setRecentOpen(current => ({ ...current, open: false })); return }
       if (event.key === 'Escape' && gotoLine.open) { event.preventDefault(); setGotoLine(current => ({ ...current, open: false })); return }
       if (event.key === 'Escape' && structure.open) { event.preventDefault(); setStructure(current => ({ ...current, open: false })); return }
@@ -2289,6 +2339,16 @@ function Page(props) {
       if (meta && event.shiftKey && (event.key === 's' || event.key === 'S')) {
         event.preventDefault()
         setEverywhere(current => ({ ...current, open: true }))
+        return
+      }
+      if (meta && event.shiftKey && event.key === 'F11') {
+        event.preventDefault()
+        setBookmarkOpen({ open: true, query: '', index: 0 })
+        return
+      }
+      if (meta && !event.shiftKey && event.key === 'F11') {
+        event.preventDefault()
+        toggleBookmark()
         return
       }
       if (meta && !event.shiftKey && (event.key === 'e' || event.key === 'E')) {
@@ -2496,10 +2556,43 @@ function Page(props) {
     }
   }, [])
 
+  const toggleBookmark = React.useCallback(() => {
+    if (!activeTab || !activeTab.path) return
+    const line = cursor.line
+    setBookmarks(current => {
+      const list = Array.isArray(current[activeTab.path]) ? [...current[activeTab.path]] : []
+      const at = list.indexOf(line)
+      if (at >= 0) list.splice(at, 1)
+      else list.push(line)
+      list.sort((a, b) => a - b)
+      const next = { ...current }
+      if (list.length) next[activeTab.path] = list
+      else delete next[activeTab.path]
+      try { localStorage.setItem('dsh.code-view.bookmarks', JSON.stringify(next)) } catch { /* storage may be full */ }
+      return next
+    })
+    setToast('已切换书签 L' + line)
+  }, [activeTab, cursor.line])
+
+  const bookmarkEntries = React.useMemo(() => {
+    const entries = []
+    for (const [path, list] of Object.entries(bookmarks)) {
+      for (const line of list) entries.push({ path, name: basename(path), line })
+    }
+    return entries.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
+  }, [bookmarks])
+
+  const bookmarkSet = React.useMemo(() => {
+    const set = new Set()
+    if (activeTab && activeTab.path) for (const line of bookmarks[activeTab.path] || []) set.add(line)
+    return set
+  }, [bookmarks, activeTab && activeTab.path])
+
   const everywhereActions = React.useMemo(() => [
     { kind: 'action', name: '转到行', detail: 'Ctrl+G', run: () => setGotoLine({ open: true, value: '' }) },
     { kind: 'action', name: '文件结构', detail: 'Ctrl+F12', run: () => setStructure({ open: true, query: '', index: 0 }) },
     { kind: 'action', name: '最近文件', detail: 'Ctrl+E', run: () => setRecentOpen({ open: true, query: '', index: 0 }) },
+    { kind: 'action', name: '书签', detail: 'Shift+F11', run: () => setBookmarkOpen({ open: true, query: '', index: 0 }) },
     { kind: 'action', name: '全项目搜索', detail: 'Ctrl+Shift+F', run: () => setProjectSearch(current => ({ ...current, open: true })) },
     { kind: 'action', name: 'Spring 接口', detail: '打开接口面板', run: () => { setSideOpen(true); setSideTab('api') } },
     { kind: 'action', name: 'Git 变更', detail: '打开变更面板', run: () => { setSideOpen(true); setSideTab('diff'); void loadGit() } },
@@ -2555,6 +2648,7 @@ function Page(props) {
                         lineNumber: index + 1,
                         current: cursor.line === index + 1,
                         flash: flashLine === index + 1,
+        bookmarked: bookmarkSet.has(index + 1),
                         hits: findRanges.get(index + 1),
                         activeCol: currentHit && currentHit.line === index + 1 ? currentHit.col : 0,
                         onTokenClick: handleTokenClick,
@@ -2646,6 +2740,18 @@ function Page(props) {
       onQuery: patch => setEverywhere(current => ({ ...current, ...patch })),
       onClose: () => setEverywhere(current => ({ ...current, open: false })),
       onOpen: item => (item && item.kind === 'action' ? runEverywhereAction(item) : openEverywhereItem(item)),
+    }) : null,
+    bookmarkOpen.open ? h(BookmarksModal, {
+      key: 'bookmarks',
+      state: bookmarkOpen,
+      items: bookmarkEntries,
+      onQuery: patch => setBookmarkOpen(current => ({ ...current, ...patch })),
+      onClose: () => setBookmarkOpen(current => ({ ...current, open: false })),
+      onOpen: item => {
+        if (!item) return
+        setBookmarkOpen(current => ({ ...current, open: false }))
+        openLocation({ path: item.path, line: item.line || 1, col: 1 }, true)
+      },
     }) : null,
     recentOpen.open ? h(RecentModal, {
       key: 'recent',
