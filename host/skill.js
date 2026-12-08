@@ -35,7 +35,9 @@ non-indexed ranges, non-Java files, and regex over many files.
    callers, callees, supertypes/subtypes.
 7. \`code_path { from, to }\` — shortest call chain between two methods, or the
    chain that reaches a type. Accepts \`Type.method\` or \`File.java:line\`.
-8. \`code_diff\` — changed files or a unified diff before reading changed code.
+8. \`code_impact { subject, depth }\` — reverse call graph: transitive callers,
+   affected HTTP endpoints and tests. Run it before changing a method.
+9. \`code_diff\` — changed files or a unified diff before reading changed code.
 
 ## Rules
 
@@ -46,6 +48,8 @@ non-indexed ranges, non-Java files, and regex over many files.
   is only a fallback for positions the index cannot resolve.
 - \`code_path\` answers "how does this reach that" in one call; reach for it
   before grepping through intermediate classes.
+- \`code_impact\` answers "what breaks if I change this"; check it before editing
+  a shared method.
 - Every result reports \`truncated\` and often \`next\`; continue only if needed.
 - All tools are read-only and root-scoped.
 `

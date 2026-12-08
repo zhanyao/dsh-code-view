@@ -475,6 +475,107 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
     },
   })
 
+  register('code_impact', {
+    name: 'code_impact',
+    description: 'Reverse call graph: who calls this method, transitively, plus the HTTP endpoints and tests that reach it. Use it before changing a signature or behaviour. Accepts Type.method, pkg.Type#method or File.java:line.',
+    parameters: {
+      type: 'object',
+      properties: {
+        subject: { type: 'string', description: 'Method to analyse: OrderService#place, com.acme.OrderService#place, or src/main/java/Foo.java:42' },
+        depth: { type: 'integer', description: 'Levels of callers, 1-6; defaults to 3' },
+        includeEndpoints: { type: 'boolean', description: 'Annotate callers exposed as HTTP endpoints; defaults to true' },
+      },
+      required: ['subject'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = root()
+      const subject = String(args.subject || '').trim()
+      if (!subject) fail('subject is required')
+      const positional = /^(.*\.java):(\d+)(?::(\d+))?$/i.exec(subject)
+      const resolved = positional && !isAbsolute(positional[1])
+        ? await active.query.resolveSymbolRef(`${join(base, positional[1])}:${positional[2]}${positional[3] ? ':' + positional[3] : ''}`)
+        : await active.query.resolveSymbolRef(subject)
+      if (!resolved) {
+        return { ok: false, reason: 'unknown-subject', text: `Could not resolve "${subject}" in the index. Use Type.method or File.java:line.` }
+      }
+      const result = await active.query.impactOf({ type: resolved.type, member: resolved.member, depth: args.depth })
+
+      const byController = new Map()
+      if (args.includeEndpoints !== false) {
+        try {
+          const list = await active.query.endpoints({})
+          for (const item of list.items || []) {
+            const controller = String(item.controller || '')
+            if (!controller) continue
+            const routes = byController.get(controller) || []
+            routes.push(`${item.method || 'ANY'} ${item.path || ''}`.trim())
+            byController.set(controller, routes)
+          }
+        } catch { /* endpoints are optional enrichment */ }
+      }
+      const endpointsFor = (typeFqn) => {
+        const simple = String(typeFqn || '').split('.').pop()
+        return byController.get(simple) || []
+      }
+      const isTest = (path) => /[\\/]src[\\/]test[\\/]/i.test(path) || /Tests?\.java$/i.test(path) || /IT\.java$/i.test(path)
+
+      const lines = []
+      let endpointCount = 0
+      let testCount = 0
+      const affectedEndpoints = new Set()
+      const affectedTests = new Set()
+      const levelCounts = result.levels.map(level => level.length)
+      lines.push(`impact of ${result.root.type}${result.root.member ? '.' + result.root.member : ''}` + (resolved.path ? `  (${relativeTo(base, resolved.path)}:${resolved.line})` : ''))
+      lines.push(`${result.total}${result.truncated ? '+' : ''} caller${result.total === 1 ? '' : 's'} in ${result.levels.length} level${result.levels.length === 1 ? '' : 's'}` +
+        (levelCounts.length ? ' — ' + levelCounts.map((count, index) => 'L' + (index + 1) + ' ' + count).join(', ') : ''))
+      for (const node of result.levels.flat()) {
+        for (const route of endpointsFor(node.type)) affectedEndpoints.add(route)
+        if (isTest(node.path)) affectedTests.add(node.type.split('.').pop())
+      }
+      for (const route of endpointsFor(resolved.type)) affectedEndpoints.add(route)
+      endpointCount = affectedEndpoints.size
+      testCount = affectedTests.size
+      if (endpointCount > 0) lines.push('endpoints: ' + [...affectedEndpoints].slice(0, 8).join(', ') + (endpointCount > 8 ? ' …' : ''))
+      if (testCount > 0) lines.push('tests: ' + [...affectedTests].slice(0, 6).join(', ') + (testCount > 6 ? ' …' : ''))
+      const SHOWN = 10
+      for (const level of result.levels) {
+        lines.push('')
+        lines.push(`L${level[0].level}`)
+        for (const node of level.slice(0, SHOWN)) {
+          const routes = endpointsFor(node.type)
+          const tags = []
+          if (routes.length > 0) tags.push(routes.slice(0, 2).join(' / '))
+          if (isTest(node.path)) tags.push('test')
+          lines.push(`  ${node.type.split('.').pop()}.${node.member}  ${node.path ? relativeTo(base, node.path) : ''}:${node.line}` +
+            (node.site ? `  ← call at :${node.site.line}` : '') + (tags.length ? '  [' + tags.join('; ') + ']' : ''))
+        }
+        if (level.length > SHOWN) lines.push(`  … ${level.length - SHOWN} more in this level`)
+      }
+      if (result.levels.length === 0) lines.push('No callers found in the index (entry point, reflection, or framework callbacks).')
+      if (result.truncated) lines.push('', 'Truncated: raise `depth` for more levels, or analyse a more specific method.')
+      const text = lines.slice(0, 80).join('\n')
+      return {
+        ok: true,
+        root: result.root,
+        total: result.total,
+        truncated: result.truncated,
+        levelCounts,
+        levels: result.levels.slice(0, 4).map(level => level.slice(0, 40).map(node => ({
+          type: node.type, member: node.member, path: node.path, line: node.line,
+          site: node.site, level: node.level, test: isTest(node.path), endpoints: endpointsFor(node.type),
+        }))),
+        endpoints: endpointCount,
+        tests: testCount,
+        text,
+      }
+    },
+  })
+
   register('code_diff', {
     name: 'code_diff',
     description: 'Read working-tree changes: changed file list or a unified diff for one file. Use it before reading changed code when reviewing or explaining edits.',

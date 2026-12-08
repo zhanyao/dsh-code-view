@@ -60,7 +60,7 @@ async function main() {
   const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
   const disposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot: async () => session, getRoots: () => [ROOT], log: () => {} })
 
-  const expected = ['code_status', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_diff', 'code_context']
+  const expected = ['code_status', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_impact', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
   const call = async (name, args, exec = {}) => {
@@ -122,6 +122,11 @@ async function main() {
     const callers = await call('code_nav', { action: 'callers', path: called.path, line: called.line, column: 1, limit: 20 })
     if (!callers.locations.length) throw new Error('callers returned nothing for ' + called.fqn + '.' + called.name)
     if (callers.engine !== 'index') throw new Error('callers did not use the index: ' + callers.engine)
+
+    const impact = await call('code_impact', { subject: called.fqn + '#' + called.name, depth: 2, includeEndpoints: false })
+    if (!impact.ok) throw new Error('impact failed: ' + impact.text)
+    if (impact.total < 1) throw new Error('impact found no callers for ' + called.fqn + '.' + called.name)
+    if (!impact.levels.length) throw new Error('impact returned no levels')
   }
   const caller = db.prepare(`
     SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path

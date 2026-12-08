@@ -1479,6 +1479,53 @@ export function createQuery({ store, log }) {
     return { symbol, type, member, locations }
   }
 
+  /**
+   * Reverse call graph: who calls this method, transitively. Levels are ordered
+   * by distance (1 = direct callers). Endpoint and test markers are attached so
+   * an agent can tell a risky change from a safe one without reading callers.
+   */
+  async function impactOf({ type, member, depth = 3, maxNodes = 250 }) {
+    const depthLimit = Math.max(1, Math.min(6, Number(depth) || 3))
+    const nodeLimit = Math.max(10, Math.min(1000, Number(maxNodes) || 250))
+    const levels = []
+    const seen = new Set([nodeKey(type, member || '')])
+    let frontier = [{ type, member: member || '', path: '', line: 1 }]
+    let total = 0
+    let truncated = false
+    for (let level = 0; level < depthLimit && frontier.length > 0; level += 1) {
+      const next = []
+      for (const node of frontier) {
+        const rows = node.member
+          ? statements.callsTo.all(ownerIdOf(node.type), node.member)
+          : statements.callsToType.all(ownerIdOf(node.type))
+        const local = new Set()
+        for (const row of rows) {
+          const key = nodeKey(row.from_type, row.from_member)
+          if (seen.has(key) || local.has(key)) continue
+          local.add(key)
+          seen.add(key)
+          total += 1
+          if (total > nodeLimit) { truncated = true; break }
+          const declaration = statements.memberOfType.all(row.from_type, row.from_member)[0]
+          next.push({
+            type: row.from_type,
+            member: row.from_member,
+            path: declaration ? declaration.path : row.path,
+            line: declaration ? declaration.line : row.line,
+            site: { path: row.path, line: row.line, col: row.col },
+            level: level + 1,
+          })
+        }
+        if (truncated) break
+      }
+      if (next.length === 0) break
+      levels.push(next)
+      if (truncated) break
+      frontier = next
+    }
+    return { root: { type, member: member || '' }, levels, total, truncated }
+  }
+
   function findTypeRow(text) {
     const clean = String(text || '').trim()
     if (!clean) return null
@@ -1581,5 +1628,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf }
 }
