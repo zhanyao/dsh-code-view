@@ -8,7 +8,7 @@
  * picks a directory from the page, and the choice persists under DSH_HOME.
  */
 
-import { promises as fs, readFileSync } from 'node:fs'
+import { promises as fs, readFileSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { createBuilder } from './index/builder.js'
@@ -299,6 +299,57 @@ function pluginVersionOf(dir) {
   try { return String(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version || '') } catch { return '' }
 }
 
+/** Ignore generated/vendor folders anywhere under the root. */
+const WATCH_EXCLUDE = /(^|[\\/])(target|logs|archives|node_modules|\.git|\.idea|\.dsh-code-view)([\\/]|$)/i
+const WATCH_EXTENSIONS = /\.(java|xml|yml|yaml|properties)$/i
+
+/**
+ * Keep the index in step with the working tree: a saved Java file is re-parsed
+ * on its own (milliseconds), while XML/config batches fall back to the normal
+ * incremental run. Debounced, so an editor save burst is one update.
+ */
+function watchProject({ root, builder, log }) {
+  const pending = new Set()
+  let timer = null
+  let watcher = null
+
+  const flush = async () => {
+    const paths = [...pending]
+    pending.clear()
+    const java = paths.filter(file => /\.java$/i.test(file))
+    const others = paths.filter(file => !/\.java$/i.test(file))
+    try {
+      if (java.length > 50) {
+        void builder.run({})
+        return
+      }
+      for (const file of java) await builder.reindexFile(file)
+      if (others.length > 0) void builder.run({})
+    } catch (error) {
+      log('watch reindex failed: ' + (error?.message || error))
+    }
+  }
+
+  try {
+    watcher = watch(root, { recursive: true }, (event, filename) => {
+      if (!filename) return
+      const name = String(filename)
+      if (WATCH_EXCLUDE.test(name) || !WATCH_EXTENSIONS.test(name)) return
+      pending.add(join(root, name))
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => { timer = null; void flush() }, 400)
+    })
+  } catch (error) {
+    log('watch unavailable: ' + (error?.message || error))
+    return () => {}
+  }
+  if (typeof watcher.on === 'function') watcher.on('error', () => { /* keep watching */ })
+  return () => {
+    if (timer) clearTimeout(timer)
+    try { watcher.close() } catch { /* already closed */ }
+  }
+}
+
 /** Create the index session for one root list (null when there is no root). */
 async function createSession({ roots, exclude, indexDir, log, onIndexFinish, pluginVersion }) {
   if (roots.length === 0) return null
@@ -312,6 +363,7 @@ async function createSession({ roots, exclude, indexDir, log, onIndexFinish, plu
     log('query init failed', error)
   }
   const timer = setTimeout(() => builder.autoStart(), 2500)
+  const stopWatch = watchProject({ root: roots[0], builder, log })
   return {
     store,
     builder,
@@ -319,6 +371,7 @@ async function createSession({ roots, exclude, indexDir, log, onIndexFinish, plu
     roots,
     dispose() {
       clearTimeout(timer)
+      stopWatch()
       builder.stop()
       store.close()
     },

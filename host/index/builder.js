@@ -9,7 +9,7 @@
 
 import { promises as fs } from 'node:fs'
 import { cpus } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { parseConfigFile, isConfigFile } from '../config-files.js'
 import { parseMapperXml } from '../java/mapper-xml.js'
@@ -333,6 +333,46 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     store.writeConfigFiles(rows)
   }
 
+  /**
+   * Re-parse one file after it changed on disk (editor save, agent edit).
+   * Keeps the index fresh without rescanning the whole tree; deleting the file
+   * removes its rows. XML/config changes are left to a normal incremental run.
+   */
+  async function reindexFile(filePath) {
+    // A build owns the connection's transaction; let its next pass pick the file
+    // up instead of opening a nested transaction.
+    if (running) return { ok: false, reason: 'building' }
+    const normalized = resolve(filePath)
+    const root = roots.map(item => resolve(item)).find(item => normalized === item || normalized.toLowerCase().startsWith(item.toLowerCase() + sep))
+    if (!root) return { ok: false, reason: 'outside-root' }
+    let stat = null
+    try { stat = await fs.stat(normalized) } catch { stat = null }
+
+    if (!stat || !stat.isFile()) {
+      const row = store.statements.fileByPath.get(normalized)
+      if (!row) return { ok: false, reason: 'missing' }
+      store.removeFile(row.id)
+      try { store.rebuildDocs() } catch { /* optional */ }
+      progress.removed += 1
+      return { ok: true, removed: true }
+    }
+
+    try {
+      const text = decode(await fs.readFile(normalized))
+      const parsed = parseJava(text)
+      const rel = relative(root, normalized).split(sep).join('/')
+      const existed = Boolean(store.statements.fileByPath.get(normalized))
+      store.writeFile(normalized, rel, stat.size, Math.floor(stat.mtimeMs), parsed, false, existed)
+      try { store.rebuildDocs() } catch { /* optional */ }
+      progress.parsed += 1
+      progress.finishedAt = Date.now()
+      return { ok: true, parsed: true }
+    } catch (error) {
+      log('reindex file failed', normalized, error?.message)
+      return { ok: false, reason: String(error?.message || error) }
+    }
+  }
+
   async function run(options = {}) {
     if (running) return running
     running = (async () => {
@@ -365,6 +405,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   return {
     progress,
     run,
+    reindexFile,
     ensure(full = false) {
       if (running || stopped) return
       if (full || Date.now() - lastFinished > 60_000) void run({ full })
