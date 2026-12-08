@@ -942,6 +942,30 @@ export function createQuery({ store, log }) {
       const paths = []
       for (const attr of pathAttrs) paths.push(...pathValues(attr, constants))
       const effective = paths.length > 0 ? paths : ['']
+      const openRel = methodMatch[0].indexOf('(')
+      const openAbs = signatureStart + methodMatch.index + openRel
+      const signature = balancedArgs(text, openAbs)
+      const params = []
+      let bodyType = null
+      if (signature) {
+        for (const part of splitTopLevel(signature.args)) {
+          const inKind = /@RequestBody/.test(part) ? 'body'
+            : /@PathVariable/.test(part) ? 'path'
+              : /@RequestHeader/.test(part) ? 'header'
+                : /@RequestParam/.test(part) ? 'query'
+                  : null
+          if (!inKind) continue
+          const cleaned = part.replace(/@\w+(?:\([^)]*\))?/g, ' ').replace(/[;,]$/, '').trim()
+          const words = cleaned.split(/\s+/).filter(Boolean)
+          if (words.length === 0) continue
+          const name = words[words.length - 1].replace(/\[\]$/, '')
+          const type = words.length > 1 ? words.slice(0, -1).join(' ') : 'Object'
+          params.push({ name, type, in: inKind, required: !/required\s*=\s*false/.test(part) })
+          if (inKind === 'body' && !bodyType) bodyType = type
+        }
+      }
+      const consumes = firstPath((/consumes\s*=\s*([^,)]*)/.exec(args) || [])[1] || '')
+      const produces = firstPath((/produces\s*=\s*([^,)]*)/.exec(args) || [])[1] || '')
       const line = lineAt(text, match.index)
       for (const prefix of prefixes) {
         for (const sub of effective) {
@@ -954,6 +978,10 @@ export function createQuery({ store, log }) {
               file: filePath,
               line,
               col: 1,
+              params,
+              bodyType,
+              consumes: consumes || null,
+              produces: produces || null,
             })
           }
         }

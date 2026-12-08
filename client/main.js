@@ -655,6 +655,8 @@ const STYLES = `
 .cv-ref-access.a-write { color:#f0883e; }
 .cv-ref-access.a-declaration { color:#58a6ff; }
 .cv-ref-summary { padding:4px 12px 5px; font-size:10.5px; letter-spacing:.02em; color: var(--cv-faint); border-bottom:1px solid var(--cv-border-soft); }
+.cv-ref-filter { margin-right:8px; cursor:pointer; border-radius:4px; padding:1px 5px; }
+.cv-ref-filter.is-on { background: var(--cv-panel-2); color: var(--cv-text); }
 
 .cv-tree-empty { display:flex; flex-direction:column; align-items:center; gap:10px; padding:44px 16px;
   color: var(--cv-muted); font-size:12px; text-align:center; }
@@ -748,6 +750,10 @@ const STYLES = `
 .cv-api-method.m-get { color:#3fb950; } .cv-api-method.m-post { color:#58a6ff; } .cv-api-method.m-put { color:#d29922; } .cv-api-method.m-delete { color:#f85149; } .cv-api-method.m-patch { color:#a371f7; }
 .cv-api-path { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:ui-monospace,Consolas,monospace; }
 .cv-api-controller { flex:0 0 auto; max-width:42%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--cv-faint); font-size:10px; }
+.cv-api-filter { width:100%; margin:4px 0 2px; height:24px; padding:0 8px; border-radius:6px; border:1px solid var(--cv-border); background: var(--cv-panel-2); color: var(--cv-text); font:inherit; font-size:11px; outline:none; }
+.cv-api-detail { flex:0 0 auto; max-width:30%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--cv-muted); font-size:10px; }
+.cv-api-copy { flex:0 0 auto; border:0; background:transparent; color: var(--cv-faint); cursor:pointer; padding:0 2px; font-size:11px; }
+.cv-api-copy:hover { color: var(--cv-accent); }
 
 .cv-edit { display:flex; flex:1 1 auto; min-width:0; min-height:0; height:100%; background: var(--cv-code-bg); }
 .cv-edit-gutter { flex:0 0 auto; overflow:hidden; padding:10px 8px; text-align:right; color: var(--cv-faint); font-family: ui-monospace, Consolas, monospace; font-size:13px; line-height:1.6; background: var(--cv-panel); border-right:1px solid var(--cv-border); user-select:none; }
@@ -1064,10 +1070,17 @@ function StatusBar({ activeTab, cursor, index, toast, sideOpen, onToggleSide, on
   ])
 }
 
-function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJumpRef, onSelectTab, onOpenGitFile, onRefreshGit, onOpenEndpoint, onRefreshEndpoints, t }) {
+function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJumpRef, onSelectTab, onOpenGitFile, onRefreshGit, onOpenEndpoint, onRefreshEndpoints, onCopyCurl, t }) {
+  const [apiFilter, setApiFilter] = React.useState('')
+  const [refFilter, setRefFilter] = React.useState('all')
+  const refGroups = references ? references.groups.map(group => ({ ...group, matches: group.matches.filter(match => refFilter === 'all' || match.access === refFilter) })).filter(group => group.matches.length > 0) : []
   let body
   if (tab === 'api') {
-    const items = (endpoints && endpoints.items) || []
+    const allItems = (endpoints && endpoints.items) || []
+    const apiNeedle = apiFilter.trim().toLowerCase()
+    const items = apiNeedle
+      ? allItems.filter(item => (item.path + ' ' + item.controller + ' ' + item.name + ' ' + item.method).toLowerCase().includes(apiNeedle))
+      : allItems
     body = endpoints && endpoints.loading
       ? h('div', { className: 'cv-msg' }, t('loading'))
       : endpoints && endpoints.error
@@ -1076,6 +1089,13 @@ function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJ
             h('div', { key: 'head', className: 'cv-git-head' }, [
               h('span', { key: 'count', className: 'cv-git-count' }, items.length + ' 个 Spring 接口'),
               h('button', { key: 'refresh', className: 'cv-icon-btn', title: t('refresh'), onClick: () => onRefreshEndpoints() }, '↻'),
+              h('input', {
+                key: 'filter',
+                className: 'cv-api-filter',
+                value: apiFilter,
+                placeholder: '过滤路径 / 控制器 / 参数',
+                onChange: event => setApiFilter(event.target.value),
+              }),
             ]),
             items.length === 0
               ? h('div', { key: 'none', className: 'cv-msg' }, '未找到 Spring 接口')
@@ -1088,6 +1108,19 @@ function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJ
                   h('span', { key: 'm', className: 'cv-api-method m-' + item.method.toLowerCase() }, item.method),
                   h('span', { key: 'p', className: 'cv-api-path' }, item.path),
                   h('span', { key: 'c', className: 'cv-api-controller' }, item.controller + '.' + item.name),
+                  h('span', { key: 'd', className: 'cv-api-detail' }, (() => {
+                    const parts = []
+                    if (item.bodyType) parts.push('body ' + String(item.bodyType).split('<')[0])
+                    const query = (item.params || []).filter(param => param.in !== 'body').map(param => param.name)
+                    if (query.length) parts.push(query.slice(0, 3).join(',') + (query.length > 3 ? '…' : ''))
+                    return parts.join(' · ')
+                  })()),
+                  h('button', {
+                    key: 'copy',
+                    className: 'cv-api-copy',
+                    title: '复制 cURL',
+                    onClick: event => { event.stopPropagation(); onCopyCurl(item) },
+                  }, '⧉'),
                 ])),
           ])
   } else if (tab === 'diff') {
@@ -1158,11 +1191,16 @@ function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJ
       : h('div', { className: 'cv-msg' }, t('loading'))
   } else {
     body = references
-      ? (references.groups.length === 0
+      ? (refGroups.length === 0
           ? h('div', { className: 'cv-msg' }, t('noReferences'))
           : h('div', null, [
-              references.counts ? h('div', { key: 'summary', className: 'cv-ref-summary' }, 'R ' + (references.counts.read || 0) + ' · W ' + (references.counts.write || 0) + ' · D ' + (references.counts.declaration || 0)) : null,
-              ...references.groups.map(group => h('div', { key: group.path, className: 'cv-ref-group' }, [
+              references.counts ? h('div', { key: 'summary', className: 'cv-ref-summary' }, [
+                h('span', { key: 'all', className: 'cv-ref-filter' + (refFilter === 'all' ? ' is-on' : ''), onClick: () => setRefFilter('all') }, '全部'),
+                h('span', { key: 'r', className: 'cv-ref-filter' + (refFilter === 'read' ? ' is-on' : ''), onClick: () => setRefFilter('read') }, 'R ' + (references.counts.read || 0)),
+                h('span', { key: 'w', className: 'cv-ref-filter' + (refFilter === 'write' ? ' is-on' : ''), onClick: () => setRefFilter('write') }, 'W ' + (references.counts.write || 0)),
+                h('span', { key: 'd', className: 'cv-ref-filter' + (refFilter === 'declaration' ? ' is-on' : ''), onClick: () => setRefFilter('declaration') }, 'D ' + (references.counts.declaration || 0)),
+              ] ) : null,
+              ...refGroups.map(group => h('div', { key: group.path, className: 'cv-ref-group' }, [
               h('div', { key: 'f', className: 'cv-ref-file', title: group.path }, [
                 h('span', { key: 'icon', className: 'cv-file-icon' }, h(IconFile, { ext: extname(group.path), size: 13 })),
                 h('span', { key: 'name', className: 'cv-ref-file-name' }, group.name),
@@ -1460,6 +1498,45 @@ function StructureModal({ state, items, onQuery, onClose, onOpen }) {
     ]))
 }
 
+function RecentModal({ state, items, onQuery, onClose, onOpen }) {
+  const term = state.query.trim().toLowerCase()
+  const filtered = (term ? items.filter(item => (item.name + ' ' + item.path).toLowerCase().includes(term)) : items).slice(0, 200)
+  const current = filtered[Math.min(state.index, Math.max(0, filtered.length - 1))]
+  const move = delta => {
+    if (!filtered.length) return
+    onQuery({ index: (state.index + delta + filtered.length) % filtered.length })
+  }
+  return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
+    h('div', { className: 'cv-palette cv-structure' },[
+      h('div', { key: 'head', className: 'cv-palette-head' },[
+        h('span', { key: 'name', className: 'cv-palette-name' }, '最近'),
+        h('input', {
+          key: 'input',
+          autoFocus: true,
+          className: 'cv-palette-input',
+          value: state.query,
+          placeholder: '最近打开的文件',
+          onChange: event => onQuery({ query: event.target.value, index: 0 }),
+          onKeyDown: event => {
+            if (event.key === 'Escape') { event.preventDefault(); onClose() }
+            else if (event.key === 'ArrowDown') { event.preventDefault(); move(1) }
+            else if (event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
+            else if (event.key === 'Enter') { event.preventDefault(); onOpen(current) }
+          },
+        }),
+      ]),
+      h('div', { key: 'list', className: 'cv-palette-list cv-search-list' }, filtered.map((item, index) => h('div', {
+        key: index,
+        className: 'cv-palette-item' + (index === state.index ? ' is-active' : ''),
+        onMouseEnter: () => onQuery({ index }),
+        onClick: () => onOpen(item),
+      }, [
+        h('span', { key: 'n', className: 'cv-palette-name' }, item.name),
+        h('span', { key: 'd', className: 'cv-palette-path' }, item.path),
+      ]))),
+    ]))
+}
+
 function Page(props) {
   const sessionId = props.sessionId
   const openPreview = props.openPreview
@@ -1503,6 +1580,13 @@ function Page(props) {
   const [apiEndpoints, setApiEndpoints] = React.useState({ loading: false, error: '', items: [], cached: false })
   const [gotoLine, setGotoLine] = React.useState({ open: false, value: '' })
   const [structure, setStructure] = React.useState({ open: false, query: '', index: 0 })
+  const [recent, setRecent] = React.useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('dsh.code-view.recent') || '[]')
+      return Array.isArray(saved) ? saved.filter(item => item && item.path).slice(0, 40) : []
+    } catch { return [] }
+  })
+  const [recentOpen, setRecentOpen] = React.useState({ open: false, query: '', index: 0 })
   const levelsRef = React.useRef({})
   const [find, setFind] = React.useState({ open: false, query: '', caseSensitive: false, index: 0 })
   const findInputRef = React.useRef(null)
@@ -1951,6 +2035,15 @@ function Page(props) {
     if (container) container.scrollTop = 0
   }, [activeTab && activeTab.path, tokenLines.length])
 
+  React.useEffect(() => {
+    if (!activeTab || !activeTab.path) return
+    setRecent(current => {
+      const next = [{ path: activeTab.path, name: activeTab.name || activeTab.path }, ...current.filter(item => item.path !== activeTab.path)].slice(0, 40)
+      try { localStorage.setItem('dsh.code-view.recent', JSON.stringify(next)) } catch { /* storage may be full */ }
+      return next
+    })
+  }, [activeTab && activeTab.path])
+
   const findHits = React.useMemo(() => {
     if (!find.open || !find.query || !activeTab || !activeTab.lines) return []
     const needle = find.caseSensitive ? find.query : find.query.toLowerCase()
@@ -2188,6 +2281,7 @@ function Page(props) {
   React.useEffect(() => {
     const onKey = event => {
       const meta = event.ctrlKey || event.metaKey
+      if (event.key === 'Escape' && recentOpen.open) { event.preventDefault(); setRecentOpen(current => ({ ...current, open: false })); return }
       if (event.key === 'Escape' && gotoLine.open) { event.preventDefault(); setGotoLine(current => ({ ...current, open: false })); return }
       if (event.key === 'Escape' && structure.open) { event.preventDefault(); setStructure(current => ({ ...current, open: false })); return }
       if (event.key === 'Escape' && everywhere.open) { event.preventDefault(); setEverywhere(current => ({ ...current, open: false })); return }
@@ -2195,6 +2289,11 @@ function Page(props) {
       if (meta && event.shiftKey && (event.key === 's' || event.key === 'S')) {
         event.preventDefault()
         setEverywhere(current => ({ ...current, open: true }))
+        return
+      }
+      if (meta && !event.shiftKey && (event.key === 'e' || event.key === 'E')) {
+        event.preventDefault()
+        setRecentOpen({ open: true, query: '', index: 0 })
         return
       }
       if (meta && !event.shiftKey && (event.key === 'g' || event.key === 'G')) {
@@ -2387,9 +2486,20 @@ function Page(props) {
     scrollToLine(target)
   }, [activeTab, scrollToLine])
 
+  const copyCurl = React.useCallback(item => {
+    const curl = 'curl -X ' + item.method + " 'http://localhost:8080" + item.path + "'"
+    try {
+      void navigator.clipboard.writeText(curl)
+      setToast('已复制 cURL')
+    } catch {
+      setToast('复制失败')
+    }
+  }, [])
+
   const everywhereActions = React.useMemo(() => [
     { kind: 'action', name: '转到行', detail: 'Ctrl+G', run: () => setGotoLine({ open: true, value: '' }) },
     { kind: 'action', name: '文件结构', detail: 'Ctrl+F12', run: () => setStructure({ open: true, query: '', index: 0 }) },
+    { kind: 'action', name: '最近文件', detail: 'Ctrl+E', run: () => setRecentOpen({ open: true, query: '', index: 0 }) },
     { kind: 'action', name: '全项目搜索', detail: 'Ctrl+Shift+F', run: () => setProjectSearch(current => ({ ...current, open: true })) },
     { kind: 'action', name: 'Spring 接口', detail: '打开接口面板', run: () => { setSideOpen(true); setSideTab('api') } },
     { kind: 'action', name: 'Git 变更', detail: '打开变更面板', run: () => { setSideOpen(true); setSideTab('diff'); void loadGit() } },
@@ -2512,6 +2622,7 @@ function Page(props) {
       ]),
       sideVisible ? h(SidePane, {
         key: 'side', tab: sideTab, outline: activeTab.outline, references, calls, git, endpoints: apiEndpoints, t,
+        onCopyCurl: copyCurl,
         onOpenEndpoint: item => openLocation({ path: item.file, line: item.line || 1, col: 1 }, true),
         onRefreshEndpoints: () => void loadEndpoints(true),
         onOpenGitFile: file => openLocation({ path: file.path, line: (file.hunks && file.hunks[0] && file.hunks[0].line) || 1 }, true),
@@ -2535,6 +2646,18 @@ function Page(props) {
       onQuery: patch => setEverywhere(current => ({ ...current, ...patch })),
       onClose: () => setEverywhere(current => ({ ...current, open: false })),
       onOpen: item => (item && item.kind === 'action' ? runEverywhereAction(item) : openEverywhereItem(item)),
+    }) : null,
+    recentOpen.open ? h(RecentModal, {
+      key: 'recent',
+      state: recentOpen,
+      items: recent,
+      onQuery: patch => setRecentOpen(current => ({ ...current, ...patch })),
+      onClose: () => setRecentOpen(current => ({ ...current, open: false })),
+      onOpen: item => {
+        if (!item) return
+        setRecentOpen(current => ({ ...current, open: false }))
+        openLocation({ path: item.path, line: 1, col: 1 }, true)
+      },
     }) : null,
     gotoLine.open ? h(GoToLineModal, {
       key: 'goto',
