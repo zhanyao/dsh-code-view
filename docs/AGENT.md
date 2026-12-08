@@ -15,7 +15,7 @@
 | `code_status` | 查看根目录 / 索引状态 / 工具指标 | 根目录、索引状态、统计 |
 | `code_conventions` | 归纳项目约定：类型后缀、方法前缀、响应包装、分层、异常、测试占比 | 带计数的统计摘要 |
 | `code_search` | 查找符号、文件、Spring 接口、Mapper statement、注解、文档文本（`kind: "concept"`） | 位置 + 少量元数据 |
-| `code_outline` | 查看文件的类型/方法/字段 | 带行号的骨架 |
+| `code_outline` | 查看文件的类型/方法/字段（带注解） | 带行号的骨架 |
 | `code_read` | 读取一个符号或有限行区间 | 带行号的代码片段 |
 | `code_nav` | 定义 / 引用 / 实现 / 调用者 / 被调用 / 类型层次 | 位置与使用统计 |
 | `code_path` | 两个方法之间的最短调用链 | 逐跳的方法位置与调用点 |
@@ -193,7 +193,7 @@ navigation, while keeping exact line reads available.
 | `code_status` | Check root / index readiness / tool metrics | Root, index state, counts |
 | `code_conventions` | Distil project conventions: suffixes, prefixes, response wrapper, layers, exceptions, test ratio | Counted summary |
 | `code_search` | Find symbols, files, Spring endpoints, mapper statements, annotations or documentation text (`kind: "concept"`) | Locations + small metadata |
-| `code_outline` | See a file's types/methods/fields | Skeleton with line numbers |
+| `code_outline` | See a file's types/methods/fields (annotations included) | Skeleton with line numbers |
 | `code_read` | Read one symbol body or a bounded range | Line-numbered snippet |
 | `code_nav` | Definition / references / implementations / callers / callees / type hierarchy | Locations and usage counts |
 | `code_path` | Shortest call chain between two methods | Hop-by-hop locations and call sites |

@@ -405,13 +405,14 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       noteFile({ path: file, tool: 'code_outline', root: root(), line: outline.types && outline.types[0] ? outline.types[0].line : 0 })
       const rows = []
       for (const type of outline.types || []) {
-        rows.push({ kind: type.kind, name: type.name, line: type.line, container: type.fqn, signature: type.fqn })
+        rows.push({ kind: type.kind, name: type.name, line: type.line, container: type.fqn, signature: type.fqn, annotations: type.annotations || [] })
         for (const child of type.children || []) {
           if (!includeFields && (child.kind === 'field' || child.kind === 'enum-constant')) continue
-          rows.push({ kind: child.kind, name: child.name, line: child.line, container: type.name, signature: child.signature || '' })
+          rows.push({ kind: child.kind, name: child.name, line: child.line, container: type.name, signature: child.signature || '', annotations: child.annotations || [] })
         }
       }
-      const text = rows.map(row => lineTag(row.line, `${row.kind.padEnd(9)} ${row.name}${row.signature && row.signature !== row.name ? '  ' + clip(row.signature, 120) : ''}`)).join('\n')
+      const tags = row => (row.annotations && row.annotations.length ? '  @' + row.annotations.join(' @') : '')
+      const text = rows.map(row => lineTag(row.line, `${row.kind.padEnd(9)} ${row.name}${row.signature && row.signature !== row.name ? '  ' + clip(row.signature, 120) : ''}${tags(row)}`)).join('\n')
       return { ok: true, path: file, rel: relativeTo(root(), file), items: rows, text: text || 'No symbols.' }
     },
   })

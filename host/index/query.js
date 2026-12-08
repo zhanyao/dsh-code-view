@@ -665,6 +665,25 @@ export function createQuery({ store, log }) {
         bucket.push({ name: member.name, kind: member.kind, line: member.line, col: member.col, signature: member.signature })
         byType.set(member.typeId, bucket)
       }
+      const typeFqns = typeRows.map(type => type.fqn)
+      const typeAnnotations = new Map()
+      const memberAnnotations = new Map()
+      try {
+        const rows = db.prepare(`SELECT owner_type, owner_member, name FROM annotations WHERE owner_type IN (${typeFqns.map(() => '?').join(',')})`)
+          .all(...typeFqns)
+        for (const row of rows) {
+          if (row.owner_member) {
+            const key = row.owner_type + '#' + row.owner_member
+            const list = memberAnnotations.get(key) || []
+            list.push(row.name)
+            memberAnnotations.set(key, list)
+          } else {
+            const list = typeAnnotations.get(row.owner_type) || []
+            list.push(row.name)
+            typeAnnotations.set(row.owner_type, list)
+          }
+        }
+      } catch { /* annotations are optional */ }
       return {
         types: typeRows.map(type => ({
           name: type.name,
@@ -673,7 +692,11 @@ export function createQuery({ store, log }) {
           line: type.line,
           col: type.col,
           container: type.container,
-          children: byType.get(type.id) || [],
+          annotations: typeAnnotations.get(type.fqn) || [],
+          children: (byType.get(type.id) || []).map(child => ({
+            ...child,
+            annotations: memberAnnotations.get(type.fqn + '#' + child.name) || [],
+          })),
         })),
       }
     } catch { return { types: [] } }
@@ -700,9 +723,17 @@ export function createQuery({ store, log }) {
       line: type.line,
       col: type.col,
       container: type.container,
+      annotations: type.annotations || [],
       children: file.parsed.members
         .filter(member => member.owner === type.fqn)
-        .map(member => ({ name: member.name, kind: member.kind, line: member.line, col: member.col, signature: member.signature })),
+        .map(member => ({
+          name: member.name,
+          kind: member.kind,
+          line: member.line,
+          col: member.col,
+          signature: member.signature,
+          annotations: member.annotations || [],
+        })),
     }))
     const value = { package: file.parsed.package, types, imports: file.parsed.imports }
     outlineCache.set(path, { at: Date.now(), value })
@@ -728,17 +759,28 @@ export function createQuery({ store, log }) {
     const memberRow = db.prepare('SELECT * FROM members WHERE file_id = (SELECT id FROM files WHERE path = ?) AND line = ? AND name = ? LIMIT 3')
       .get(location.path, location.line, location.name)
     if (memberRow) {
+      let annotations = []
+      try {
+        annotations = db.prepare('SELECT name FROM annotations WHERE owner_type = ? AND owner_member = ?').all(location.container || '', memberRow.name).map(row => row.name)
+      } catch { /* optional */ }
       return {
         signature: memberRow.signature,
         doc: memberRow.doc || '',
         kind: memberRow.kind,
         name: memberRow.name,
         owner: location.container,
+        annotations,
       }
     }
     const typeRow = db.prepare('SELECT * FROM types WHERE file_id = (SELECT id FROM files WHERE path = ?) AND line = ? LIMIT 3')
       .get(location.path, location.line)
-    if (typeRow) return { signature: typeRow.fqn + ' (' + typeRow.kind + ')', doc: typeRow.doc || '', kind: typeRow.kind, name: typeRow.name }
+    if (typeRow) {
+      let annotations = []
+      try {
+        annotations = db.prepare('SELECT name FROM annotations WHERE owner_type = ? AND owner_member IS NULL').all(typeRow.fqn).map(row => row.name)
+      } catch { /* optional */ }
+      return { signature: typeRow.fqn + ' (' + typeRow.kind + ')', doc: typeRow.doc || '', kind: typeRow.kind, name: typeRow.name, annotations }
+    }
     return { signature: location.signature || location.name, doc: '', kind: location.kind, name: location.name }
   }
 

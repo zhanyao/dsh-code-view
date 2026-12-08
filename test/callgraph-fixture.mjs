@@ -106,6 +106,13 @@ check('a non-public @Scheduled method should be reported, got ' + JSON.stringify
 const conventions = await query.conventions({ limit: 10 })
 check('conventions should count annotations, got ' + JSON.stringify(conventions.annotations), conventions.annotations.some(item => item.name === 'Transactional'))
 
+// The reading surfaces (fileSymbols / outline) should surface annotations too.
+const txPath = join(root, 'src', 'com', 'example', 'service', 'TxService.java')
+const txSymbols = await query.fileSymbols(txPath)
+check('fileSymbols should carry member annotations', ((txSymbols.types || [])[0] || { children: [] }).children.some(child => child.name === 'outer' && (child.annotations || []).includes('Transactional')))
+const txOutline = await query.outline({ path: txPath })
+check('outline should carry member annotations', ((txOutline.types || [])[0] || { children: [] }).children.some(child => child.name === 'tick' && (child.annotations || []).includes('Scheduled')))
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 
