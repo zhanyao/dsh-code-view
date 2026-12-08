@@ -25,6 +25,7 @@
 | `code_verify` | 用 javac 编译受影响的 Maven 模块 | 目标文件的错误/警告（含相关文件） |
 | `code_audit` | 确定性质量规则：分层、重复接口、配置、Mapper、未调用方法 | 带位置与计数的发现清单 |
 | `code_review` | 一次给出改动审阅包：改动符号、调用者、风险、验证与审计 | 逐文件的符号/风险清单 + 汇总 |
+| `code_merge_check` | 语义级合并预检：索引目标分支，找出合并后会编译失败的调用点 | 双向断链清单 + 签名变化 |
 | `code_context` | 组装带预算的上下文包 | 目标方法体、类型头、imports、Mapper、测试 |
 
 所有工具只读。工具优先使用会话工作区（含 `pom.xml` / `build.gradle`）作为项目根；没有构建文件时回退到页面手动选择的根。
@@ -40,6 +41,7 @@
 - **改完验证** → `code_verify`（默认验证工作区改动的 Java 文件）：用 javac 编译所在 Maven 模块，返回错误/警告；只看请求文件里的诊断，相关文件的报错多来自 Lombok 对隐式编译源文件的限制。
 - **审查 / 重构前** → `code_audit`：分层违规、重复接口路径、未定义或未读取的配置键、重复 Mapper statement、没人调用的 public 方法（候选）。
 - **报告完成前** → `code_review`：一次拿到改动符号、调用者数量、公开签名/接口路径/配置键变化、编译诊断和改动文件相关的审计发现。
+- **合并 / 开 PR 前** → `code_merge_check`（默认对 `main`）：在临时 worktree 里索引目标分支，列出合并后会编译失败的调用点；首次调用要建索引（秒级到数十秒），同一 commit 复用时是增量。
 - **非 Java 文件、任意精确行区间、跨文件正则** → 仍用 `read` / `grep`。
 
 ### 工作流
@@ -200,6 +202,7 @@ navigation, while keeping exact line reads available.
 | `code_verify` | Compile the affected Maven module with javac | Errors and warnings for the requested files (plus related files) |
 | `code_audit` | Deterministic rules: layering, duplicate endpoints, config, mappers, uncalled methods | Findings with locations and counts |
 | `code_review` | One-call review of the working tree: touched symbols, callers, risks, verification, audit | Per-file symbols/risks plus totals |
+| `code_merge_check` | Semantic merge pre-check: index the target branch and find call sites that break after the merge | Breaks in both directions plus signature changes |
 | `code_context` | Assemble a budgeted context pack | Target body, type header, imports, mapper, tests |
 
 All tools are read-only. They prefer the session workspace (when it contains a `pom.xml` or `build.gradle`) as the project root and fall back to the manually selected root otherwise.
@@ -215,6 +218,7 @@ All tools are read-only. They prefer the session workspace (when it contains a `
 - **Verify an edit** → `code_verify` (defaults to working-tree Java files): javac compiles the owning Maven module and reports errors/warnings; trust diagnostics in the files you passed, related-file ones can come from Lombok on implicitly compiled sources.
 - **Before a review or refactor** → `code_audit`: layering violations, duplicate endpoint paths, undefined or unread config keys, duplicate mapper statement ids, uncalled public methods (candidates).
 - **Before reporting done** → `code_review`: touched symbols, caller counts, public signature / endpoint / config changes, compile diagnostics and audit hits for the changed files in one call.
+- **Before merging / opening a PR** → `code_merge_check` (defaults to `main`): indexes the target branch in a throwaway worktree and lists call sites that break after the merge. The first call builds that index (seconds to tens of seconds); a repeat call on the same commit is incremental.
 - **Non-Java files, exact arbitrary ranges, or regex over many files** → `read` / `grep`.
 
 ### Workflows

@@ -55,6 +55,8 @@ non-indexed ranges, non-Java files, and regex over many files.
 12. \`code_review { paths?, verify? }\` — one-call review of the working tree:
     touched symbols with caller counts, public signature / endpoint / config
     changes, javac verification and audit hits for the changed files.
+13. \`code_merge_check { branch? }\` — index the target branch in a throwaway
+    worktree and report call sites there that would break after the merge.
 
 ## Rules
 

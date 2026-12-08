@@ -9,6 +9,7 @@ import { promises as fs } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gitDiff, gitStatus } from './git.js'
+import { mergeCheck } from './merge-check.js'
 import { buildReview } from './review.js'
 
 const DEFAULT_SEARCH_LIMIT = 20
@@ -1144,6 +1145,70 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         audit: auditHits,
         text: lines.join('\n'),
       }
+    },
+  })
+
+  register('code_merge_check', {
+    name: 'code_merge_check',
+    description: 'Check a branch for semantic merge breaks: index the target branch in a throwaway git worktree, compare symbol tables, and report methods you deleted or re-typed together with the call sites on the other branch that still call them (and the reverse). Slow by nature: it indexes the other branch (seconds).',
+    parameters: {
+      type: 'object',
+      properties: {
+        branch: { type: 'string', description: 'Target branch, defaults to main (origin/main and master are tried as fallbacks)' },
+        limit: { type: 'integer', description: 'Max breaks per direction, 1-100; defaults to 20' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = sessionCwd(exec) || root()
+      if (!base) fail('no project root is selected', 'no-root')
+      const status = await gitStatus(base)
+      if (!status.available || !status.repo) {
+        return { ok: false, reason: 'not-a-repository', text: 'The project is not a Git repository.' }
+      }
+      if (!active.store) return { ok: false, reason: 'no-index', text: 'The code index is not ready.' }
+      const relativeBase = relative(status.repo, base).replace(/\\/g, '/')
+      const subdir = relativeBase.startsWith('..') ? '' : relativeBase
+
+      const report = await mergeCheck({
+        repo: status.repo,
+        currentStore: active.store,
+        branch: String(args.branch || 'main'),
+        subdir,
+        limit: args.limit,
+        log,
+      })
+      if (!report.ok) return report
+
+      const lines = [`merge check against ${report.branch} (${report.commit.slice(0, 8)}): ${report.files.theirs} file(s) there, ${report.files.mine} here`]
+      const theirs = report.breaks.filter(item => item.direction === 'theirs-calls-deleted-here')
+      const mine = report.breaks.filter(item => item.direction === 'here-calls-deleted-there')
+      if (theirs.length > 0) {
+        lines.push('', `${theirs.length} call(s) on ${report.branch} would break (method deleted here)`)
+        for (const item of theirs.slice(0, 12)) {
+          lines.push(`  ${item.target.type.split('.').pop()}.${item.target.name}/${item.target.arity ?? ''}  ${item.target.rel}:${item.target.line}`)
+          lines.push(`    called by ${item.caller.type.split('.').pop()}.${item.caller.member}  ${item.caller.rel}:${item.caller.line}`)
+        }
+      }
+      if (mine.length > 0) {
+        lines.push('', `${mine.length} call(s) here would break (method deleted on ${report.branch})`)
+        for (const item of mine.slice(0, 12)) {
+          lines.push(`  ${item.target.type.split('.').pop()}.${item.target.name}/${item.target.arity ?? ''}  ${item.target.rel}:${item.target.line}`)
+          lines.push(`    called by ${item.caller.type.split('.').pop()}.${item.caller.member}  ${item.caller.rel}:${item.caller.line}`)
+        }
+      }
+      if (report.changed.length > 0) {
+        lines.push('', `${report.changed.length} signature change(s) to check`)
+        for (const item of report.changed.slice(0, 10)) {
+          lines.push(`  ${item.type.split('.').pop()}.${item.name}/${item.arity ?? ''}: ${item.mine} → ${item.theirs}`)
+        }
+      }
+      if (report.breaks.length === 0) lines.push('', 'No semantic merge breaks found between the two branches.')
+      return { ok: true, ...report, text: lines.join('\n') }
     },
   })
 

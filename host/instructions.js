@@ -17,6 +17,7 @@ This workspace is indexed by the dsh-code-view plugin. Follow this routing:
 - After editing Java, call \`code_verify\` (paths omitted = working-tree changes) to compile the affected module and catch broken references; fix reported errors before finishing.
 - When reviewing or refactoring, call \`code_audit\` for deterministic suspects (layering, duplicate endpoints, unused/missing config, duplicate mapper ids).
 - Before reporting a change as done, call \`code_review\` once: it reports touched symbols, caller counts, structural risks (public signature, endpoint path, config key changes), verify diagnostics and audit hits for the changed files.
+- Before merging or opening a PR, \`code_merge_check\` (branch defaults to main) indexes the target branch and lists call sites that would stop compiling after the merge.
 - Keep using \`read\` / \`grep\` for non-Java files (SQL, JSON, YAML, TypeScript, Markdown), exact arbitrary line ranges, and regex across mixed file types.
 - Tool roots follow the session workspace automatically; do not ask the user to pick a directory.
 `
