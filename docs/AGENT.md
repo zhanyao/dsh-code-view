@@ -207,7 +207,14 @@ On activation the plugin installs `$DSH_HOME/skills/dsh-code-view/SKILL.md` (a
 user-level skill). It tells the model when to prefer `code_*` over `read`/`grep`.
 A user-edited copy without the managed marker is never overwritten.
 
-### Budgets and truncation
+### Advisory nudge
+
+When the model uses `grep`/`read` on Java files, the plugin appends one
+model-visible note after the result suggesting the `code_*` tools. It never
+blocks the call and fires at most once per agent per ten minutes. Disable with
+`agentNudges: false`.
+
+## Budgets and truncation
 
 - `code_search`: default 20 results, max 80.
 - `code_read`: default 120 lines, max 400.

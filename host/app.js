@@ -20,6 +20,7 @@ import { exportIndexDocuments } from './index/export.js'
 import { prepareStateDirectory } from './index/compat.js'
 import { installAgentSkill } from './skill.js'
 import { CODE_VIEW_PROMPT } from './instructions.js'
+import { installCodeViewNudge } from './nudge.js'
 import { registerAgentTools } from './agent-tools.js'
 
 /** Bumped on every behaviour change; surfaced by /code-view/ping. */
@@ -381,6 +382,11 @@ export async function createApp({ ctx, config, version, dir }) {
       try { oldest[1].session.dispose() } catch { /* best effort */ }
     }
     return created
+  }
+
+  if (config?.agentNudges !== false) {
+    const disposeNudge = installCodeViewNudge({ ctx, log })
+    if (typeof disposeNudge === 'function') disposers.push(disposeNudge)
   }
 
   if (config?.agentInstructions !== false && ctx.systemPrompt && typeof ctx.systemPrompt.section === 'function') {

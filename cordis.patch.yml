@@ -21,6 +21,8 @@
         maxFileBytes: 8388608
         # Inject a short Java/non-Java routing section into the system prompt.
         agentInstructions: true
+        # Advisory note when grep/read touches Java files (never blocks).
+        agentNudges: true
         # Optional portable index documents for agents that cannot query SQLite.
         exportDocs: false
         # jsonl | tsv | json
