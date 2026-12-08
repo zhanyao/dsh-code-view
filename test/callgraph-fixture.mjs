@@ -76,6 +76,13 @@ check('prefix impact should list keys under it, got ' + prefix.related.definitio
 const missingConfig = await query.configImpact({ key: 'app.timeot' })
 check('a unknown config key should suggest close names', missingConfig.suggestions.includes('app.timeout'))
 
+const concept = await query.searchDocs({ query: '退款金额' })
+check('concept search should find the Chinese javadoc, got ' + concept.results.length, concept.results.some(row => row.path.endsWith('D.java')))
+const conceptShort = await query.searchDocs({ query: '退款' })
+check('concept search should match a two-character query', conceptShort.results.some(row => row.path.endsWith('D.java')))
+const conceptLatin = await query.searchDocs({ query: 'refund' })
+check('concept search should ignore a term that is not documented', conceptLatin.results.length === 0)
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

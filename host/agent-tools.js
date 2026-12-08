@@ -208,12 +208,12 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_search', {
     name: 'code_search',
-    description: 'Search the Java project index for symbols, files, Spring endpoints or MyBatis mapper statements. Returns locations and small metadata, never file bodies. Prefer this over grep for names.',
+    description: 'Search the Java project index: symbols, files, Spring endpoints, MyBatis mappers, or documentation text (kind "concept", works for Chinese comments). Returns locations and small metadata, never file bodies. Prefer this over grep for names.',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Name, path fragment, endpoint path, mapper id, or Class.method' },
-        kind: { type: 'string', enum: ['symbol', 'file', 'endpoint', 'mapper', 'all'], description: 'Result kind; defaults to all' },
+        query: { type: 'string', description: 'Name, path fragment, endpoint path, mapper id, Class.method, or a concept such as "退款金额计算"' },
+        kind: { type: 'string', enum: ['symbol', 'file', 'endpoint', 'mapper', 'concept', 'all'], description: 'Result kind; defaults to all' },
         limit: { type: 'integer', description: 'Max results, 1-80; defaults to 20' },
       },
       required: ['query'],
@@ -238,6 +238,12 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         items = (result.items || []).filter(item => (item.path + ' ' + item.controller + ' ' + item.name).toLowerCase().includes(needle))
           .slice(0, limit)
           .map(item => ({ kind: 'endpoint', name: item.method + ' ' + item.path, detail: item.controller + '.' + item.name, path: item.file, line: item.line, col: 1 }))
+      } else if (kind === 'concept') {
+        const result = await active.query.searchDocs({ query: term, limit })
+        items = (result.results || []).map(row => ({ kind: 'doc', name: row.name, detail: row.preview, path: row.path, line: row.line, col: 1 }))
+        if (items.length === 0) {
+          return { ok: true, query: term, kind, items: [], fallback: Boolean(result.fallback), text: result.unavailable ? 'Concept search needs SQLite FTS5, which this build lacks.' : 'No documentation matches.' }
+        }
       } else {
         const result = await active.query.everywhere({ query: term, limit: MAX_SEARCH_LIMIT })
         items = flattenItems(result.items || [], MAX_SEARCH_LIMIT)

@@ -172,6 +172,14 @@ async function main() {
     if (!impact.definitions.length) throw new Error('config impact found no definitions for ' + configKey.key)
   }
 
+  // Concept search over documentation text (CJK bigrams included).
+  const documented = db.prepare("SELECT f.path AS path, d.body AS body FROM docs d JOIN files f ON f.id = d.file_id WHERE d.body <> '' LIMIT 20").all()
+  const phrase = documented.map(row => (/([\u4e00-\u9fff]{2,4})/.exec(row.body) || [])[1]).find(Boolean)
+  if (phrase) {
+    const concept = await call('code_search', { query: phrase, kind: 'concept', limit: 5 })
+    if (!concept.items.length) throw new Error('concept search found nothing for ' + phrase)
+  }
+
   const diff = await call('code_diff', {})
   if (!diff.text) throw new Error('diff returned nothing')
 

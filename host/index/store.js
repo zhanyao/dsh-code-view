@@ -7,8 +7,9 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, openSync, readSync, closeSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { tokenize } from './tokens.js'
 
-const SCHEMA_VERSION = '5'
+const SCHEMA_VERSION = '7'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -126,6 +127,18 @@ CREATE TABLE IF NOT EXISTS config_refs (
   col INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_config_refs_key ON config_refs(key);
+-- Documentation text for concept search. Paths live in the files table: one
+-- integer per row beats repeating a 100-character path 60k times.
+CREATE TABLE IF NOT EXISTS docs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id INTEGER NOT NULL,
+  line INTEGER NOT NULL,
+  kind TEXT,
+  name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  tokens TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_docs_file ON docs(file_id);
 `
 
 export function rootFingerprint(roots) {
@@ -143,6 +156,9 @@ export function openStore(indexDir, roots) {
   try { db.exec('PRAGMA cache_size = -32000') } catch { /* optional */ }
   try { db.exec('PRAGMA mmap_size = 268435456') } catch { /* optional */ }
   db.exec(SCHEMA)
+  try {
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(name UNINDEXED, body UNINDEXED, tokens, content='docs', content_rowid='id', tokenize='unicode61')")
+  } catch { /* FTS5 not compiled in: concept search degrades to an empty result */ }
 
   const version = getMeta('schemaVersion')
   if (version !== SCHEMA_VERSION) {
@@ -151,6 +167,7 @@ export function openStore(indexDir, roots) {
     // Java side, otherwise mapper files look "unchanged" and never re-parse.
     db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
     db.exec('DELETE FROM config_refs;')
+    db.exec('DELETE FROM docs;')
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
 
@@ -196,6 +213,9 @@ export function openStore(indexDir, roots) {
     deleteConfigRefsByPath: db.prepare('DELETE FROM config_refs WHERE path = ?'),
     deleteConfigFileRefs: db.prepare("DELETE FROM config_refs WHERE kind = 'file'"),
     countConfigRefs: db.prepare('SELECT COUNT(*) AS n FROM config_refs'),
+    deleteDocsByFile: db.prepare('DELETE FROM docs WHERE file_id = ?'),
+    insertDoc: db.prepare('INSERT INTO docs (file_id, line, kind, name, body, tokens) VALUES (?, ?, ?, ?, ?, ?)'),
+    countDocs: db.prepare('SELECT COUNT(*) AS n FROM docs'),
     countTableRefs: db.prepare('SELECT COUNT(*) AS n FROM table_refs'),
     mapperStatements: db.prepare('SELECT * FROM mapper_statements WHERE namespace = ? AND name = ? LIMIT 10'),
     mapperRoot: db.prepare('SELECT * FROM mappers WHERE namespace = ? LIMIT 3'),
@@ -283,6 +303,7 @@ export function openStore(indexDir, roots) {
         statements.deleteTypesByFile.run(fileId)
         statements.deleteCallsByFile.run(fileId)
         statements.deleteConfigRefsByPath.run(filePath)
+        statements.deleteDocsByFile.run(fileId)
       }
       const typeIds = new Map()
       for (const type of parsed.types) {
@@ -317,6 +338,17 @@ export function openStore(indexDir, roots) {
       for (const ref of parsed.configRefs || []) {
         if (!ref.key) continue
         statements.insertConfigRef.run(ref.key, filePath, ref.kind || 'value', ref.source || '', ref.detail || '', ref.line || 1, ref.col || 1)
+      }
+      // Documentation text feeds concept search. Names are already covered by
+      // symbol search, so only documented declarations are indexed here.
+      const documented = [
+        ...(parsed.types || []).filter(type => type.doc).map(type => ({ name: type.name, kind: type.kind, line: type.line, body: type.doc })),
+        ...(parsed.members || []).filter(member => member.doc).map(member => ({ name: member.name, kind: member.kind, line: member.line, body: member.doc })),
+      ]
+      for (const item of documented) {
+        const tokens = tokenize(item.body + ' ' + item.name)
+        if (tokens.length === 0) continue
+        statements.insertDoc.run(fileId, item.line || 1, item.kind || '', item.name || '', item.body || '', tokens.join(' '))
       }
     }
     if (inTransaction) write()
@@ -367,6 +399,16 @@ export function openStore(indexDir, roots) {
     })
   }
 
+  /** Rebuild the FTS index from the docs content table (cheap, ~100 ms). */
+  function rebuildDocs() {
+    try {
+      db.exec("INSERT INTO docs_fts(docs_fts) VALUES('rebuild')")
+      return true
+    } catch {
+      return false
+    }
+  }
+
   function removeXmlFile(fileId, path) {
     statements.deleteMappersByPath.run(path)
     statements.deleteStatementsByPath.run(path)
@@ -389,6 +431,7 @@ export function openStore(indexDir, roots) {
     writeFile,
     removeFile,
     writeConfigFiles,
+    rebuildDocs,
     writeXmlFile,
     removeXmlFile,
     statements,
@@ -400,6 +443,7 @@ export function openStore(indexDir, roots) {
         calls: statements.countCalls.get().n,
         tableRefs: statements.countTableRefs.get().n,
         configRefs: statements.countConfigRefs.get().n,
+        docs: statements.countDocs.get().n,
       }
     },
     close() {

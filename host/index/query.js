@@ -11,6 +11,7 @@ import { basename } from 'node:path'
 import { lex } from '../java/lexer.js'
 import { parseMapperXml } from '../java/mapper-xml.js'
 import { parseJava } from '../java/parser.js'
+import { matchExpression, tokenize } from './tokens.js'
 
 const CACHE_LIMIT = 40
 const cache = new Map()
@@ -1637,6 +1638,53 @@ export function createQuery({ store, log }) {
     return { key: name, definitions, usages, prefixes, related, suggestions }
   }
 
+  /**
+   * Concept search over documentation text. The query is tokenized the same way
+   * as the index (Latin words + CJK bigrams) so "退款" finds "计算退款金额".
+   * Falls back to OR when AND is too strict, and to nothing when FTS5 is absent.
+   */
+  async function searchDocs({ query: term, limit = 20 }) {
+    const text = String(term || '').trim()
+    const max = Math.max(1, Math.min(80, Number(limit) || 20))
+    if (!text) return { query: text, results: [], fallback: false }
+    const tokens = tokenize(text)
+    if (tokens.length === 0) return { query: text, results: [], fallback: false }
+    const run = (expression) => {
+      try {
+        return db.prepare(`SELECT f.path AS path, d.line AS line, d.kind AS kind, d.name AS name, d.body AS body,
+          bm25(docs_fts) AS score
+          FROM docs_fts JOIN docs d ON d.id = docs_fts.rowid JOIN files f ON f.id = d.file_id
+          WHERE docs_fts MATCH ? ORDER BY score LIMIT ?`).all(expression, max)
+      } catch {
+        return null
+      }
+    }
+    let rows = run(matchExpression(tokens, 'AND'))
+    let fallback = false
+    if (rows === null) return { query: text, results: [], fallback: false, unavailable: true }
+    if (rows.length === 0) {
+      rows = run(matchExpression(tokens, 'OR')) || []
+      fallback = rows.length > 0
+    }
+    return {
+      query: text,
+      fallback,
+      results: rows.map(row => ({
+        path: row.path,
+        line: row.line,
+        kind: row.kind || 'doc',
+        name: row.name,
+        preview: clipText(row.body, 220),
+        score: Math.round(Number(row.score || 0) * 1000) / 1000,
+      })),
+    }
+  }
+
+  function clipText(value, max) {
+    const text = String(value || '').replace(/\s+/g, ' ').trim()
+    return text.length > max ? text.slice(0, max) + '…' : text
+  }
+
   function findTypeRow(text) {
     const clean = String(text || '').trim()
     if (!clean) return null
@@ -1739,5 +1787,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs }
 }

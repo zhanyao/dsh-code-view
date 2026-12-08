@@ -27,6 +27,8 @@ non-indexed ranges, non-Java files, and regex over many files.
 
 1. \`code_status\` — confirm the root and that the index is ready.
 2. \`code_search { query, kind }\` — find symbols, files, endpoints or mappers.
+   \`kind: "concept"\` searches documentation text, including Chinese comments
+   ("退款金额" matches "计算退款金额的核心逻辑").
 3. \`code_outline { path }\` — see types/methods/fields with line numbers.
 4. \`code_read { path, symbol | line, maxLines }\` — read only the snippet you need.
 5. \`code_context { path, line | symbol }\` — get the target body plus type header,
