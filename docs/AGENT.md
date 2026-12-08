@@ -111,6 +111,17 @@ SQLite 是主数据源；文本导出是可选的（默认关闭）。用 `expor
 | 上下文包 | 1,581 | 132,865 | 0.012x | 1 vs 1 |
 
 索引就绪时的工具耗时：定位 27 ms，读方法 4 ms，引用 391 ms，上下文包 15 ms。
+
+查询速度（索引就绪）：
+
+| 场景 | 工具 | grep+read | 速度 |
+|---|---:|---:|---:|
+| 定位类型 | 27 ms | 207 ms | 7.7x |
+| 读取方法（已知位置） | 5 ms | 2 ms | 0.4x |
+| 读取方法（含定位） | 32 ms | 207 ms | 6.5x |
+| 字段引用 | 402 ms | 1,505 ms | 3.7x |
+| 上下文包（已知位置） | 10 ms | 1 ms | 0.1x |
+| 上下文包（含定位） | 37 ms | 207 ms | 5.6x |
 运行 `node test/agent-benchmark.mjs` 可复现；具体数值取决于项目。
 
 ---
@@ -227,4 +238,15 @@ Measured with `test/agent-benchmark.mjs` on the haitun backend
 | context pack | 1,581 | 132,865 | 0.012x | 1 vs 1 |
 
 Tool latency with a warm index: locate 27 ms, read 4 ms, references 391 ms,
-context 15 ms. Run `node test/agent-benchmark.mjs`; values depend on the project.
+context 15 ms.
+
+Query speed (warm index):
+
+| Scenario | Tool | grep+read | Speed |
+|---|---:|---:|---:|
+| Locate a type | 27 ms | 207 ms | 7.7x |
+| Read a method (known location) | 5 ms | 2 ms | 0.4x |
+| Read a method (incl. locate) | 32 ms | 207 ms | 6.5x |
+| Field references | 402 ms | 1,505 ms | 3.7x |
+| Context pack (known location) | 10 ms | 1 ms | 0.1x |
+| Context pack (incl. locate) | 37 ms | 207 ms | 5.6x | Run `node test/agent-benchmark.mjs`; values depend on the project.

@@ -65,6 +65,19 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 | 字段引用 | 965 | 6,273 | 0.15x | 1 vs 2 |
 | 上下文包 | 1,581 | 132,865 | 0.012x | 1 vs 1 |
 
+查询速度（同一台机器，索引就绪）：
+
+| 场景 | 工具 | grep+read | 速度 |
+|---|---:|---:|---:|
+| 定位类型 | 27 ms | 207 ms | 7.7x |
+| 读取方法（已知位置） | 5 ms | 2 ms | 0.4x |
+| 读取方法（端到端，含定位） | 32 ms | 207 ms | 6.5x |
+| 字段引用 | 402 ms | 1,505 ms | 3.7x |
+| 上下文包（已知位置） | 10 ms | 1 ms | 0.1x |
+| 上下文包（端到端，含定位） | 37 ms | 207 ms | 5.6x |
+
+单文件 `read` 本身只要 1–2 ms，但必须先 `grep` 定位；工具把定位 + 读取合并成一次查询，同时返回的 token 少 1–2 个数量级。
+
 同一台机器、索引就绪时的工具耗时：
 
 - 定位 **27 ms**，读方法 **4 ms**，引用 **391 ms**，上下文包 **15 ms**
@@ -239,6 +252,20 @@ On the haitun backend (7,948 Java files), `test/agent-benchmark.mjs` compares th
 | Read one method | 887 | 132,865 | 0.01x | 1 vs 1 |
 | Field references | 965 | 6,273 | 0.15x | 1 vs 2 |
 | Context pack | 1,581 | 132,865 | 0.012x | 1 vs 1 |
+
+Query speed (same machine, warm index):
+
+| Scenario | Tool | grep+read | Speed |
+|---|---:|---:|---:|
+| Locate a type | 27 ms | 207 ms | 7.7x |
+| Read a method (known location) | 5 ms | 2 ms | 0.4x |
+| Read a method (end-to-end, incl. locate) | 32 ms | 207 ms | 6.5x |
+| Field references | 402 ms | 1,505 ms | 3.7x |
+| Context pack (known location) | 10 ms | 1 ms | 0.1x |
+| Context pack (end-to-end, incl. locate) | 37 ms | 207 ms | 5.6x |
+
+A single-file `read` costs 1–2 ms, but needs a preceding `grep`; the tools combine
+locate + read into one query and return 1–2 orders of magnitude fewer tokens.
 
 Tool latency with a warm index: locate **27 ms**, read **4 ms**, references **391 ms**, context **15 ms**. This round: context 273 → 15 ms (batched callee lookup) and references 451 → 391 ms (result cache + short-TTL text cache).
 

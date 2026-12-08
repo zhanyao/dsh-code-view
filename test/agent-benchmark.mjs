@@ -125,6 +125,7 @@ async function main() {
     const tool = report.find(row => row.task === task && row.mode === 'tools')
     const base = report.find(row => row.task === task && row.mode !== 'tools')
     if (tool && base && base.tokens > 0) console.log(`ratio ${task}: tokens ${(tool.tokens / base.tokens).toFixed(2)}x, calls ${tool.calls}/${base.calls}`)
+    if (tool && base) console.log(`speed ${task}: tools ${tool.ms}ms vs baseline ${base.ms}ms (${(base.ms / Math.max(1, tool.ms)).toFixed(2)}x)`)
   }
   db.close()
   await fs.rm(dir, { recursive: true, force: true })
