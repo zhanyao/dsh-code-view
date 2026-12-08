@@ -1,6 +1,6 @@
 package com.example.service;
 
-/** Transaction fixture: a private proxy target and a self-invocation. */
+/** Proxy-sensitive annotation fixtures: private targets and self-invocation. */
 public class TxService {
 
   @Transactional
@@ -10,9 +10,28 @@ public class TxService {
   @Transactional
   public void outer() {
     inner();
+    asyncInner();
+    cached();
   }
 
   @Transactional
   public void inner() {
+  }
+
+  @Async
+  private void fireAndForget() {
+  }
+
+  @Async
+  public void asyncInner() {
+  }
+
+  @Cacheable("x")
+  public String cached() {
+    return "x";
+  }
+
+  @Scheduled(cron = "0 0 * * * ?")
+  private void tick() {
   }
 }

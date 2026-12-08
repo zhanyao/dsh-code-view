@@ -229,18 +229,16 @@ export function createQuery({ store, log }) {
       FROM annotations a JOIN files f ON f.id = a.file_id
       WHERE a.name LIKE ? ORDER BY a.owner_type, a.line LIMIT 200`),
     annotationCounts: db.prepare('SELECT name, COUNT(*) AS n FROM annotations GROUP BY name ORDER BY n DESC LIMIT 40'),
-    transactionalPrivate: db.prepare(`SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
+    // One pass over the proxy-sensitive annotations; the audit sorts the rows
+    // into rules (private target, self-invocation, non-public @Scheduled).
+    proxyAnnotations: db.prepare(`SELECT a.name AS annotation, t.fqn AS fqn, m.name AS name, m.line AS line,
+      m.modifiers AS modifiers, f.path AS path,
+      EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.from_owner = o.id
+        WHERE o.fqn = t.fqn AND c.to_owner = o.id AND c.name = m.name AND c.from_member <> m.name) AS self_call
       FROM annotations a JOIN files f ON f.id = a.file_id JOIN types t ON t.fqn = a.owner_type
       JOIN members m ON m.type_id = t.id AND m.name = a.owner_member AND m.kind = 'method'
-      WHERE a.name = 'Transactional' AND m.modifiers LIKE '%private%'
-      GROUP BY t.fqn, m.name LIMIT 200`),
-    transactionalSelfCall: db.prepare(`SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
-      FROM annotations a JOIN files f ON f.id = a.file_id JOIN types t ON t.fqn = a.owner_type
-      JOIN members m ON m.type_id = t.id AND m.name = a.owner_member AND m.kind = 'method'
-      WHERE a.name = 'Transactional' AND EXISTS (
-        SELECT 1 FROM owners o JOIN calls c ON c.from_owner = o.id
-        WHERE o.fqn = t.fqn AND c.to_owner = o.id AND c.name = m.name AND c.from_member <> m.name)
-      GROUP BY t.fqn, m.name LIMIT 200`),
+      WHERE a.name IN ('Transactional', 'Async', 'Cacheable', 'CachePut', 'CacheEvict', 'Scheduled')
+      GROUP BY a.name, t.fqn, m.name LIMIT 2000`),
     membersOfTypeAll: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.arity AS arity
       FROM members m JOIN types t ON t.id = m.type_id WHERE t.fqn = ? LIMIT 80`),
   }
@@ -2005,6 +2003,10 @@ export function createQuery({ store, log }) {
     { id: 'unused-method', title: 'public service method without callers (candidate)', severity: 'low' },
     { id: 'transactional-private', title: '@Transactional on a private method (never proxied)', severity: 'high' },
     { id: 'transactional-self-call', title: '@Transactional method called from its own class (proxy bypassed)', severity: 'medium' },
+    { id: 'async-private', title: '@Async on a private method (never proxied)', severity: 'high' },
+    { id: 'async-self-call', title: '@Async method called from its own class (runs synchronously)', severity: 'medium' },
+    { id: 'cache-self-call', title: '@Cacheable/@CacheEvict method called from its own class (cache bypassed)', severity: 'medium' },
+    { id: 'scheduled-nonpublic', title: '@Scheduled method is not public', severity: 'medium' },
   ]
 
   async function audit({ rules, limit = 5 } = {}) {
@@ -2096,22 +2098,31 @@ export function createQuery({ store, log }) {
       })
     }
 
-    if (!wanted || wanted.has('transactional-private') || wanted.has('transactional-self-call')) {
-      if (!wanted || wanted.has('transactional-private')) {
-        const rows = statements.transactionalPrivate.all()
-        findings.push({
-          ...AUDIT_RULES[6],
-          count: rows.length,
-          items: rows.slice(0, examples).map(row => ({ type: row.fqn, member: row.name, path: row.path, line: row.line })),
-        })
+    if (!wanted || wanted.has('transactional-private') || wanted.has('transactional-self-call')
+      || wanted.has('async-private') || wanted.has('async-self-call') || wanted.has('cache-self-call') || wanted.has('scheduled-nonpublic')) {
+      const rows = statements.proxyAnnotations.all()
+      const buckets = new Map([
+        ['transactional-private', []], ['transactional-self-call', []],
+        ['async-private', []], ['async-self-call', []],
+        ['cache-self-call', []], ['scheduled-nonpublic', []],
+      ])
+      const CACHE = new Set(['Cacheable', 'CachePut', 'CacheEvict'])
+      for (const row of rows) {
+        const isPrivate = /(^|\s)private(\s|$)/.test(String(row.modifiers || ''))
+        const item = { type: row.fqn, member: row.name, path: row.path, line: row.line }
+        if (isPrivate && row.annotation === 'Transactional') buckets.get('transactional-private').push(item)
+        if (isPrivate && row.annotation === 'Async') buckets.get('async-private').push(item)
+        if (Number(row.self_call) === 1 && row.annotation === 'Transactional') buckets.get('transactional-self-call').push(item)
+        if (Number(row.self_call) === 1 && row.annotation === 'Async') buckets.get('async-self-call').push(item)
+        if (Number(row.self_call) === 1 && CACHE.has(row.annotation)) buckets.get('cache-self-call').push(item)
+        if (row.annotation === 'Scheduled' && !/\bpublic\b/.test(String(row.modifiers || ''))) buckets.get('scheduled-nonpublic').push(item)
       }
-      if (!wanted || wanted.has('transactional-self-call')) {
-        const rows = statements.transactionalSelfCall.all()
-        findings.push({
-          ...AUDIT_RULES[7],
-          count: rows.length,
-          items: rows.slice(0, examples).map(row => ({ type: row.fqn, member: row.name, path: row.path, line: row.line })),
-        })
+      for (const [id, items] of buckets) {
+        if (wanted && !wanted.has(id)) continue
+        const rule = AUDIT_RULES.find(entry => entry.id === id)
+        if (!rule) continue
+        const unique = [...new Map(items.map(item => [item.type + '#' + item.member, item])).values()]
+        findings.push({ ...rule, count: unique.length, items: unique.slice(0, examples) })
       }
     }
 

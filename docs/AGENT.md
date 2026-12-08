@@ -39,7 +39,7 @@
 - **解释调用流程** → `code_context`（可配合 `code_nav` 的 callers/callees），或直接用 `code_path` 拿整条链。
 - **审查改动** → 先 `code_diff`，再对变更符号 `code_read`。
 - **改完验证** → `code_verify`（默认验证工作区改动的 Java 文件）：用 javac 编译所在 Maven 模块，返回错误/警告；只看请求文件里的诊断，相关文件的报错多来自 Lombok 对隐式编译源文件的限制。
-- **审查 / 重构前** → `code_audit`：分层违规、重复接口路径、未定义或未读取的配置键、重复 Mapper statement、没人调用的 public 方法（候选）、`@Transactional` 标在 private 方法上、`@Transactional` 自调用。
+- **审查 / 重构前** → `code_audit`：分层违规、重复接口路径、未定义或未读取的配置键、重复 Mapper statement、没人调用的 public 方法（候选），以及代理失效类问题（`@Transactional`/`@Async` 标在 private 上、自调用、`@Scheduled` 非 public）。
 - **报告完成前** → `code_review`：一次拿到改动符号、调用者数量、公开签名/接口路径/配置键变化、编译诊断和改动文件相关的审计发现。
 - **合并 / 开 PR 前** → `code_merge_check`（默认对 `main`）：在临时 worktree 里索引目标分支，列出合并后会编译失败的调用点；首次调用要建索引（秒级到数十秒），同一 commit 复用时是增量。
 - **非 Java 文件、任意精确行区间、跨文件正则** → 仍用 `read` / `grep`。
@@ -216,7 +216,7 @@ All tools are read-only. They prefer the session workspace (when it contains a `
 - **Explain a call flow** → `code_context` (optionally with `code_nav` callers/callees), or `code_path` for the whole chain in one call.
 - **Review edits** → `code_diff` first, then `code_read` on the changed symbols.
 - **Verify an edit** → `code_verify` (defaults to working-tree Java files): javac compiles the owning Maven module and reports errors/warnings; trust diagnostics in the files you passed, related-file ones can come from Lombok on implicitly compiled sources.
-- **Before a review or refactor** → `code_audit`: layering violations, duplicate endpoint paths, undefined or unread config keys, duplicate mapper statement ids, uncalled public methods (candidates), `@Transactional` on private methods and `@Transactional` self-invocation.
+- **Before a review or refactor** → `code_audit`: layering violations, duplicate endpoint paths, undefined or unread config keys, duplicate mapper statement ids, uncalled public methods (candidates), and proxy failures (`@Transactional`/`@Async` on private methods, self-invocation, non-public `@Scheduled`).
 - **Before reporting done** → `code_review`: touched symbols, caller counts, public signature / endpoint / config changes, compile diagnostics and audit hits for the changed files in one call.
 - **Before merging / opening a PR** → `code_merge_check` (defaults to `main`): indexes the target branch in a throwaway worktree and lists call sites that break after the merge. The first call builds that index (seconds to tens of seconds); a repeat call on the same commit is incremental.
 - **Non-Java files, exact arbitrary ranges, or regex over many files** → `read` / `grep`.

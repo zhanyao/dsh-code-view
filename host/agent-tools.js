@@ -292,7 +292,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       properties: {
         rules: {
           type: 'array',
-          items: { type: 'string', enum: ['layering', 'duplicate-endpoint', 'config-missing', 'config-unused', 'duplicate-mapper', 'unused-method', 'transactional-private', 'transactional-self-call'] },
+          items: { type: 'string', enum: ['layering', 'duplicate-endpoint', 'config-missing', 'config-unused', 'duplicate-mapper', 'unused-method', 'transactional-private', 'transactional-self-call', 'async-private', 'async-self-call', 'cache-self-call', 'scheduled-nonpublic'] },
           description: 'Optional subset of rules; defaults to all',
         },
         limit: { type: 'integer', description: 'Examples per rule, 1-20; defaults to 5' },
