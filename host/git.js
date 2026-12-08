@@ -103,3 +103,20 @@ export async function gitStatus(root) {
   await Promise.all(workers)
   return { available: true, repo, branch, files }
 }
+
+/** Read-only unified diff for one changed file (untracked files are shown as all-added). */
+export async function gitDiff(root, rel) {
+  const top = await run(root, ['rev-parse', '--show-toplevel'])
+  if (top.code !== 0 || !top.stdout.trim()) return { ok: false, error: 'not a git repository' }
+  const repo = top.stdout.trim()
+  const safe = String(rel || '').replace(/\\\\/g, '/').replace(/^\/+/, '')
+  if (!safe || safe.includes('..')) return { ok: false, error: 'invalid path' }
+  const tracked = await run(repo, ['ls-files', '--error-unmatch', '--', safe])
+  if (tracked.code === 0) {
+    const diff = await run(repo, ['diff', 'HEAD', '--no-color', '--unified=3', '--', safe])
+    return { ok: true, repo, rel: safe, diff: diff.stdout.slice(0, 1024 * 1024) }
+  }
+  const text = await fs.readFile(join(repo, safe), 'utf8').catch(() => '')
+  const diff = text.split(/\r?\n/).map(line => '+' + line).join('\n')
+  return { ok: true, repo, rel: safe, diff: diff.slice(0, 1024 * 1024) }
+}

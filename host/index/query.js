@@ -1042,6 +1042,51 @@ export function createQuery({ store, log }) {
     return name ? name[0].toUpperCase() + name.slice(1) : name
   }
 
+  function simpleTypeName(value) {
+    const match = /([A-Za-z_$][\w$]*)/.exec(String(value || ''))
+    return match ? match[1] : ''
+  }
+
+  function typeNode(row) {
+    return { name: row.name, fqn: row.fqn, kind: row.kind, path: row.path, line: row.line, external: false }
+  }
+
+  async function typeHierarchy({ path, line, column, fqn }) {
+    let row = fqn ? statements.typeByFqn.get(fqn) : null
+    if (!row) {
+      const file = await loadFile(path)
+      const index = tokenIndexAt(file.tokens, line, column)
+      const name = index >= 0 ? file.tokens[index].v : basename(path).replace(/\.java$/i, '')
+      const rows = statements.typesByName.all(name)
+      row = rows.find(item => item.path === path) || rows[0]
+    }
+    if (!row) return { root: null, parents: [], children: [] }
+
+    const supers = []
+    for (const raw of [row.extends, ...String(row.implements || '').split(',')]) {
+      const name = simpleTypeName(raw)
+      if (name && !supers.includes(name)) supers.push(name)
+    }
+    const parents = []
+    for (const name of supers) {
+      const candidate = statements.typesByName.all(name)[0]
+      parents.push(candidate ? typeNode(candidate) : { name, fqn: name, kind: 'type', path: '', line: 1, external: true })
+    }
+
+    const children = []
+    const seen = new Set([row.fqn])
+    const direct = statements.subtypes.all('%' + row.name + '%', '%' + row.name + '%')
+    for (const candidate of direct) {
+      if (seen.has(candidate.fqn)) continue
+      const extendsName = simpleTypeName(candidate.extends)
+      const implNames = String(candidate.implements || '').split(',').map(simpleTypeName)
+      if (extendsName !== row.name && !implNames.includes(row.name)) continue
+      seen.add(candidate.fqn)
+      children.push(typeNode(candidate))
+    }
+    return { root: typeNode(row), parents, children }
+  }
+
   function classifyAccess(term, baseName, lineText, matchIndex) {
     const rest = lineText.slice(matchIndex + term.length)
     if (term === 'set' + capitalize(baseName)) return 'write'
@@ -1159,5 +1204,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, outline, hover, quickOpen, symbols, searchContent, status, loadFile }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, outline, hover, quickOpen, symbols, searchContent, status, loadFile }
 }

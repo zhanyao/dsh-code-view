@@ -14,7 +14,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import { createBuilder } from './index/builder.js'
 import { createQuery } from './index/query.js'
 import { openStore } from './index/store.js'
-import { gitStatus } from './git.js'
+import { gitDiff, gitStatus } from './git.js'
 import { createJavacService, findModuleRoot } from './javac/engine.js'
 
 /** Bumped on every behaviour change; surfaced by /code-view/ping. */
@@ -452,6 +452,33 @@ export async function createApp({ ctx, config, version, dir }) {
       sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
     }
   })
+  register('/code-view/type-hierarchy', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const result = await active.query.typeHierarchy({ path: String(body.path || ''), line: Number(body.line) || 1, column: Number(body.column) || 1, fqn: body.fqn ? String(body.fqn) : '' })
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/git-diff', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const base = body.path ? await resolveTarget(state.roots, String(body.path)) : state.roots[0]
+      const result = await gitDiff(base, String(body.rel || ''))
+      sendJson(res, 200, result)
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
   register('/code-view/everywhere', async (req, res) => {
     if (!guard(req, res, 'POST')) return
     const active = needSession(res)
