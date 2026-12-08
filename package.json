@@ -1,6 +1,6 @@
 {
   "name": "dsh-code-view",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "IDEA-style code viewer for DeepSeek Harness: project tree on the left, file tabs on the right, hot reload.",

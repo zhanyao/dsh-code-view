@@ -24,6 +24,9 @@ const hostBase = pathToFileURL(join(here, 'host') + sep).href
 
 let generation = 0
 let generationTag = 0
+// Cache-bust every host module per plugin load: a plain generation counter
+// restarts at 0 after disable/enable, so reused URLs could hit stale ESM cache.
+const instanceTag = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
 
 // One hook per process: several HMR loads of this module must not stack hooks.
 const HOOK_FLAG = Symbol.for('dsh-code-view.host-hook')
@@ -33,7 +36,7 @@ if (!globalThis[HOOK_FLAG] && typeof registerHooks === 'function') {
     resolve(specifier, context, nextResolve) {
       const result = nextResolve(specifier, context)
       if (result.url.startsWith(hostBase) && !result.url.includes('?gen=')) {
-        return { ...result, url: result.url + '?gen=' + generationTag, shortCircuit: true }
+        return { ...result, url: result.url + '?gen=' + generationTag + '&t=' + instanceTag, shortCircuit: true }
       }
       return result
     },
