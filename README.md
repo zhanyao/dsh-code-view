@@ -56,7 +56,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 ## 性能基准
 
-在 haitun 后端（7,948 个 Java 文件）用 `test/agent-benchmark.mjs` 对比 `grep + read`：
+在示例 Java 后端（7,948 个 Java 文件）用 `test/agent-benchmark.mjs` 对比 `grep + read`：
 
 | 任务 | 工具 tokens | grep+read tokens | 比例 | 工具调用 |
 |---|---:|---:|---:|---:|
@@ -244,7 +244,7 @@ The plugin exposes its index to DSH agents as read-only tools (`code_status`, `c
 
 ## Benchmarks
 
-On the haitun backend (7,948 Java files), `test/agent-benchmark.mjs` compares the tools with `grep + read`:
+On a sample Java backend (7,948 Java files), `test/agent-benchmark.mjs` compares the tools with `grep + read`:
 
 | Task | Tool tokens | grep+read tokens | Ratio | Calls |
 |---|---:|---:|---:|---:|

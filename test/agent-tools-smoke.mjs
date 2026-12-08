@@ -4,13 +4,20 @@
  *
  *   node test/agent-tools-smoke.mjs
  */
-import { promises as fs } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { promises as fs, readFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 const INDEX = join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh', 'code-view', 'index')
-const ROOT = process.env.DSH_CODE_VIEW_TEST_ROOT || 'C:\\Users\\Administrator\\Documents\\haitun-AI\\haitun-AI-server\\backend-ai-server'
+function persistedRoot() {
+  try {
+    const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+    const parsed = JSON.parse(readFileSync(join(home, 'code-view', 'roots.json'), 'utf8'))
+    return Array.isArray(parsed.roots) && parsed.roots[0] ? parsed.roots[0] : ''
+  } catch { return '' }
+}
+const ROOT = process.env.DSH_CODE_VIEW_TEST_ROOT || persistedRoot()
 
 async function main() {
   let dbFile
@@ -33,6 +40,7 @@ async function main() {
     return
   }
 
+  if (!ROOT) { console.log('SKIP no test root (set DSH_CODE_VIEW_TEST_ROOT)'); return }
   const dir = await fs.mkdtemp(join(tmpdir(), 'code-view-tools-'))
   for (const suffix of ['', '-wal', '-shm']) {
     const source = join(INDEX, dbFile + suffix)

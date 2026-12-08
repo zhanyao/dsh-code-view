@@ -4,13 +4,20 @@
  *
  *   node test/agent-benchmark.mjs
  */
-import { promises as fs } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { promises as fs, readFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 const INDEX = join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh', 'code-view', 'index')
-const ROOT = process.env.DSH_CODE_VIEW_TEST_ROOT || 'C:\\Users\\Administrator\\Documents\\haitun-AI\\haitun-AI-server\\backend-ai-server'
+function persistedRoot() {
+  try {
+    const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+    const parsed = JSON.parse(readFileSync(join(home, 'code-view', 'roots.json'), 'utf8'))
+    return Array.isArray(parsed.roots) && parsed.roots[0] ? parsed.roots[0] : ''
+  } catch { return '' }
+}
+const ROOT = process.env.DSH_CODE_VIEW_TEST_ROOT || persistedRoot()
 
 async function walkJava(root) {
   const out = []
@@ -42,6 +49,7 @@ async function main() {
   } catch { /* no index */ }
   if (!dbFile) { console.log('SKIP no local index'); return }
 
+  if (!ROOT) { console.log('SKIP no test root (set DSH_CODE_VIEW_TEST_ROOT)'); return }
   const dir = await fs.mkdtemp(join(tmpdir(), 'code-view-bench-'))
   for (const suffix of ['', '-wal', '-shm']) {
     try { await fs.copyFile(join(INDEX, dbFile + suffix), join(dir, dbFile + suffix)) } catch { /* optional */ }

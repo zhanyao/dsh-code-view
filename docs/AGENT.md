@@ -100,7 +100,7 @@ SQLite 是主数据源；文本导出是可选的（默认关闭）。用 `expor
 
 ### 基准
 
-在 haitun 后端（7,948 个 Java 文件，含 13.2 万行的 Service）用
+在示例 Java 后端（7,948 个 Java 文件，含 13.2 万行的 Service）用
 `test/agent-benchmark.mjs` 测得：
 
 | 任务 | 工具 tokens | read+grep tokens | 比例 | 工具调用 |
@@ -227,7 +227,7 @@ Use them to compare a task with the `read` + `grep` baseline.
 
 ### Baseline
 
-Measured with `test/agent-benchmark.mjs` on the haitun backend
+Measured with `test/agent-benchmark.mjs` on a sample Java backend
 (7,948 Java files, 132k-line service file):
 
 | Task | Tool tokens | read+grep tokens | Ratio | Tool calls |
