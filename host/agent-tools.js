@@ -558,7 +558,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_impact', {
     name: 'code_impact',
-    description: 'Reverse call graph: who calls this method, transitively, plus the HTTP endpoints and tests that reach it. Use it before changing a signature or behaviour. Accepts Type.method, pkg.Type#method or File.java:line.',
+    description: 'Impact analysis for a change: reverse call graph (transitive callers, endpoints, tests) for a method, mapper SQL for table:<name>, definitions and readers for config:<key>, and server/Feign clients for endpoint:<METHOD> <path>. Accepts Type.method, pkg.Type#method, File.java:line or those prefixed subjects.',
     parameters: {
       type: 'object',
       properties: {
@@ -577,6 +577,47 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const base = root()
       const subject = String(args.subject || '').trim()
       if (!subject) fail('subject is required')
+
+      // `endpoint:GET /orders/{id}` — server side plus every Feign client that
+      // calls the same URL, and the Java methods that call those clients.
+      const endpointPrefix = /^endpoint:(.+)$/i.exec(subject)
+      if (endpointPrefix) {
+        const spec = endpointPrefix[1].trim()
+        const parsed = /^(?:(GET|POST|PUT|DELETE|PATCH|ANY)\s+)?(\/.*)$/i.exec(spec)
+        const report = await active.query.endpointImpact({ path: parsed ? parsed[2] : spec, method: parsed ? parsed[1] : '' })
+        const displayPath = (report.servers[0] && report.servers[0].path) || (report.clients[0] && report.clients[0].path) || report.path
+        const lines = [`impact of endpoint ${report.method === 'ANY' ? '' : report.method + ' '}${displayPath}`.replace('  ', ' ')]
+        if (report.servers.length > 0) {
+          lines.push(`server (${report.servers.length})`)
+          for (const item of report.servers.slice(0, 6)) {
+            lines.push(`  ${String(item.controller || '').split('.').pop()}.${item.name}  ${relativeTo(base, item.file)}:${item.line}`)
+          }
+        } else {
+          lines.push('server: no controller mapping found in the index')
+        }
+        if (report.clients.length > 0) {
+          lines.push('', `feign clients (${report.clients.length})`)
+          for (const item of report.clients.slice(0, 10)) {
+            lines.push(`  ${item.client}.${item.name}  ${relativeTo(base, item.file)}:${item.line}`)
+          }
+        } else {
+          lines.push('', 'feign clients: none call this URL from this repository')
+        }
+        const callers = report.clients.flatMap(item => item.callers)
+        if (callers.length > 0) {
+          lines.push('', `callers of the client methods (${callers.length})`)
+          for (const caller of callers.slice(0, 12)) {
+            lines.push(`  ${caller.type.split('.').pop()}.${caller.member}  ${relativeTo(base, caller.path)}:${caller.line}`)
+          }
+          if (callers.length > 12) lines.push(`  … ${callers.length - 12} more`)
+        }
+        if (report.servers.length === 0 && report.clients.length === 0) {
+          const { items } = await active.query.endpoints({})
+          const similar = (items || []).filter(item => item.path && item.path.includes(report.path.split('/').filter(Boolean).pop() || '')).slice(0, 5)
+          if (similar.length > 0) lines.push('', 'similar endpoints: ' + similar.map(item => item.method + ' ' + item.path).join(', '))
+        }
+        return { ok: true, kind: 'endpoint', ...report, text: lines.join('\n') }
+      }
 
       // `config:app.timeout` — where the value is defined and where code reads it.
       const configPrefix = /^config:(.+)$/i.exec(subject)

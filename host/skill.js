@@ -43,7 +43,8 @@ non-indexed ranges, non-Java files, and regex over many files.
    mapper, with SQL tables) for an endpoint or method.
 8. \`code_impact { subject, depth }\` — reverse call graph: transitive callers,
    affected HTTP endpoints and tests. Run it before changing a method. Pass
-   \`table:<name>\` for mapper SQL or \`config:<key>\` for a setting.
+   \`table:<name>\`, \`config:<key>\` or \`endpoint:GET /path\` to switch to SQL,
+   configuration or cross-module Feign impact.
 9. \`code_diff\` — changed files or a unified diff before reading changed code.
 10. \`code_verify { paths? }\` — compile the affected Maven module with javac and
     report errors for the files you touched (defaults to working-tree changes).

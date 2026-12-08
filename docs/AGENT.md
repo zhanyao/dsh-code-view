@@ -20,7 +20,7 @@
 | `code_nav` | 定义 / 引用 / 实现 / 调用者 / 被调用 / 类型层次 | 位置与使用统计 |
 | `code_path` | 两个方法之间的最短调用链 | 逐跳的方法位置与调用点 |
 | `code_flow` | 一个请求的压缩调用链（Controller → Service → Mapper） | 带 SQL 表的分层调用树 |
-| `code_impact` | 反向调用图：谁会被影响（`table:表名` 查 SQL、`config:键名` 查配置） | 分层调用者、接口与测试、Mapper 语句、配置定义与读取点 |
+| `code_impact` | 反向调用图：谁会被影响（`table:表名` 查 SQL、`config:键名` 查配置、`endpoint:GET /p` 查接口的上下游） | 分层调用者、接口与测试、Mapper 语句、配置定义与读取点、Feign 客户端与调用方 |
 | `code_diff` | 查看工作区改动 | 变更文件列表或统一 diff |
 | `code_verify` | 用 javac 编译受影响的 Maven 模块 | 目标文件的错误/警告（含相关文件） |
 | `code_context` | 组装带预算的上下文包 | 目标方法体、类型头、imports、Mapper、测试 |
@@ -82,6 +82,7 @@ code_flow { entry: "OrderController.cancel", depth: 5, breadth: 4 }
 code_impact { subject: "OrderService#place", depth: 3 }
 code_impact { subject: "table:order_item" }
 code_impact { subject: "config:app.timeout" }
+code_impact { subject: "endpoint:GET /orders/{id}" }
 ```
 
 审查改动：
@@ -190,7 +191,7 @@ navigation, while keeping exact line reads available.
 | `code_nav` | Definition / references / implementations / callers / callees / type hierarchy | Locations and usage counts |
 | `code_path` | Shortest call chain between two methods | Hop-by-hop locations and call sites |
 | `code_flow` | Compressed request chain (controller → service → mapper) | Layered call tree with SQL tables |
-| `code_impact` | Reverse call graph: what a change affects (`table:<name>` for SQL, `config:<key>` for settings) | Callers by level, endpoints and tests, mapper statements, config definitions and readers |
+| `code_impact` | Reverse call graph: what a change affects (`table:<name>` for SQL, `config:<key>` for settings, `endpoint:GET /p` for HTTP callers) | Callers by level, endpoints and tests, mapper statements, config definitions and readers, Feign clients and their callers |
 | `code_diff` | Review working-tree changes | Changed files or unified diff |
 | `code_verify` | Compile the affected Maven module with javac | Errors and warnings for the requested files (plus related files) |
 | `code_context` | Assemble a budgeted context pack | Target body, type header, imports, mapper, tests |
@@ -252,6 +253,7 @@ Assess impact before editing:
 code_impact { subject: "OrderService#place", depth: 3 }
 code_impact { subject: "table:order_item" }
 code_impact { subject: "config:app.timeout" }
+code_impact { subject: "endpoint:GET /orders/{id}" }
 ```
 
 Review changes:

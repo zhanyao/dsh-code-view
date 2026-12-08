@@ -83,6 +83,15 @@ check('concept search should match a two-character query', conceptShort.results.
 const conceptLatin = await query.searchDocs({ query: 'refund' })
 check('concept search should ignore a term that is not documented', conceptLatin.results.length === 0)
 
+// Feign client <-> controller matching, plus the client's Java callers.
+const spring = await query.springMappings()
+check('should find the fixture controller endpoint, got ' + spring.endpoints.length, spring.endpoints.some(row => row.path === '/orders/{id}' && row.method === 'GET'))
+check('should find the fixture feign method, got ' + spring.feign.length, spring.feign.some(row => row.path === '/orders/{id}' && row.client === 'OrderClient'))
+const endpointImpact = await query.endpointImpact({ path: '/orders/{id}', method: 'GET' })
+check('endpoint impact should find the server', endpointImpact.servers.length === 1)
+check('endpoint impact should find the feign client', endpointImpact.clients.length === 1)
+check('endpoint impact should find the feign caller', endpointImpact.clients.some(row => row.callers.some(caller => caller.member === 'findBy')))
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

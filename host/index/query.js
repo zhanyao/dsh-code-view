@@ -996,7 +996,7 @@ export function createQuery({ store, log }) {
     return []
   }
 
-  function parseEndpoints(filePath, text) {
+  function parseMappings(filePath, text, kind = 'server') {
     const constants = new Map()
     const field = /(?:static\s+final|final\s+static|static)\s+String\s+(\w+)\s*=\s*"((?:[^"\\]|\\.)*)"/g
     const plain = /(?:^|\n)\s*(?:private|public|protected|static|final|\s)+String\s+(\w+)\s*=\s*"((?:[^"\\]|\\.)*)"/g
@@ -1007,18 +1007,22 @@ export function createQuery({ store, log }) {
 
     const results = []
     const classMatch = /(?:^|\n)\s*(?:public\s+)?(?:final\s+)?(?:abstract\s+)?(?:class|interface)\s+(\w+)/.exec(text)
-    const controller = classMatch ? classMatch[1] : basename(filePath).replace(/\.java$/i, '')
+    const owner = classMatch ? classMatch[1] : basename(filePath).replace(/\.java$/i, '')
+    const classPattern = kind === 'feign' ? /@FeignClient\s*\(/g : /@RequestMapping\s*\(/g
     let prefixes = ['']
     if (classMatch) {
       const before = text.slice(Math.max(0, classMatch.index - 1200), classMatch.index)
-      const matches = [...before.matchAll(/@RequestMapping\s*\(/g)]
+      const matches = [...before.matchAll(classPattern)]
       if (matches.length > 0) {
         const last = matches[matches.length - 1]
         const open = last.index + last[0].length - 1
         const found = balancedArgs(before, open)
         if (found) {
+          const attrs = splitTopLevel(found.args)
+          // @FeignClient(name/value) is the service id, only `path` prefixes URLs.
+          const relevant = kind === 'feign' ? attrs.filter(attr => /^\s*path\s*=/i.test(attr)) : attrs
           const values = []
-          for (const attr of splitTopLevel(found.args)) values.push(...pathValues(attr, constants))
+          for (const attr of relevant) values.push(...pathValues(attr, constants))
           if (values.length > 0) prefixes = values
         }
       }
@@ -1085,7 +1089,7 @@ export function createQuery({ store, log }) {
         for (const sub of effective) {
           for (const httpMethod of httpMethods) {
             results.push({
-              controller,
+              [kind === 'feign' ? 'client' : 'controller']: owner,
               name: methodMatch[1],
               method: httpMethod,
               path: (prefix + sub).replace(/\/{2,}/g, '/') || '/',
@@ -1104,24 +1108,95 @@ export function createQuery({ store, log }) {
     return results
   }
 
-  let endpointCache = { at: 0, items: [] }
+  let springCache = { at: 0, endpoints: [], feign: [] }
 
-  /** Spring MVC endpoints under the configured root (heuristic annotation scan). */
-  async function endpoints({ refresh = false } = {}) {
-    if (!refresh && endpointCache.items.length > 0 && Date.now() - endpointCache.at < 30000) {
-      return { items: endpointCache.items, cached: true }
+  /**
+   * One pass over the source files collects both sides of the HTTP contract:
+   * Spring MVC endpoints (server) and @FeignClient interfaces (client). Cached
+   * for 30 s; both lists share the same text cache as the rest of the queries.
+   */
+  async function springMappings({ refresh = false } = {}) {
+    if (!refresh && springCache.at > 0 && Date.now() - springCache.at < 30_000) {
+      return { ...springCache, cached: true }
     }
-    const items = []
+    const endpoints = []
+    const feign = []
     for (const row of statements.filePaths.all()) {
       let text
       try { text = await readTextCached(row.path) } catch { continue }
-      if (!text.includes('@RestController') && !text.includes('@Controller')) continue
-      items.push(...parseEndpoints(row.path, text))
-      if (items.length >= 800) break
+      const server = text.includes('@RestController') || text.includes('@Controller')
+      const client = text.includes('@FeignClient')
+      if (!server && !client) continue
+      if (server) endpoints.push(...parseMappings(row.path, text, 'server'))
+      if (client) feign.push(...parseMappings(row.path, text, 'feign'))
+      if (endpoints.length >= 1200) break
     }
-    items.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method))
-    endpointCache = { at: Date.now(), items }
-    return { items, cached: false }
+    endpoints.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method))
+    feign.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method))
+    springCache = { at: Date.now(), endpoints, feign }
+    return { endpoints, feign, cached: false }
+  }
+
+  /** Spring MVC endpoints under the configured root (heuristic annotation scan). */
+  async function endpoints({ refresh = false } = {}) {
+    const { endpoints: items, cached } = await springMappings({ refresh })
+    return { items, cached }
+  }
+
+  function normalizeHttpPath(value) {
+    let path = String(value || '').trim()
+    if (!path) return '/'
+    path = path.replace(/^https?:\/\/[^/]+/i, '')
+    path = path.replace(/\{[^}]*\}/g, '{}').replace(/\/+$/, '')
+    return path || '/'
+  }
+
+  /**
+   * Endpoint impact: who serves a URL and which Feign clients call it, plus the
+   * Java methods that call those clients. This is the cross-module question
+   * ("who calls this API") that neither grep nor the call graph answers alone.
+   */
+  async function endpointImpact({ path, method }) {
+    const wanted = normalizeHttpPath(path)
+    const verb = String(method || '').toUpperCase()
+    const matches = item => normalizeHttpPath(item.path) === wanted && (!verb || !item.method || item.method === 'ANY' || String(item.method).toUpperCase() === verb)
+    const { endpoints: servers, feign } = await springMappings()
+    const server = servers.filter(matches)
+    const clients = []
+    for (const item of feign.filter(matches)) {
+      let fqn = ''
+      let callers = []
+      try {
+        const symbols = await fileSymbols(item.file)
+        const type = (symbols.types || []).find(entry => entry.name === item.client) || (symbols.types || [])[0]
+        if (type) {
+          fqn = type.fqn
+          const rows = statements.callsTo.all(ownerIdOf(fqn), item.name)
+          const seen = new Set()
+          for (const row of rows) {
+            const key = row.from_type + '#' + row.from_member
+            if (seen.has(key)) continue
+            seen.add(key)
+            const declaration = statements.memberOfType.all(row.from_type, row.from_member)[0]
+            callers.push({
+              type: row.from_type, member: row.from_member,
+              path: declaration ? declaration.path : row.path,
+              line: declaration ? declaration.line : row.line,
+            })
+          }
+        }
+      } catch { /* keep the client without callers */ }
+      clients.push({ ...item, fqn, callers })
+    }
+    return {
+      path: wanted,
+      method: verb || 'ANY',
+      servers: server,
+      clients,
+      serverCount: server.length,
+      clientCount: clients.length,
+      callerCount: clients.reduce((sum, item) => sum + item.callers.length, 0),
+    }
   }
 
   /** Search Everywhere: files, types, members and mapper statements in one list. */
@@ -2002,5 +2077,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf, conventions }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf, conventions, endpointImpact, springMappings }
 }
