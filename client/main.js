@@ -2293,7 +2293,29 @@ function DiffModal({ state, onClose }) {
     ]))
 }
 
-function ToolOutputModal({ state, onClose }) {
+function linkifiedText(text, onOpen) {
+  const nodes = []
+  const pattern = /((?:[A-Za-z]:)?[^\s()<>]+?\.(?:java|xml|ya?ml|properties)):(\d+)/g
+  let last = 0
+  let match
+  let index = 0
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) nodes.push(text.slice(last, match.index))
+    const target = match[1]
+    const line = Number(match[2]) || 1
+    nodes.push(h('a', {
+      key: 'link' + (index += 1),
+      title: '打开 ' + target + ':' + line,
+      style: { color: 'var(--cv-accent, #2f81f7)', cursor: 'pointer', textDecoration: 'underline dotted' },
+      onClick: event => { event.preventDefault(); onOpen(target, line) },
+    }, match[0]))
+    last = pattern.lastIndex
+  }
+  if (last < text.length) nodes.push(text.slice(last))
+  return nodes
+}
+
+function ToolOutputModal({ state, onClose, onOpen }) {
   return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
     h('div', { className: 'cv-palette cv-diff' }, [
       h('div', { key: 'head', className: 'cv-palette-head' }, [
@@ -2306,7 +2328,7 @@ function ToolOutputModal({ state, onClose }) {
             key: 'body',
             className: 'cv-diff-body',
             style: { whiteSpace: 'pre-wrap', margin: 0, padding: '10px 14px', overflow: 'auto', maxHeight: '70vh', fontFamily: 'var(--cv-mono, monospace)', fontSize: '11.5px', lineHeight: '1.55' },
-          }, state.text || '（空）'),
+          }, onOpen ? linkifiedText(state.text || '', onOpen) : (state.text || '（空）')),
     ]))
 }
 
@@ -2722,6 +2744,16 @@ function Page(props) {
     }
     void openFile(target.path, target.line)
   }, [openFile, pushHistory, scrollToLine])
+
+  const openFromText = React.useCallback((target, line) => {
+    if (!target) return
+    const base = root ? String(root.path).replace(/[\\/]+$/, '') : ''
+    const absolute = /^[A-Za-z]:[\\/]/.test(target) || target.startsWith('/')
+      ? target
+      : (base ? base + '/' + String(target).replace(/^[\\/]+/, '') : target)
+    setToolView(current => ({ ...current, open: false }))
+    openLocation({ path: absolute, line: line || 1, col: 1 }, true)
+  }, [openLocation, root])
 
   // Follow mode: open whatever the agent is reading, newest first. The ref
   // keeps a repeated poll of the same entry from re-opening the tab.
@@ -3560,6 +3592,8 @@ function Page(props) {
         { label: 'Agent 调用链', hint: 'flow', run: () => { if (activeTab) void runTool('调用链 · ' + activeTab.name, 'code_flow', { entry: activeTab.path + ':' + cursor.line }) } },
         { label: 'Agent 影响面', hint: 'impact', run: () => { if (activeTab) void runTool('影响面 · ' + activeTab.name, 'code_impact', { subject: activeTab.path + ':' + cursor.line }) } },
         { label: 'Agent 改动审阅', hint: 'review', run: () => void runTool('改动审阅', 'code_review', {}) },
+        { label: '代码检查', hint: 'audit', run: () => void runTool('代码检查', 'code_audit', { limit: 3 }) },
+        { label: '项目约定', hint: 'conventions', run: () => void runTool('项目约定', 'code_conventions', {}) },
         { sep: true },
         { label: 'Git 变更', run: () => { setSideOpen(true); setSideTab('diff'); void loadGit() } },
         { label: 'Spring 接口', run: () => { setSideOpen(true); setSideTab('api') } },
@@ -3639,6 +3673,7 @@ function Page(props) {
       key: 'toolout',
       state: toolView,
       onClose: () => setToolView(current => ({ ...current, open: false })),
+      onOpen: openFromText,
     }) : null,
     bookmarkOpen.open ? h(BookmarksModal, {
       key: 'bookmarks',
