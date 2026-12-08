@@ -360,6 +360,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       let counts = null
       let symbol = ''
       let extra = null
+      let engine = null
       if (action === 'definition') {
         const result = await active.query.definition({ path: file, line, column })
         locations = result.locations || []
@@ -384,17 +385,93 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         if (action !== 'subtypes') locations.push(...(result.parents || []).map(item => ({ ...item, kind: 'supertype' })))
         if (action !== 'supertypes') locations.push(...(result.children || []).map(item => ({ ...item, kind: 'subtype' })))
       } else if (action === 'callers' || action === 'callees') {
-        if (!javac || !findModuleRoot) fail('precise engine is unavailable', 'engine-unavailable')
-        const moduleRoot = (await findModuleRoot(file)) || root()
-        const result = await javac.query(moduleRoot, { op: action, path: file, line, column })
-        locations = (result.locations || []).slice(0, limit)
+        // The index answers callers/callees from recorded call sites (no JDK,
+        // milliseconds). The javac engine stays as a fallback for positions
+        // the index cannot resolve, e.g. lambdas and overload-sensitive code.
+        const indexed = action === 'callers'
+          ? await active.query.callersOf({ path: file, line, column, limit })
+          : await active.query.calleesOf({ path: file, line, column, limit })
+        locations = indexed.locations || []
+        if (indexed.symbol) symbol = indexed.symbol
+        engine = 'index'
+        if (locations.length === 0 && javac && findModuleRoot) {
+          try {
+            const moduleRoot = (await findModuleRoot(file)) || root()
+            const result = await javac.query(moduleRoot, { op: action, path: file, line, column })
+            locations = (result.locations || []).slice(0, limit)
+            engine = 'javac'
+          } catch { /* keep the empty index answer */ }
+        }
       } else {
         fail('unknown action ' + action)
       }
       const text = locations.length
         ? locations.map(item => `${String(item.kind || 'location').padEnd(12)} ${item.name || ''}  ${item.path || ''}:${item.line || 1}${item.preview ? '  ' + item.preview : ''}`).join('\n')
         : 'No locations.'
-      return { ok: true, action, symbol, counts, locations: locations.slice(0, limit), extra, text }
+      return { ok: true, action, symbol, counts, engine, locations: locations.slice(0, limit), extra, text }
+    },
+  })
+
+  register('code_path', {
+    name: 'code_path',
+    description: 'Find the shortest call chain between two Java methods (or into a type). Answers "how does this reach that" and "who eventually calls into this" without reading files. Accepts Type.method, pkg.Type#method, File.java:123 or a bare type name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'Start method or type, e.g. OrderController.create, com.acme.OrderService#place, src/main/java/Foo.java:42' },
+        to: { type: 'string', description: 'Target method, or a type to ask what reaches it' },
+        maxDepth: { type: 'integer', description: 'Max hops, 1-12; defaults to 8' },
+      },
+      required: ['from', 'to'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const fromText = String(args.from || '').trim()
+      const toText = String(args.to || '').trim()
+      if (!fromText || !toText) fail('from and to are required')
+      const base = root()
+      const resolve = (text) => {
+        const match = /^(.*\.java):(\d+)(?::(\d+))?$/i.exec(text)
+        if (match && !isAbsolute(match[1])) {
+          return active.query.resolveSymbolRef(`${join(base, match[1])}:${match[2]}${match[3] ? ':' + match[3] : ''}`)
+        }
+        return active.query.resolveSymbolRef(text)
+      }
+      const [from, to] = await Promise.all([resolve(fromText), resolve(toText)])
+      if (!from) {
+        return { ok: false, reason: 'unknown-from', from: fromText, text: `Could not resolve "${fromText}" in the index. Use Type.method, pkg.Type#method or File.java:line.` }
+      }
+      if (!to) {
+        return { ok: false, reason: 'unknown-to', to: toText, text: `Could not resolve "${toText}" in the index. Use Type.method, pkg.Type#method or File.java:line.` }
+      }
+      const result = await active.query.callPath({ from, to, maxDepth: args.maxDepth })
+      const nodes = result.nodes || []
+      const edges = result.edges || []
+      const lines = []
+      nodes.forEach((node, index) => {
+        if (index > 0) {
+          const edge = edges[index - 1] || {}
+          lines.push(`  ↓ called at ${edge.path ? relativeTo(base, edge.path) : '?'}:${edge.line || 1}`)
+        }
+        lines.push(`${node.type}.${node.member}  ${node.path ? relativeTo(base, node.path) : ''}:${node.line || 1}`)
+      })
+      const text = result.ok
+        ? lines.join('\n')
+        : `No call path found from ${from.type}${from.member ? '.' + from.member : ''} to ${to.type}${to.member ? '.' + to.member : ''} within ${result.hops || 0} hops.`
+          + ' The chain may pass through code the index cannot resolve (reflection, lambdas, framework callbacks, dynamic proxies).'
+      return {
+        ok: Boolean(result.ok),
+        reason: result.reason || null,
+        hops: result.hops || 0,
+        nodes: nodes.slice(0, 40),
+        edges: edges.slice(0, 40),
+        truncated: Boolean(result.truncated),
+        text,
+      }
     },
   })
 

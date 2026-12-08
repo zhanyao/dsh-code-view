@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-const SCHEMA_VERSION = '1'
+const SCHEMA_VERSION = '3'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -78,6 +78,28 @@ CREATE TABLE IF NOT EXISTS mapper_statements (
 );
 CREATE INDEX IF NOT EXISTS idx_mappers_ns ON mappers(namespace);
 CREATE INDEX IF NOT EXISTS idx_mapper_statements_ns ON mapper_statements(namespace, name);
+-- Owner dictionary: call rows store integers, not repeated FQNs (a 10k-file
+-- repository records far more call sites than types, and the difference is
+-- tens of megabytes of index).
+CREATE TABLE IF NOT EXISTS owners (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fqn TEXT UNIQUE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id INTEGER NOT NULL,
+  from_owner INTEGER NOT NULL,
+  from_member TEXT NOT NULL,
+  name TEXT NOT NULL,
+  arity INTEGER,
+  kind TEXT,
+  to_owner INTEGER,
+  to_simple TEXT,
+  line INTEGER NOT NULL,
+  col INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calls_from ON calls(from_owner, from_member);
+CREATE INDEX IF NOT EXISTS idx_calls_to ON calls(to_owner, name);
 `
 
 export function rootFingerprint(roots) {
@@ -94,7 +116,7 @@ export function openStore(indexDir, roots) {
 
   const version = getMeta('schemaVersion')
   if (version !== SCHEMA_VERSION) {
-    db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files;')
+    db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners;')
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
 
@@ -116,6 +138,7 @@ export function openStore(indexDir, roots) {
     `),
     deleteTypesByFile: db.prepare('DELETE FROM types WHERE file_id = ?'),
     deleteMembersByFile: db.prepare('DELETE FROM members WHERE file_id = ?'),
+    deleteCallsByFile: db.prepare('DELETE FROM calls WHERE file_id = ?'),
     deleteFile: db.prepare('DELETE FROM files WHERE id = ?'),
     allFiles: db.prepare('SELECT id, path, size, mtime FROM files'),
     typesByFile: db.prepare('SELECT * FROM types WHERE file_id = ?'),
@@ -123,6 +146,9 @@ export function openStore(indexDir, roots) {
     countFiles: db.prepare('SELECT COUNT(*) AS n FROM files'),
     countTypes: db.prepare('SELECT COUNT(*) AS n FROM types'),
     countMembers: db.prepare('SELECT COUNT(*) AS n FROM members'),
+    countCalls: db.prepare('SELECT COUNT(*) AS n FROM calls'),
+    ownerId: db.prepare('SELECT id FROM owners WHERE fqn = ?'),
+    upsertOwner: db.prepare('INSERT INTO owners (fqn) VALUES (?) ON CONFLICT(fqn) DO UPDATE SET fqn=excluded.fqn RETURNING id'),
     allFilePaths: db.prepare('SELECT path FROM files'),
     allXmlFiles: db.prepare('SELECT id, path, size, mtime FROM xml_files'),
     upsertXmlFile: db.prepare('INSERT INTO xml_files (path, size, mtime) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime RETURNING id'),
@@ -159,6 +185,7 @@ export function openStore(indexDir, roots) {
   const typeIdStatement = db.prepare('SELECT id FROM types WHERE file_id = ? AND fqn = ?')
 
   const memberStatements = new Map()
+  const callStatements = new Map()
 
   /** One multi-row INSERT per chunk of members: node:sqlite pays a lot per call. */
   function insertMembers(rows) {
@@ -175,6 +202,34 @@ export function openStore(indexDir, roots) {
     }
   }
 
+  const ownerCache = new Map()
+
+  function ownerIdOf(fqn) {
+    if (!fqn) return null
+    const cached = ownerCache.get(fqn)
+    if (cached !== undefined) return cached
+    const row = statements.upsertOwner.get(fqn)
+    const id = row ? Number(row.id) : null
+    if (ownerCache.size > 200_000) ownerCache.clear()
+    ownerCache.set(fqn, id)
+    return id
+  }
+
+  /** Call sites are the other hot path: same chunking trick as members. */
+  function insertCalls(rows) {
+    const CHUNK = 40
+    for (let start = 0; start < rows.length; start += CHUNK) {
+      const chunk = rows.slice(start, start + CHUNK)
+      const placeholders = Array.from({ length: chunk.length }, () => '(?,?,?,?,?,?,?,?,?,?)').join(',')
+      let statement = callStatements.get(chunk.length)
+      if (!statement) {
+        statement = db.prepare('INSERT INTO calls (file_id, from_owner, from_member, name, arity, kind, to_owner, to_simple, line, col) VALUES ' + placeholders)
+        callStatements.set(chunk.length, statement)
+      }
+      statement.run(...chunk.flat())
+    }
+  }
+
   /** Insert one parsed file; members are keyed by their owner fqn. */
   function writeFile(filePath, rel, size, mtime, parsed, inTransaction = false, existed = false) {
     const write = () => {
@@ -183,6 +238,7 @@ export function openStore(indexDir, roots) {
       if (existed) {
         statements.deleteMembersByFile.run(fileId)
         statements.deleteTypesByFile.run(fileId)
+        statements.deleteCallsByFile.run(fileId)
       }
       const typeIds = new Map()
       for (const type of parsed.types) {
@@ -201,6 +257,19 @@ export function openStore(indexDir, roots) {
         ])
       }
       insertMembers(memberRows)
+      if (Array.isArray(parsed.calls) && parsed.calls.length > 0) {
+        const callRows = []
+        for (const call of parsed.calls) {
+          if (!call.name || !call.fromType || !call.fromMember) continue
+          const fromOwner = ownerIdOf(call.fromType)
+          if (fromOwner === null) continue
+          callRows.push([
+            fileId, fromOwner, call.fromMember, call.name, call.arity ?? null, call.kind || 'call',
+            ownerIdOf(call.toType), call.toSimple || '', call.line, call.col,
+          ])
+        }
+        insertCalls(callRows)
+      }
     }
     if (inTransaction) write()
     else transaction(write)
@@ -209,6 +278,7 @@ export function openStore(indexDir, roots) {
   function removeFile(fileId) {
     statements.deleteMembersByFile.run(fileId)
     statements.deleteTypesByFile.run(fileId)
+    statements.deleteCallsByFile.run(fileId)
     statements.deleteFile.run(fileId)
   }
 
@@ -247,6 +317,7 @@ export function openStore(indexDir, roots) {
     commit: () => db.exec('COMMIT'),
     rollback: () => {
       try { db.exec('ROLLBACK') } catch { /* not in a transaction */ }
+      ownerCache.clear()
     },
     writeFile,
     removeFile,
@@ -258,6 +329,7 @@ export function openStore(indexDir, roots) {
         files: statements.countFiles.get().n,
         types: statements.countTypes.get().n,
         members: statements.countMembers.get().n,
+        calls: statements.countCalls.get().n,
       }
     },
     close() {

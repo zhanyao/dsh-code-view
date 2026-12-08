@@ -9,7 +9,9 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-const INDEX = join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh', 'code-view', 'index')
+/** Prefer the throwaway index from callgraph-smoke: it is the current schema. */
+const INDEX = process.env.DSH_CODE_VIEW_TEST_INDEX || join(tmpdir(), 'dsh-code-view-callgraph')
+const FALLBACK_INDEX = join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh', 'code-view', 'index')
 function persistedRoot() {
   try {
     const home = process.env.DSH_HOME || join(homedir(), '.dsh')
@@ -19,31 +21,34 @@ function persistedRoot() {
 }
 const ROOT = process.env.DSH_CODE_VIEW_TEST_ROOT || persistedRoot()
 
-async function main() {
-  let dbFile
+async function newestDatabase(dir) {
   try {
-    const names = await fs.readdir(INDEX)
+    const names = await fs.readdir(dir)
     const files = []
     for (const name of names) {
       if (!name.endsWith('.db')) continue
-      const stat = await fs.stat(join(INDEX, name))
+      const stat = await fs.stat(join(dir, name))
       files.push({ name, mtime: stat.mtimeMs })
     }
     files.sort((a, b) => b.mtime - a.mtime)
-    dbFile = files[0] && files[0].name
+    return files[0] ? { dir, name: files[0].name } : null
   } catch {
+    return null
+  }
+}
+
+async function main() {
+  const found = (await newestDatabase(INDEX)) || (await newestDatabase(FALLBACK_INDEX))
+  if (!found) {
     console.log('SKIP no local index database')
     return
   }
-  if (!dbFile) {
-    console.log('SKIP no local index database')
-    return
-  }
+  const dbFile = found.name
 
   if (!ROOT) { console.log('SKIP no test root (set DSH_CODE_VIEW_TEST_ROOT)'); return }
   const dir = await fs.mkdtemp(join(tmpdir(), 'code-view-tools-'))
   for (const suffix of ['', '-wal', '-shm']) {
-    const source = join(INDEX, dbFile + suffix)
+    const source = join(found.dir, dbFile + suffix)
     try { await fs.copyFile(source, join(dir, dbFile + suffix)) } catch { /* optional */ }
   }
   const db = new DatabaseSync(join(dir, dbFile))
@@ -55,7 +60,7 @@ async function main() {
   const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
   const disposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot: async () => session, getRoots: () => [ROOT], log: () => {} })
 
-  const expected = ['code_status', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_diff', 'code_context']
+  const expected = ['code_status', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
   const call = async (name, args, exec = {}) => {
@@ -70,7 +75,10 @@ async function main() {
   if (!status.ok) throw new Error('status not ready')
   if (!String(status.text).includes('workspace:')) throw new Error('status did not report session workspace')
 
-  const search = await call('code_search', { query: 'CustomBiConfig', limit: 5 })
+  // Pick a symbol from the index instead of naming project classes in the repo.
+  const seed = db.prepare('SELECT name FROM types ORDER BY id LIMIT 1').get()
+  if (!seed) throw new Error('index has no types')
+  const search = await call('code_search', { query: seed.name, limit: 5 })
   if (!search.items.length) throw new Error('search returned nothing')
 
   const file = search.items[0].path
@@ -85,6 +93,55 @@ async function main() {
 
   const context = await call('code_context', { path: file, line: read.startLine, budget: 8000 })
   if (!context.sections || context.sections.length === 0) throw new Error('context returned no sections')
+
+  // A direct call edge from the index: the path tool must walk it.
+  const edge = db.prepare(`
+    SELECT fo.fqn AS from_type, c.from_member AS from_member, too.fqn AS to_type, c.name AS name
+    FROM calls c
+    JOIN owners fo ON fo.id = c.from_owner
+    JOIN owners too ON too.id = c.to_owner
+    WHERE c.kind = 'call' AND c.from_member <> ''
+      AND EXISTS (SELECT 1 FROM types t JOIN members m ON m.type_id = t.id WHERE t.fqn = too.fqn AND m.name = c.name)
+    LIMIT 1
+  `).get()
+  if (edge) {
+    const path = await call('code_path', { from: edge.from_type + '#' + edge.from_member, to: edge.to_type + '#' + edge.name })
+    if (!path.ok) throw new Error('code_path did not find a direct call edge: ' + path.text)
+    if (path.hops < 1) throw new Error('code_path returned no hops')
+  }
+
+  // Callers/callees come from the index now, so they must work without a JDK.
+  const called = db.prepare(`
+    SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
+    FROM members m JOIN types t ON t.id = m.type_id JOIN files f ON f.id = m.file_id
+    WHERE m.kind = 'method' AND t.fqn <> '' AND m.name <> ''
+      AND EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.to_owner = o.id WHERE o.fqn = t.fqn AND c.name = m.name)
+    LIMIT 1
+  `).get()
+  if (called) {
+    const callers = await call('code_nav', { action: 'callers', path: called.path, line: called.line, column: 1, limit: 20 })
+    if (!callers.locations.length) throw new Error('callers returned nothing for ' + called.fqn + '.' + called.name)
+    if (callers.engine !== 'index') throw new Error('callers did not use the index: ' + callers.engine)
+  }
+  const caller = db.prepare(`
+    SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
+    FROM members m JOIN types t ON t.id = m.type_id JOIN files f ON f.id = m.file_id
+    WHERE m.kind = 'method' AND t.fqn <> '' AND m.name <> ''
+      AND EXISTS (
+        SELECT 1 FROM types t2
+        JOIN members m2 ON m2.type_id = t2.id
+        JOIN owners o2 ON o2.fqn = t2.fqn
+        JOIN calls c ON c.to_owner = o2.id AND c.name = m2.name
+        JOIN owners o3 ON o3.id = c.from_owner
+        WHERE o3.fqn = t.fqn AND c.from_member = m.name
+      )
+    LIMIT 1
+  `).get()
+  if (caller) {
+    const callees = await call('code_nav', { action: 'callees', path: caller.path, line: caller.line, column: 1, limit: 20 })
+    if (!callees.locations.length) throw new Error('callees returned nothing for ' + caller.fqn + '.' + caller.name)
+    if (callees.engine !== 'index') throw new Error('callees did not use the index: ' + callees.engine)
+  }
 
   const diff = await call('code_diff', {})
   if (!diff.text) throw new Error('diff returned nothing')

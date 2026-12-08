@@ -17,6 +17,7 @@
 | `code_outline` | 查看文件的类型/方法/字段 | 带行号的骨架 |
 | `code_read` | 读取一个符号或有限行区间 | 带行号的代码片段 |
 | `code_nav` | 定义 / 引用 / 实现 / 调用者 / 被调用 / 类型层次 | 位置与使用统计 |
+| `code_path` | 两个方法之间的最短调用链 | 逐跳的方法位置与调用点 |
 | `code_diff` | 查看工作区改动 | 变更文件列表或统一 diff |
 | `code_context` | 组装带预算的上下文包 | 目标方法体、类型头、imports、Mapper、测试 |
 
@@ -26,7 +27,7 @@
 
 - **找定义** → `code_search`（symbol）或 `code_nav`（definition），不要先 grep。
 - **读一个方法** → 先 `code_outline`，再 `code_read`；默认不要读整个 Java 文件。
-- **解释调用流程** → `code_context`（可配合 `code_nav` 的 callers/callees）。
+- **解释调用流程** → `code_context`（可配合 `code_nav` 的 callers/callees），或直接用 `code_path` 拿整条链。
 - **审查改动** → 先 `code_diff`，再对变更符号 `code_read`。
 - **非 Java 文件、任意精确行区间、跨文件正则** → 仍用 `read` / `grep`。
 
@@ -46,6 +47,13 @@ code_read { path: ".../OrderService.java", symbol: "createOrder", maxLines: 120 
 code_search { query: "/orders", kind: "endpoint" }
 code_context { path: ".../OrderController.java", symbol: "create", budget: 12000 }
 code_nav { action: "callees", path: "...", line: 42 }
+```
+
+追踪一条调用链：
+
+```text
+code_path { from: "OrderController.create", to: "OrderRepository.insert" }
+code_path { from: "src/main/java/OrderController.java:42", to: "OrderService" }
 ```
 
 审查改动：
@@ -88,6 +96,8 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 - `code_context`：默认约 14,000 字符，最多 40,000；传 `include: ['precise']`
   可改用 javac 引擎解析 callers。
 - `code_context` 默认自动装配 callees/callers（索引）；首次 callers 会触发一次引用扫描（约 20–70 ms），只需 callees 时传 `include: ['callees']`。
+- `code_nav` 的 callers/callees 现在走索引（毫秒级，不需要 JDK）；索引无法解析的位置才回退到编译器引擎，返回里的 `engine` 字段标明来源。
+- `code_path` 默认最多 7 跳、250 个节点、每个节点展开 10 条边，避免枢纽方法把搜索放大。
 - 所有截断结果都会标记 `truncated`，并在适用时给出 `next`。
 - 索引仍在构建时，工具返回 `reason: "index-not-ready"`，稍后重试。
 
@@ -147,6 +157,7 @@ navigation, while keeping exact line reads available.
 | `code_outline` | See a file's types/methods/fields | Skeleton with line numbers |
 | `code_read` | Read one symbol body or a bounded range | Line-numbered snippet |
 | `code_nav` | Definition / references / implementations / callers / callees / type hierarchy | Locations and usage counts |
+| `code_path` | Shortest call chain between two methods | Hop-by-hop locations and call sites |
 | `code_diff` | Review working-tree changes | Changed files or unified diff |
 | `code_context` | Assemble a budgeted context pack | Target body, type header, imports, mapper, tests |
 
@@ -156,7 +167,7 @@ All tools are read-only. They prefer the session workspace (when it contains a `
 
 - **Find a definition** → `code_search` (symbol) or `code_nav` (definition), not grep.
 - **Read a method** → `code_outline` first, then `code_read`; do not read a whole Java file by default.
-- **Explain a call flow** → `code_context` (optionally with `code_nav` callers/callees).
+- **Explain a call flow** → `code_context` (optionally with `code_nav` callers/callees), or `code_path` for the whole chain in one call.
 - **Review edits** → `code_diff` first, then `code_read` on the changed symbols.
 - **Non-Java files, exact arbitrary ranges, or regex over many files** → `read` / `grep`.
 
@@ -176,6 +187,13 @@ Trace an endpoint:
 code_search { query: "/orders", kind: "endpoint" }
 code_context { path: ".../OrderController.java", symbol: "create", budget: 12000 }
 code_nav { action: "callees", path: "...", line: 42 }
+```
+
+Trace a call chain:
+
+```text
+code_path { from: "OrderController.create", to: "OrderRepository.insert" }
+code_path { from: "src/main/java/OrderController.java:42", to: "OrderService" }
 ```
 
 Review changes:
@@ -218,10 +236,14 @@ blocks the call and fires at most once per agent per ten minutes. Disable with
 
 - `code_search`: default 20 results, max 80.
 - `code_read`: default 120 lines, max 400.
-- `code_context`: default ~14,000 characters, max 40,000; add `include: ['precise']`
-  to resolve callers with the javac engine instead of the index.
+- `code_context`: default ~14,000 characters, max 40,000; add `include: ['precise']` to resolve callers with the javac engine instead of the index.
 - `code_context` adds callees/callers from the index by default (pass `include` to
   choose sections; `include: ['callees']` skips the first-call reference scan).
+- `code_nav` callers/callees use the index (milliseconds, no JDK); the compiler
+  engine is only a fallback for positions the index cannot resolve, and the
+  `engine` field reports which one answered.
+- `code_path` is bounded to 7 hops, 250 expanded nodes and 10 edges per node by
+  default, so a hub method cannot blow up the search.
 - Every truncated result sets `truncated` and provides `next` where applicable.
 - If the index is still building, tools return `reason: "index-not-ready"`; retry.
 
@@ -234,8 +256,8 @@ Use them to compare a task with the `read` + `grep` baseline.
 
 - Read-only: no file writes, no command execution, no network.
 - Paths must resolve inside the selected project root.
-- Callers/callees use the optional javac engine; when it is unavailable the tool
-  reports `engine-unavailable` rather than guessing.
+- Callers/callees answer from the index first; the optional javac engine is a
+  fallback, so the tools still work without a JDK.
 
 ### Baseline
 

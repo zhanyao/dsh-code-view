@@ -166,6 +166,27 @@ export function createQuery({ store, log }) {
     membersSearch: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.signature AS signature, m.line AS line, m.col AS col,
       f.path AS path, t.fqn AS fqn FROM members m JOIN files f ON f.id = m.file_id JOIN types t ON t.id = m.type_id
       WHERE m.name LIKE ? AND (? = '' OR t.fqn LIKE ? OR t.name LIKE ?) LIMIT 30`),
+    callsFrom: db.prepare(`SELECT c.name AS name, c.arity AS arity, c.kind AS kind, o.fqn AS to_type,
+      c.to_simple AS to_simple, c.line AS line, c.col AS col, f.path AS path
+      FROM calls c JOIN files f ON f.id = c.file_id LEFT JOIN owners o ON o.id = c.to_owner
+      WHERE c.from_owner = ? AND c.from_member = ? LIMIT 600`),
+    callsTo: db.prepare(`SELECT c.name AS name, c.arity AS arity, c.kind AS kind, o.fqn AS from_type,
+      c.from_member AS from_member, c.line AS line, c.col AS col, f.path AS path
+      FROM calls c JOIN files f ON f.id = c.file_id JOIN owners o ON o.id = c.from_owner
+      WHERE c.to_owner = ? AND c.name = ? LIMIT 1200`),
+    callsToType: db.prepare(`SELECT c.name AS name, c.arity AS arity, c.kind AS kind, o.fqn AS from_type,
+      c.from_member AS from_member, c.line AS line, c.col AS col, f.path AS path
+      FROM calls c JOIN files f ON f.id = c.file_id JOIN owners o ON o.id = c.from_owner
+      WHERE c.to_owner = ? LIMIT 1200`),
+    ownerId: db.prepare('SELECT id FROM owners WHERE fqn = ?'),
+    memberOfType: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.col AS col, m.arity AS arity,
+      m.signature AS signature, f.path AS path FROM members m JOIN files f ON f.id = m.file_id
+      JOIN types t ON t.id = m.type_id WHERE t.fqn = ? AND m.name = ? LIMIT 20`),
+    memberAtLine: db.prepare(`SELECT m.name AS name, m.line AS line, t.fqn AS fqn FROM members m
+      JOIN files f ON f.id = m.file_id JOIN types t ON t.id = m.type_id
+      WHERE f.path = ? AND m.line <= ? ORDER BY m.kind = 'method' DESC, m.line DESC LIMIT 1`),
+    membersOfTypeAll: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.arity AS arity
+      FROM members m JOIN types t ON t.id = m.type_id WHERE t.fqn = ? LIMIT 80`),
   }
 
   async function loadFile(path) {
@@ -1251,6 +1272,274 @@ export function createQuery({ store, log }) {
     return result
   }
 
+  // ---- call graph --------------------------------------------------------
+  //
+  // Call sites are recorded by the parser (index time) with a resolved owner
+  // FQN when the receiver is a field/static/imported type, and a simple name
+  // otherwise. Path queries walk those edges breadth first; a target counts as
+  // resolved when the index actually has a member with that name on the type
+  // (or on one of its project supertypes).
+
+  function lastSegment(value) {
+    const text = String(value || '').replace(/<[^<>]*>/g, '').trim()
+    const index = text.lastIndexOf('.')
+    return index >= 0 ? text.slice(index + 1) : text
+  }
+
+  function memberRowsOf(type, name, seen = new Set(), depth = 0) {
+    if (!type || depth > 3 || seen.has(type)) return []
+    seen.add(type)
+    const direct = statements.memberOfType.all(type, name)
+    if (direct.length > 0) {
+      return direct.map(row => ({ path: row.path, line: row.line, arity: row.arity, kind: row.kind }))
+    }
+    const row = statements.typeByFqn.all(type)[0]
+    if (!row) return []
+    const results = []
+    for (const raw of [...String(row.extends || '').split(','), ...String(row.implements || '').split(',')]) {
+      const parent = lastSegment(raw)
+      if (!parent) continue
+      for (const candidate of statements.typesByName.all(parent).slice(0, 2)) {
+        results.push(...memberRowsOf(candidate.fqn, name, seen, depth + 1))
+      }
+    }
+    return results
+  }
+
+  const CALL_CACHE = new Map()
+  const ownerIdCache = new Map()
+
+  function ownerIdOf(fqn) {
+    if (!fqn) return -1
+    const cached = ownerIdCache.get(fqn)
+    if (cached !== undefined) return cached
+    const row = statements.ownerId.all(fqn)[0]
+    const id = row ? Number(row.id) : -1
+    if (ownerIdCache.size > 40_000) ownerIdCache.clear()
+    ownerIdCache.set(fqn, id)
+    return id
+  }
+
+  function callTargets(call) {
+    const cacheKey = String(call.to_type || '') + '|' + String(call.to_simple || '') + '|' + call.name
+    if (CALL_CACHE.has(cacheKey)) return CALL_CACHE.get(cacheKey)
+    const results = []
+    const seenTypes = new Set()
+    const collect = (type) => {
+      if (!type || seenTypes.has(type)) return
+      seenTypes.add(type)
+      for (const row of memberRowsOf(type, call.name)) {
+        results.push({ type, member: call.name, path: row.path, line: row.line, arity: row.arity })
+      }
+    }
+    if (call.to_type) collect(call.to_type)
+    if (results.length === 0 && call.to_simple) {
+      const candidates = statements.typesByName.all(call.to_simple)
+      if (candidates.length === 1) collect(candidates[0].fqn)
+      else {
+        const withMember = candidates.filter(row => memberRowsOf(row.fqn, call.name).length > 0)
+        if (withMember.length === 1) collect(withMember[0].fqn)
+      }
+    }
+    if (CALL_CACHE.size > 4000) CALL_CACHE.clear()
+    CALL_CACHE.set(cacheKey, results)
+    return results
+  }
+
+  function nodeKey(type, member) {
+    return String(type || '') + '#' + String(member || '')
+  }
+
+  function bareNode(node) {
+    return { type: node.type, member: node.member, path: node.path || '', line: node.line || 1, arity: node.arity ?? null }
+  }
+
+  /**
+   * Shortest call chain between two methods (or into a type when the target
+   * has no member). Breadth first over indexed call edges; bounded in depth,
+   * node count and per-node fan-out so a hub method cannot explode the query.
+   */
+  async function callPath({ from, to, maxDepth = 7, maxNodes = 250, maxFanout = 10 }) {
+    const start = from && from.type ? from : null
+    const goal = to && to.type ? to : null
+    if (!start || !goal) return { ok: false, reason: 'unresolved', nodes: [], edges: [] }
+
+    const sameNode = start.member && goal.member && start.type === goal.type && start.member === goal.member
+    if (sameNode) {
+      return { ok: true, hops: 0, nodes: [bareNode({ ...start, member: start.member })], edges: [] }
+    }
+
+    const isGoal = node => node.type === goal.type && (!goal.member || node.member === goal.member)
+    const startNodes = start.member
+      ? [{ type: start.type, member: start.member, path: start.path, line: start.line, arity: start.arity ?? null }]
+      : statements.membersOfTypeAll.all(start.type).slice(0, 40)
+        .map(row => ({ type: start.type, member: row.name, path: start.path, line: row.line, arity: row.arity ?? null }))
+    if (startNodes.length === 0) return { ok: false, reason: 'unknown-symbol', nodes: [], edges: [] }
+
+    const depthLimit = Math.max(1, Math.min(12, Number(maxDepth) || 8))
+    const nodeLimit = Math.max(20, Math.min(2000, Number(maxNodes) || 400))
+    const fanout = Math.max(2, Math.min(40, Number(maxFanout) || 12))
+    const queue = startNodes.map(node => [node])
+    const visited = new Set(startNodes.map(node => nodeKey(node.type, node.member)))
+    let expansions = 0
+    while (queue.length > 0 && expansions < nodeLimit) {
+      const path = queue.shift()
+      const current = path[path.length - 1]
+      if (path.length > 1 && isGoal(current)) {
+        return {
+          ok: true,
+          hops: path.length - 1,
+          nodes: path.map(bareNode),
+          edges: path.slice(1).map(node => node.via),
+          truncated: false,
+        }
+      }
+      if (path.length - 1 >= depthLimit) continue
+      expansions += 1
+      const queued = new Set()
+      let pushed = 0
+      for (const call of statements.callsFrom.all(ownerIdOf(current.type), current.member)) {
+        for (const target of callTargets(call)) {
+          const key = nodeKey(target.type, target.member)
+          if (visited.has(key) || queued.has(key)) continue
+          queued.add(key)
+          visited.add(key)
+          queue.push([...path, { ...target, via: { path: call.path, line: call.line, col: call.col } }])
+          pushed += 1
+          if (pushed >= fanout) break
+        }
+        if (pushed >= fanout) break
+      }
+    }
+    return { ok: false, reason: 'no-path', hops: 0, nodes: [], edges: [], truncated: queue.length > 0 }
+  }
+
+  /** The method (or type) that owns a file position, tolerant of coarse columns. */
+  async function symbolAt(path, line, column) {
+    try {
+      const resolved = await definition({ path, line, column })
+      const location = (resolved.locations || [])[0]
+      if (location && location.kind === 'method' && location.container) {
+        return { symbol: location.name || '', type: location.container, member: location.name || '' }
+      }
+      if (location && ['type', 'interface', 'enum', 'record'].includes(location.kind)) {
+        return { symbol: location.name || '', type: location.signature || location.name || '', member: '' }
+      }
+    } catch { /* fall through to the line lookup */ }
+    try {
+      const row = statements.memberAtLine.get(path, Number(line) || 1)
+      if (row) return { symbol: row.name, type: row.fqn, member: row.name }
+    } catch { /* no member at that line */ }
+    return { symbol: '', type: '', member: '' }
+  }
+
+  /** Index-based callers of the method at a position (no JDK required). */
+  async function callersOf({ path, line, column, limit = 200 }) {
+    const max = Math.max(1, Math.min(500, Number(limit) || 200))
+    const { symbol, type, member } = await symbolAt(path, line, column)
+    if (!type) return { symbol, type: '', member: '', locations: [] }
+    const rows = member
+      ? statements.callsTo.all(ownerIdOf(type), member)
+      : statements.callsToType.all(ownerIdOf(type))
+    const locations = []
+    const seen = new Set()
+    for (const row of rows) {
+      if (locations.length >= max) break
+      const key = row.from_type + '#' + row.from_member + ':' + row.line
+      if (seen.has(key)) continue
+      seen.add(key)
+      locations.push({
+        path: row.path, line: row.line, col: row.col || 1, name: row.from_member,
+        kind: 'caller', container: row.from_type,
+      })
+    }
+    return { symbol, type, member, locations }
+  }
+
+  /** Index-based callees of the method at a position (no JDK required). */
+  async function calleesOf({ path, line, column, limit = 200 }) {
+    const max = Math.max(1, Math.min(500, Number(limit) || 200))
+    const { symbol, type, member } = await symbolAt(path, line, column)
+    if (!type || !member) return { symbol, type, member, locations: [] }
+    const locations = []
+    const seen = new Set()
+    for (const row of statements.callsFrom.all(ownerIdOf(type), member)) {
+      if (locations.length >= max) break
+      for (const target of callTargets(row)) {
+        if (locations.length >= max) break
+        const key = target.type + '#' + target.member
+        if (seen.has(key)) continue
+        seen.add(key)
+        locations.push({
+          path: target.path, line: target.line, col: 1, name: target.member,
+          kind: 'callee', container: target.type, via: { path: row.path, line: row.line },
+        })
+      }
+    }
+    return { symbol, type, member, locations }
+  }
+
+  function findTypeRow(text) {
+    const clean = String(text || '').trim()
+    if (!clean) return null
+    const direct = statements.typeByFqn.all(clean)[0]
+    if (direct) return direct
+    const rows = statements.typesByName.all(lastSegment(clean))
+    if (rows.length === 0) return null
+    if (rows.length === 1) return rows[0]
+    return rows.find(row => row.fqn === clean || row.fqn.endsWith('.' + clean)) || null
+  }
+
+  /**
+   * Resolve an agent-friendly symbol reference:
+   *   `src/main/java/Foo.java:42`  positional
+   *   `com.acme.Foo#bar` / `Foo.bar`  type + member
+   *   `Foo` / `com.acme.Foo`  type only
+   */
+  async function resolveSymbolRef(ref) {
+    const text = String(ref || '').trim()
+    if (!text) return null
+    const positional = /^(.*\.java):(\d+)(?::(\d+))?$/i.exec(text)
+    if (positional) {
+      const path = positional[1]
+      const line = Number(positional[2])
+      const column = Number(positional[3] || 1)
+      try {
+        const result = await definition({ path, line, column })
+        const location = (result.locations || [])[0]
+        if (location) {
+          const isType = ['type', 'interface', 'enum', 'record', 'annotation'].includes(location.kind)
+          return {
+            type: isType ? (location.signature || location.name) : (location.container || location.name),
+            member: isType ? '' : location.name,
+            path: location.path || path,
+            line: location.line || line,
+            kind: location.kind,
+            ref: text,
+          }
+        }
+      } catch { /* fall through to the name form */ }
+      return null
+    }
+    const dotted = /^([\w.$]+)[.#]([A-Za-z_$][\w$]*)$/.exec(text)
+    if (dotted && /^[a-z]/.test(dotted[2])) {
+      const row = findTypeRow(dotted[1])
+      if (!row) return null
+      const members = statements.memberOfType.all(row.fqn, dotted[2])
+      return {
+        type: row.fqn,
+        member: dotted[2],
+        path: members[0] ? members[0].path : row.path,
+        line: members[0] ? members[0].line : row.line,
+        kind: 'method',
+        ref: text,
+      }
+    }
+    const row = findTypeRow(text)
+    if (!row) return null
+    return { type: row.fqn, member: '', path: row.path, line: row.line, kind: row.kind, ref: text }
+  }
+
   async function quickOpen({ query = '', limit = 50 }) {
     const rows = statements.quickOpen.all('%' + query + '%')
     const needle = query.toLowerCase()
@@ -1292,5 +1581,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf }
 }

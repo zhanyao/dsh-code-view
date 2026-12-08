@@ -15,8 +15,74 @@ const MODIFIERS = new Set([
 
 const TYPE_KEYWORDS = new Set(['class', 'interface', 'enum', 'record'])
 
+const PRIMITIVES = new Set(['boolean', 'byte', 'char', 'short', 'int', 'long', 'float', 'double', 'void', 'var'])
+
+/** `List<String>[]` -> `List`. Duplicated in the query layer on purpose (no shared module). */
+function stripTypeText(value) {
+  let text = String(value || '')
+  text = text.replace(/<[^<>]*>/g, '')
+  text = text.replace(/\[\s*\]/g, '')
+  text = text.replace(/^\?+\s*(extends|super)\s+/, '')
+  return text.trim()
+}
+
+function simpleTypeText(value) {
+  const text = stripTypeText(value)
+  const index = text.lastIndexOf('.')
+  return index >= 0 ? text.slice(index + 1) : text
+}
+
 function isIdent(token) {
   return token && token.t === 'id'
+}
+
+/** Number of top-level arguments of the call whose `(` sits at openIndex. */
+function arityAt(tokens, openIndex) {
+  let depth = 0
+  let commas = 0
+  let empty = true
+  for (let i = openIndex; i < tokens.length; i += 1) {
+    const value = tokens[i].v
+    if (value === '(' || value === '[' || value === '{') depth += 1
+    else if (value === ')' || value === ']' || value === '}') {
+      depth -= 1
+      if (depth === 0) break
+      continue
+    } else if (depth === 1 && i > openIndex) {
+      if (value === ',') commas += 1
+      else empty = false
+    }
+  }
+  return empty ? 0 : commas + 1
+}
+
+/**
+ * `Type name` / `List<Foo> name` at index i inside a method body.
+ * Returns the declared name and the declared type text, or null.
+ */
+function localDeclarationAt(tokens, i, end) {
+  let j = i + 1
+  if (j < end && tokens[j].v === '<') {
+    let depth = 0
+    while (j < end) {
+      if (tokens[j].v === '<') depth += 1
+      else if (tokens[j].v === '>') {
+        depth -= 1
+        j += 1
+        if (depth <= 0) break
+        continue
+      }
+      j += 1
+    }
+  }
+  if (j >= end) return null
+  const nameToken = tokens[j]
+  if (!isIdent(nameToken)) return null
+  const after = tokens[j + 1]
+  if (!after || !/^(=|\;|,|:|\)|\]|\{)$/.test(after.v)) return null
+  const typeToken = tokens[i]
+  if (typeToken.t === 'kw' && !PRIMITIVES.has(typeToken.v)) return null
+  return { name: nameToken.v, type: typeToken.v, next: j }
 }
 
 /** Join tokens into a readable type/signature string. */
@@ -122,11 +188,10 @@ function findMatching(tokens, index, open, close) {
  */
 export function parseJava(text) {
   const tokens = lex(text)
-  const result = { package: '', imports: [], types: [], members: [] }
+  const result = { package: '', imports: [], types: [], members: [], calls: [] }
   const typeStack = []
   let i = 0
   let depth = 0
-  let methodDepth = null
   let pendingDoc = ''
   let index = 0
 
@@ -143,16 +208,6 @@ export function parseJava(text) {
 
   while (i < tokens.length) {
     const token = tokens[i]
-
-    if (methodDepth !== null) {
-      if (token.v === '{') depth += 1
-      else if (token.v === '}') {
-        depth -= 1
-        if (depth < methodDepth) methodDepth = null
-      }
-      i += 1
-      continue
-    }
 
     if (token.t === 'doc') { pendingDoc = docSummary(token.v); i += 1; continue }
     if (token.t === 'cmt') { i += 1; continue }
@@ -229,8 +284,15 @@ export function parseJava(text) {
       attach(member)
       pendingDoc = member.doc ? '' : ''
       if (member.kind === 'method' && member.hasBody) {
-        depth += 1
-        methodDepth = depth
+        // Scan the body instead of skipping it: call sites and local variable
+        // types are what turn the declaration index into a call graph.
+        const bodyStart = member.next - 1
+        const bodyEnd = findMatching(tokens, bodyStart, '{', '}')
+        if (bodyEnd > bodyStart) {
+          scanBody(tokens, bodyStart + 1, bodyEnd, { type: owner && owner.type, method: member }, result)
+          i = bodyEnd + 1
+          continue
+        }
       }
       i = member.next
       continue
@@ -239,7 +301,153 @@ export function parseJava(text) {
     i += 1
   }
 
+  resolveCalls(result)
   return result
+}
+
+/**
+ * Walk a method body (token range) and record call sites plus the local
+ * variable types needed to guess a receiver type. Purely lexical, so it stays
+ * cheap on a 10k-file repository.
+ */
+function scanBody(tokens, start, end, caller, result) {
+  const type = caller.type
+  const method = caller.method
+  const fields = new Map()
+  if (type && Array.isArray(type.members)) {
+    for (const member of type.members) {
+      if (member.kind === 'field' || member.kind === 'enumconst') fields.set(member.name, member.type || '')
+    }
+  }
+  const locals = new Map()
+  for (const param of method.params || []) {
+    if (param && param.name) locals.set(param.name, { type: param.type, line: 0 })
+  }
+
+  const hintOf = (receiver) => {
+    if (!receiver) return ''
+    if (/^[A-Z]/.test(receiver)) return receiver
+    const field = fields.get(receiver)
+    if (field) return field
+    const local = locals.get(receiver)
+    if (local) return local.type
+    return ''
+  }
+
+  for (let i = start; i < end; i += 1) {
+    const token = tokens[i]
+    if (token.t !== 'id') continue
+    const prev = tokens[i - 1]
+    const next = tokens[i + 1]
+
+    // `Type name` / `List<Foo> name`: remember the local's declared type.
+    if (next && next.t === 'id' && (!prev || (prev.v !== '.' && prev.v !== '@'))) {
+      const declaration = localDeclarationAt(tokens, i, end)
+      if (declaration) {
+        locals.set(declaration.name, { type: declaration.type, line: token.line })
+        continue
+      }
+    }
+
+    if (prev && prev.v === '@') continue
+
+    let open = -1
+    let kind = 'call'
+    if (next && next.v === '(') {
+      open = i + 1
+    } else if (prev && prev.v === 'new' && next && next.v === '<') {
+      // `new ArrayList<>(...)`
+      const close = findMatching(tokens, i + 1, '<', '>')
+      if (close > 0 && tokens[close + 1] && tokens[close + 1].v === '(') {
+        open = close + 1
+        kind = 'new'
+      }
+    }
+    if (open < 0) continue
+    if (kind === 'call' && prev && prev.v === 'new') kind = 'new'
+
+    const close = findMatching(tokens, open, '(', ')')
+    if (close < 0) continue
+    // A body brace right after the parameter list means a declaration (e.g. an
+    // anonymous class), never an invocation.
+    if (tokens[close + 1] && tokens[close + 1].v === '{') continue
+
+    let receiver = ''
+    if (prev && prev.v === '.') {
+      const before = tokens[i - 2]
+      if (before && before.t === 'id') receiver = before.v
+      else if (before && (before.v === 'this' || before.v === 'super')) receiver = before.v
+      // chained calls (`a.b().c()`, `Optional.of(x).map(...)`) stay unresolved
+      else if (before) receiver = '?'
+    }
+
+    result.calls.push({
+      fromType: type ? type.fqn : '',
+      fromMember: method.name,
+      fromLine: method.line,
+      fromArity: method.arity === undefined ? null : method.arity,
+      name: token.v,
+      arity: arityAt(tokens, open),
+      kind,
+      line: token.line,
+      col: token.col,
+      receiver,
+      hint: hintOf(receiver),
+    })
+  }
+}
+
+/**
+ * Second pass over the recorded call sites: turn receiver hints and imports
+ * into owner FQNs. Unresolvable receivers keep an empty type plus the simple
+ * name, which the query layer can still match when it is unambiguous.
+ */
+function resolveCalls(result) {
+  if (!Array.isArray(result.calls) || result.calls.length === 0) return
+  const imports = new Map()
+  const staticImports = new Map()
+  for (const imported of result.imports || []) {
+    const target = String(imported.target || '').replace(/\.\*$/, '')
+    const simple = target.split('.').pop()
+    if (imported.isStatic) {
+      if (!imported.wild) staticImports.set(simple, target.split('.').slice(0, -1).join('.'))
+      continue
+    }
+    if (!imported.wild) imports.set(simple, target)
+  }
+  const packageName = result.package || ''
+  const typesBySimple = new Map()
+  for (const type of result.types || []) typesBySimple.set(type.name, type.fqn)
+
+  const resolve = (text) => {
+    const clean = simpleTypeText(text)
+    if (!clean) return ''
+    if (clean.includes('.')) return clean
+    if (imports.has(clean)) return imports.get(clean)
+    if (typesBySimple.has(clean)) return typesBySimple.get(clean)
+    // Same-package types are not imported; the guess is verified by the query
+    // layer, which ignores FQNs that do not exist in the index.
+    return packageName ? packageName + '.' + clean : clean
+  }
+
+  for (const call of result.calls) {
+    let toType = ''
+    if (call.receiver === '?') {
+      toType = ''
+    } else if (call.kind === 'new') {
+      toType = resolve(call.name)
+    } else if (call.receiver === '') {
+      toType = staticImports.get(call.name) || call.fromType
+    } else if (call.receiver === 'this' || call.receiver === 'super') {
+      toType = call.fromType
+    } else if (call.hint) {
+      toType = resolve(call.hint)
+    }
+    call.toType = toType || ''
+    call.toSimple = call.hint ? simpleTypeText(call.hint) : (toType ? toType.split('.').pop() : '')
+    delete call.receiver
+    delete call.hint
+  }
 }
 
 function parseTypeDecl(tokens, start, keyword, result, typeStack, depth, doc) {

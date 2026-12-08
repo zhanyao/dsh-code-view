@@ -33,15 +33,19 @@ non-indexed ranges, non-Java files, and regex over many files.
    imports, callees, callers, mapper/endpoint and related tests in one budgeted call.
 6. \`code_nav { action, path, line }\` — definition, references, implementations,
    callers, callees, supertypes/subtypes.
-7. \`code_diff\` — changed files or a unified diff before reading changed code.
+7. \`code_path { from, to }\` — shortest call chain between two methods, or the
+   chain that reaches a type. Accepts \`Type.method\` or \`File.java:line\`.
+8. \`code_diff\` — changed files or a unified diff before reading changed code.
 
 ## Rules
 
 - Do not read a whole Java file first; outline, then read the symbol.
 - Use \`code_context\` when explaining or changing a method: it assembles the call
   chain and related files within a character budget.
-- Treat \`callees\` / \`callers\` from context as index matches; use \`code_nav\`
-  when you need the precise compiler engine.
+- \`callers\` / \`callees\` come from the index (fast, no JDK); the compiler engine
+  is only a fallback for positions the index cannot resolve.
+- \`code_path\` answers "how does this reach that" in one call; reach for it
+  before grepping through intermediate classes.
 - Every result reports \`truncated\` and often \`next\`; continue only if needed.
 - All tools are read-only and root-scoped.
 `
