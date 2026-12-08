@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "代码查看",
-    "description": "IDEA 式布局的只读代码查看器：左侧项目树、右侧文件标签页，支持 Ctrl+Click 跳转，改代码即热更新。"
+    "description": "IDEA 风格 Java 代码阅读与导航插件：项目树、定义/引用/实现跳转、MyBatis、Spring 接口、Git diff、编辑保存，并把项目索引以只读工具提供给 DSH Agent。"
   }
 }

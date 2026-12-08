@@ -106,6 +106,7 @@ Measured with `test/agent-benchmark.mjs` on the haitun backend
 | locate a type | 754 | 980 | 0.77x | 1 vs 2 |
 | read one method | 887 | 132,865 | 0.01x | 1 vs 1 |
 | field references | 965 | 6,273 | 0.15x | 1 vs 2 |
-| context pack | 2,071 | 132,865 | 0.02x | 1 vs 1 |
+| context pack | 1,581 | 132,865 | 0.012x | 1 vs 1 |
 
+Tool latency with a warm index: locate 27 ms, read 4 ms, references 391 ms, context 15 ms.
 Run it with `node test/agent-benchmark.mjs`; values depend on the project.

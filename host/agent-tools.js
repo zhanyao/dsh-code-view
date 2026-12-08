@@ -474,14 +474,20 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
             if (!skip.has(match[1])) names.add(match[1])
           }
           const found = []
+          const nameList = [...names].slice(0, 20)
+          let rows = []
+          try { rows = active.query.symbolsByName ? active.query.symbolsByName(nameList, 80) : [] } catch { /* index fallback */ }
+          const byName = new Map()
+          for (const row of rows) {
+            const bucket = byName.get(row.name) || []
+            bucket.push(row)
+            byName.set(row.name, bucket)
+          }
           for (const name of names) {
             if (found.length >= 10) break
-            try {
-              const result = await active.query.everywhere({ query: name, limit: 12 })
-              const hit = (result.items || []).find(item => item.kind === 'method' && String(item.detail || '').includes(type.fqn))
-                || (result.items || []).find(item => item.kind === 'method')
-              if (hit) found.push({ name: hit.name, path: hit.path, line: hit.line, detail: hit.detail })
-            } catch { /* best effort */ }
+            const candidates = byName.get(name) || []
+            const hit = candidates.find(row => String(row.fqn || '').includes(type.fqn)) || candidates[0]
+            if (hit) found.push({ name: hit.name, path: hit.path, line: hit.line, detail: hit.signature || hit.kind })
           }
           if (found.length) {
             const text = found.map(item => `${item.name}  ${item.path}:${item.line}`).join('\n')

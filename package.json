@@ -3,7 +3,7 @@
   "version": "1.3.0",
   "private": true,
   "type": "module",
-  "description": "IDEA-style code viewer for DeepSeek Harness: project tree on the left, file tabs on the right, hot reload.",
+  "description": "IDEA-style Java code viewer and agent code-reading index for DeepSeek Harness: navigation, search, editing, Git diff, Spring endpoints, MyBatis, and read-only code tools.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

@@ -54,6 +54,22 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 插件把项目索引暴露给 DSH Agent（`code_status` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。插件还会安装用户级 skill（`$DSH_HOME/skills/dsh-code-view/SKILL.md`）提示 Agent 何时使用这些工具；用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
 
+## 性能基准
+
+在 haitun 后端（7,948 个 Java 文件）用 `test/agent-benchmark.mjs` 对比 `grep + read`：
+
+| 任务 | 工具 tokens | grep+read tokens | 比例 | 工具调用 |
+|---|---:|---:|---:|---:|
+| 定位类型 | 754 | 980 | 0.77x | 1 vs 2 |
+| 读一个方法 | 887 | 132,865 | 0.01x | 1 vs 1 |
+| 字段引用 | 965 | 6,273 | 0.15x | 1 vs 2 |
+| 上下文包 | 1,581 | 132,865 | 0.012x | 1 vs 1 |
+
+同一台机器、索引就绪时的工具耗时：
+
+- 定位 **27 ms**，读方法 **4 ms**，引用 **391 ms**，上下文包 **15 ms**
+- 本轮优化：上下文包 **273 → 15 ms**（callees 改为一次批量查询）；引用 **451 → 391 ms**（引用结果缓存 + 短 TTL 文本缓存）
+
 ## 快捷键
 
 | 动作 | 快捷键 |
@@ -212,6 +228,19 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 ### Agent tools
 
 The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. The plugin also installs a user-level skill (`$DSH_HOME/skills/dsh-code-view/SKILL.md`) telling agents when to use the tools. See [docs/AGENT.md](docs/AGENT.md).
+
+## Benchmarks
+
+On the haitun backend (7,948 Java files), `test/agent-benchmark.mjs` compares the tools with `grep + read`:
+
+| Task | Tool tokens | grep+read tokens | Ratio | Calls |
+|---|---:|---:|---:|---:|
+| Locate a type | 754 | 980 | 0.77x | 1 vs 2 |
+| Read one method | 887 | 132,865 | 0.01x | 1 vs 1 |
+| Field references | 965 | 6,273 | 0.15x | 1 vs 2 |
+| Context pack | 1,581 | 132,865 | 0.012x | 1 vs 1 |
+
+Tool latency with a warm index: locate **27 ms**, read **4 ms**, references **391 ms**, context **15 ms**. This round: context 273 → 15 ms (batched callee lookup) and references 451 → 391 ms (result cache + short-TTL text cache).
 
 ## Shortcuts
 

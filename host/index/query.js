@@ -16,17 +16,24 @@ const CACHE_LIMIT = 40
 const cache = new Map()
 const textCache = new Map()
 const TEXT_CACHE_LIMIT = 3000
+const TEXT_CACHE_FRESH_MS = 3000
 
 async function readTextCached(path) {
-  const stat = await fs.stat(path)
   const cached = textCache.get(path)
+  if (cached && Date.now() - (cached.checkedAt || 0) < TEXT_CACHE_FRESH_MS) {
+    textCache.delete(path)
+    textCache.set(path, cached)
+    return cached.text
+  }
+  const stat = await fs.stat(path)
   if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) {
+    cached.checkedAt = Date.now()
     textCache.delete(path)
     textCache.set(path, cached)
     return cached.text
   }
   const text = decode(await fs.readFile(path))
-  textCache.set(path, { mtime: stat.mtimeMs, size: stat.size, text })
+  textCache.set(path, { mtime: stat.mtimeMs, size: stat.size, text, checkedAt: Date.now() })
   if (textCache.size > TEXT_CACHE_LIMIT) {
     const oldest = textCache.keys().next().value
     if (oldest !== undefined) textCache.delete(oldest)
@@ -114,6 +121,8 @@ function countArgs(tokens, index) {
 
 export function createQuery({ store, log }) {
   const db = store.db
+  const refCache = new Map()
+  const REF_CACHE_TTL = 15000
   const statements = {
     typeByFqn: db.prepare('SELECT t.*, f.path AS path FROM types t JOIN files f ON f.id = t.file_id WHERE t.fqn = ? LIMIT 5'),
     typesByName: db.prepare('SELECT t.*, f.path AS path FROM types t JOIN files f ON f.id = t.file_id WHERE t.name = ? LIMIT 40'),
@@ -1100,6 +1109,11 @@ export function createQuery({ store, log }) {
   }
 
   async function references({ path, line, column, limit = 800 }) {
+    let indexedAt = ''
+    try { indexedAt = String(store.getMeta('indexedAt') || '') } catch { /* optional */ }
+    const cacheKey = [path, line, column, limit, indexedAt].join('|')
+    const cachedRefs = refCache.get(cacheKey)
+    if (cachedRefs && Date.now() - cachedRefs.at < REF_CACHE_TTL) return cachedRefs.result
     const file = await loadFile(path)
     const index = tokenIndexAt(file.tokens, line, column)
     if (index < 0) return { symbol: '', groups: [], truncated: false }
@@ -1171,7 +1185,13 @@ export function createQuery({ store, log }) {
         if (matches.length > 0) groups.push({ path: batch[k].path, name: basename(batch[k].path), matches })
       }
     }
-    return { symbol: baseName, kind: targetKind || 'symbol', counts, groups, truncated }
+    const result = { symbol: baseName, kind: targetKind || 'symbol', counts, groups, truncated }
+    refCache.set(cacheKey, { at: Date.now(), result })
+    if (refCache.size > 60) {
+      const oldest = refCache.keys().next().value
+      if (oldest !== undefined) refCache.delete(oldest)
+    }
+    return result
   }
 
   async function quickOpen({ query = '', limit = 50 }) {
@@ -1190,6 +1210,17 @@ export function createQuery({ store, log }) {
     return { files: scored.slice(0, limit) }
   }
 
+  function symbolsByName(names, limit = 40) {
+    const clean = [...new Set((names || []).filter(name => typeof name === 'string' && /^[A-Za-z_$][\w$]*$/.test(name)))].slice(0, 50)
+    if (clean.length === 0) return []
+    const placeholders = clean.map(() => '?').join(',')
+    try {
+      return db.prepare(`SELECT m.name AS name, m.kind AS kind, m.signature AS signature, m.line AS line, m.col AS col,
+        f.path AS path, t.fqn AS fqn FROM members m JOIN files f ON f.id = m.file_id JOIN types t ON t.id = m.type_id
+        WHERE m.name IN (${placeholders}) LIMIT ?`).all(...clean, Math.max(1, Math.min(200, Number(limit) || 40)))
+    } catch { return [] }
+  }
+
   async function symbols({ query = '', limit = 40 }) {
     const types = statements.symbols.all(query + '%')
     const members = statements.memberSymbols.all(query + '%')
@@ -1204,5 +1235,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, outline, hover, quickOpen, symbols, searchContent, status, loadFile }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, outline, hover, quickOpen, symbols, searchContent, status, loadFile }
 }
