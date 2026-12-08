@@ -349,9 +349,42 @@ export async function createApp({ ctx, config, version, dir }) {
     }
   }
   if (autoExportDocs) setTimeout(() => { void exportDocs() }, 3500)
+  const rootSessions = new Map()
+  const getSessionForRoot = async requested => {
+    let key
+    try { key = resolve(String(requested || '')) } catch { return null }
+    if (!key) return null
+    if (state.roots[0] && key.toLowerCase() === state.roots[0].toLowerCase()) return session
+    const cached = rootSessions.get(key)
+    if (cached) {
+      cached.at = Date.now()
+      return cached.session
+    }
+    let info
+    try { info = await fs.stat(key) } catch { return null }
+    if (!info.isDirectory()) return null
+    const markers = ['pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts']
+    let isProject = false
+    for (const marker of markers) {
+      try { await fs.stat(join(key, marker)); isProject = true; break } catch { /* next marker */ }
+    }
+    if (!isProject) return null
+    const created = await createSession({ roots: [key], exclude, indexDir: indexDirectory(config, [key]), log, pluginVersion })
+    if (!created) return null
+    try { created.builder.ensure() } catch { /* builder starts on its own */ }
+    rootSessions.set(key, { session: created, at: Date.now() })
+    while (rootSessions.size > 4) {
+      const oldest = [...rootSessions.entries()].filter(([path]) => path !== key).sort((a, b) => a[1].at - b[1].at)[0]
+      if (!oldest) break
+      rootSessions.delete(oldest[0])
+      try { oldest[1].session.dispose() } catch { /* best effort */ }
+    }
+    return created
+  }
+
   if (ctx.tools && typeof ctx.tools.register === 'function') {
     try {
-      const toolDisposers = registerAgentTools({ ctx, getSession: () => session, getRoots: () => state.roots, javac, findModuleRoot, log })
+      const toolDisposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot, getRoots: () => state.roots, javac, findModuleRoot, log })
       state.agentTools = Array.isArray(toolDisposers.names) ? toolDisposers.names : []
       for (const dispose of toolDisposers) {
         if (typeof dispose === 'function') disposers.push(dispose)
@@ -828,6 +861,10 @@ export async function createApp({ ctx, config, version, dir }) {
           // A route that never registered needs no teardown.
         }
       }
+      for (const entry of rootSessions.values()) {
+        try { entry.session.dispose() } catch { /* best effort */ }
+      }
+      rootSessions.clear()
       javac.dispose()
       if (session) session.dispose()
       session = null

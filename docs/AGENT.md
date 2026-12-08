@@ -20,7 +20,7 @@
 | `code_diff` | 查看工作区改动 | 变更文件列表或统一 diff |
 | `code_context` | 组装带预算的上下文包 | 目标方法体、类型头、imports、Mapper、测试 |
 
-所有工具只读，且限制在已选项目根目录内。
+所有工具只读。工具优先使用会话工作区（含 `pom.xml` / `build.gradle`）作为项目根；没有构建文件时回退到页面手动选择的根。
 
 ### 什么时候使用
 
@@ -145,7 +145,7 @@ navigation, while keeping exact line reads available.
 | `code_diff` | Review working-tree changes | Changed files or unified diff |
 | `code_context` | Assemble a budgeted context pack | Target body, type header, imports, mapper, tests |
 
-All tools are read-only and stay inside the selected project root.
+All tools are read-only. They prefer the session workspace (when it contains a `pom.xml` or `build.gradle`) as the project root and fall back to the manually selected root otherwise.
 
 ### When to use them
 

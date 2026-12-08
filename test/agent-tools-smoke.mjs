@@ -53,21 +53,22 @@ async function main() {
   const tools = new Map()
   const ctx = { tools: { register: definition => { tools.set(definition.name, definition); return () => tools.delete(definition.name) } } }
   const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
-  const disposers = registerAgentTools({ ctx, getSession: () => session, getRoots: () => [ROOT], log: () => {} })
+  const disposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot: async () => session, getRoots: () => [ROOT], log: () => {} })
 
   const expected = ['code_status', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
-  const call = async (name, args) => {
+  const call = async (name, args, exec = {}) => {
     const definition = tools.get(name)
-    const value = await definition.execute(args, { signal: new AbortController().signal })
+    const value = await definition.execute(args, { signal: new AbortController().signal, ...exec })
     if (!value || typeof value !== 'object') throw new Error(name + ' returned no object')
     if (!value.text && !value.ok) throw new Error(name + ' returned no text')
     return value
   }
 
-  const status = await call('code_status', {})
+  const status = await call('code_status', {}, { agent: { session: { header: { cwd: ROOT } } } })
   if (!status.ok) throw new Error('status not ready')
+  if (!String(status.text).includes('workspace:')) throw new Error('status did not report session workspace')
 
   const search = await call('code_search', { query: 'CustomBiConfig', limit: 5 })
   if (!search.items.length) throw new Error('search returned nothing')

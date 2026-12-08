@@ -52,7 +52,9 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 ### Agent 工具
 
-插件把项目索引暴露给 DSH Agent（`code_status` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。插件还会安装用户级 skill（`$DSH_HOME/skills/dsh-code-view/SKILL.md`）提示 Agent 何时使用这些工具；用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
+插件把项目索引暴露给 DSH Agent（`code_status` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。工具调用时优先使用**会话工作区**（含 `pom.xml` / `build.gradle` 时）作为项目根，没有构建文件则回退到页面手动选择的根；页面仍可手动切换目录。
+
+插件还会安装用户级 skill（`$DSH_HOME/skills/dsh-code-view/SKILL.md`）提示 Agent 何时使用这些工具；用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
 
 ## 性能基准
 
@@ -247,7 +249,9 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 
 ### Agent tools
 
-The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. The plugin also installs a user-level skill (`$DSH_HOME/skills/dsh-code-view/SKILL.md`) telling agents when to use the tools. See [docs/AGENT.md](docs/AGENT.md).
+The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. Tools prefer the **session workspace** as the project root when it contains `pom.xml` / `build.gradle`; otherwise they fall back to the manually selected root. The page can still switch directories manually.
+
+The plugin also installs a user-level skill (`$DSH_HOME/skills/dsh-code-view/SKILL.md`) telling agents when to use the tools. See [docs/AGENT.md](docs/AGENT.md).
 
 ## Benchmarks
 

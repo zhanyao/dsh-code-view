@@ -6,6 +6,7 @@
  * returns a compact, budgeted answer instead of whole files.
  */
 import { promises as fs } from 'node:fs'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gitDiff, gitStatus } from './git.js'
 
@@ -14,6 +15,8 @@ const MAX_SEARCH_LIMIT = 80
 const DEFAULT_READ_LINES = 120
 const MAX_READ_LINES = 400
 const DEFAULT_CONTEXT_CHARS = 14000
+
+const rootScope = new AsyncLocalStorage()
 
 const metrics = { calls: 0, errors: 0, ms: 0, bytes: 0, byTool: Object.create(null) }
 
@@ -117,17 +120,38 @@ function textForItems(items) {
   return items.map(item => `${item.kind.padEnd(7)} ${item.name}  ${item.detail ? '— ' + item.detail : ''}  (${item.path}:${item.line})`).join('\n')
 }
 
-export function registerAgentTools({ ctx, getSession, getRoots, javac, findModuleRoot, log }) {
+export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoots, javac, findModuleRoot, log }) {
   if (!ctx || !ctx.tools || typeof ctx.tools.register !== 'function') return []
 
   const disposers = []
   const names = []
   const contextCache = new Map()
-  const root = () => (getRoots ? getRoots()[0] : '') || ''
+  const root = () => rootScope.getStore() || ((getRoots ? getRoots()[0] : '') || '')
   const session = () => (getSession ? getSession() : null)
   const ready = () => {
     const active = session()
     if (!active || !active.query) fail('the code index is not ready; choose a project root first', 'no-root')
+    return active
+  }
+
+  function sessionCwd(exec) {
+    const cwd = exec && exec.agent && exec.agent.session && exec.agent.session.header && exec.agent.session.header.cwd
+    return typeof cwd === 'string' && isAbsolute(cwd) ? cwd : ''
+  }
+
+  async function activeFor(exec) {
+    const cwd = sessionCwd(exec)
+    if (cwd && typeof getSessionForRoot === 'function') {
+      try {
+        const scoped = await getSessionForRoot(cwd)
+        if (scoped && scoped.query) {
+          rootScope.enterWith(scoped.roots[0])
+          return scoped
+        }
+      } catch { /* fall back to the manually selected root */ }
+    }
+    const active = ready()
+    if (active.roots && active.roots[0]) rootScope.enterWith(active.roots[0])
     return active
   }
 
@@ -164,7 +188,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
     description: 'Report the code index root, readiness, size and tool metrics. Call this first when you are unsure whether the Java index is available.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     output,
-    async execute() {
+    async execute(args, exec) {
       const active = session()
       if (!active) {
         return { ok: false, reason: 'no-root', root: '', text: 'No project root is selected. Ask the user to open the Code tab and choose a directory.' }
@@ -173,6 +197,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       const stats = active.store && typeof active.store.stats === 'function' ? active.store.stats() : {}
       const text = [
         'root: ' + root(),
+        'workspace: ' + (sessionCwd(exec) || ''),
         'index: ' + (index.state || 'unknown') + ' ' + (index.done || 0) + '/' + (index.total || 0),
         'files: ' + (stats.files || 0) + '  types: ' + (stats.types || 0) + '  members: ' + (stats.members || 0),
         'metrics: ' + metrics.calls + ' calls, ' + metrics.errors + ' errors, ' + Math.round(metrics.ms / Math.max(1, metrics.calls)) + ' ms avg',
@@ -195,12 +220,12 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       additionalProperties: false,
     },
     output,
-    async execute(args) {
+    async execute(args, exec) {
       const term = String(args.query || '').trim()
       if (!term) fail('query is required')
       const limit = Math.max(1, Math.min(MAX_SEARCH_LIMIT, Number(args.limit) || DEFAULT_SEARCH_LIMIT))
       const kind = String(args.kind || 'all')
-      const active = ready()
+      const active = await activeFor(exec)
       const gate = indexGate(active)
       if (gate) return gate
       let items = []
@@ -238,8 +263,8 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       additionalProperties: false,
     },
     output,
-    async execute(args) {
-      const active = ready()
+    async execute(args, exec) {
+      const active = await activeFor(exec)
       const gate = indexGate(active)
       if (gate) return gate
       const file = withinRoot(root(), args.path)
@@ -273,8 +298,8 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       additionalProperties: false,
     },
     output,
-    async execute(args) {
-      const active = ready()
+    async execute(args, exec) {
+      const active = await activeFor(exec)
       const gate = indexGate(active)
       if (gate) return gate
       const file = withinRoot(root(), args.path)
@@ -322,8 +347,8 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       additionalProperties: false,
     },
     output,
-    async execute(args) {
-      const active = ready()
+    async execute(args, exec) {
+      const active = await activeFor(exec)
       const gate = indexGate(active)
       if (gate) return gate
       const file = withinRoot(root(), args.path)
@@ -385,8 +410,8 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       additionalProperties: false,
     },
     output,
-    async execute(args) {
-      const base = root()
+    async execute(args, exec) {
+      const base = sessionCwd(exec) || root()
       if (!base) fail('no project root is selected', 'no-root')
       const status = await gitStatus(base)
       if (!status.available) return { ok: false, reason: 'not-a-repository', text: 'The project is not a Git repository.' }
@@ -420,8 +445,8 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       additionalProperties: false,
     },
     output,
-    async execute(args) {
-      const active = ready()
+    async execute(args, exec) {
+      const active = await activeFor(exec)
       const gate = indexGate(active)
       if (gate) return gate
       const file = withinRoot(root(), args.path)
