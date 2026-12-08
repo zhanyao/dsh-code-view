@@ -224,6 +224,23 @@ export function createQuery({ store, log }) {
         AND NOT EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.to_owner = o.id WHERE o.fqn = t.fqn AND c.name = m.name)
         AND NOT EXISTS (SELECT 1 FROM members im JOIN types it ON it.id = im.type_id WHERE it.kind = 'interface' AND im.kind = 'method' AND im.name = m.name)
       LIMIT 400`),
+    annotationsByName: db.prepare(`SELECT a.name AS name, a.owner_type AS owner_type, a.owner_member AS owner_member,
+      a.member_kind AS member_kind, a.line AS line, f.path AS path
+      FROM annotations a JOIN files f ON f.id = a.file_id
+      WHERE a.name LIKE ? ORDER BY a.owner_type, a.line LIMIT 200`),
+    annotationCounts: db.prepare('SELECT name, COUNT(*) AS n FROM annotations GROUP BY name ORDER BY n DESC LIMIT 40'),
+    transactionalPrivate: db.prepare(`SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
+      FROM annotations a JOIN files f ON f.id = a.file_id JOIN types t ON t.fqn = a.owner_type
+      JOIN members m ON m.type_id = t.id AND m.name = a.owner_member AND m.kind = 'method'
+      WHERE a.name = 'Transactional' AND m.modifiers LIKE '%private%'
+      GROUP BY t.fqn, m.name LIMIT 200`),
+    transactionalSelfCall: db.prepare(`SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
+      FROM annotations a JOIN files f ON f.id = a.file_id JOIN types t ON t.fqn = a.owner_type
+      JOIN members m ON m.type_id = t.id AND m.name = a.owner_member AND m.kind = 'method'
+      WHERE a.name = 'Transactional' AND EXISTS (
+        SELECT 1 FROM owners o JOIN calls c ON c.from_owner = o.id
+        WHERE o.fqn = t.fqn AND c.to_owner = o.id AND c.name = m.name AND c.from_member <> m.name)
+      GROUP BY t.fqn, m.name LIMIT 200`),
     membersOfTypeAll: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.arity AS arity
       FROM members m JOIN types t ON t.id = m.type_id WHERE t.fqn = ? LIMIT 80`),
   }
@@ -1963,6 +1980,7 @@ export function createQuery({ store, log }) {
       methodPrefixes: topN(prefixCounts, max),
       responseWrappers: topN(wrappers, max),
       layers: topN(layerCounts, max),
+      annotations: topN(new Map(statements.annotationCounts.all().map(row => [row.name, Number(row.n || 0)])), Math.min(10, max)),
       controllerMapperCalls: { count: violations.length, examples: violations.slice(0, 3) },
       exceptions: topN(exceptionNames, Math.min(8, max)),
       tests: { files, tests, ratio: files ? Math.round((tests / files) * 1000) / 10 : 0 },
@@ -1985,6 +2003,8 @@ export function createQuery({ store, log }) {
     { id: 'config-unused', title: 'config key defined but never read', severity: 'low' },
     { id: 'duplicate-mapper', title: 'duplicate mapper statement id', severity: 'medium' },
     { id: 'unused-method', title: 'public service method without callers (candidate)', severity: 'low' },
+    { id: 'transactional-private', title: '@Transactional on a private method (never proxied)', severity: 'high' },
+    { id: 'transactional-self-call', title: '@Transactional method called from its own class (proxy bypassed)', severity: 'medium' },
   ]
 
   async function audit({ rules, limit = 5 } = {}) {
@@ -2076,10 +2096,49 @@ export function createQuery({ store, log }) {
       })
     }
 
+    if (!wanted || wanted.has('transactional-private') || wanted.has('transactional-self-call')) {
+      if (!wanted || wanted.has('transactional-private')) {
+        const rows = statements.transactionalPrivate.all()
+        findings.push({
+          ...AUDIT_RULES[6],
+          count: rows.length,
+          items: rows.slice(0, examples).map(row => ({ type: row.fqn, member: row.name, path: row.path, line: row.line })),
+        })
+      }
+      if (!wanted || wanted.has('transactional-self-call')) {
+        const rows = statements.transactionalSelfCall.all()
+        findings.push({
+          ...AUDIT_RULES[7],
+          count: rows.length,
+          items: rows.slice(0, examples).map(row => ({ type: row.fqn, member: row.name, path: row.path, line: row.line })),
+        })
+      }
+    }
+
     return {
       rules: findings,
       total: findings.reduce((sum, finding) => sum + finding.count, 0),
       ruleCount: findings.filter(finding => finding.count > 0).length,
+    }
+  }
+
+  /** Where an annotation is used: type declarations and members. */
+  async function searchAnnotations({ name, limit = 40 }) {
+    const clean = String(name || '').trim().replace(/^@/, '')
+    if (!clean) return { items: [] }
+    const max = Math.max(1, Math.min(200, Number(limit) || 40))
+    const rows = statements.annotationsByName.all('%' + clean + '%')
+    return {
+      items: rows.slice(0, max).map(row => ({
+        kind: 'annotation',
+        name: '@' + row.name,
+        detail: row.owner_member
+          ? String(row.owner_type).split('.').pop() + '.' + row.owner_member
+          : String(row.owner_type).split('.').pop(),
+        path: row.path,
+        line: row.line || 1,
+        col: 1,
+      })),
     }
   }
 
@@ -2199,5 +2258,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf, conventions, endpointImpact, springMappings, audit, parseMappings }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf, conventions, endpointImpact, springMappings, audit, parseMappings, searchAnnotations }
 }

@@ -92,6 +92,16 @@ check('endpoint impact should find the server', endpointImpact.servers.length ==
 check('endpoint impact should find the feign client', endpointImpact.clients.length === 1)
 check('endpoint impact should find the feign caller', endpointImpact.clients.some(row => row.callers.some(caller => caller.member === 'findBy')))
 
+// Annotation index and the transaction rules built on it.
+const annotations = await query.searchAnnotations({ name: 'Transactional' })
+check('annotations should be indexed, got ' + annotations.items.length, annotations.items.length >= 3)
+const audit = await query.audit({ limit: 5 })
+const rule = id => audit.rules.find(item => item.id === id)
+check('@Transactional on a private method should be reported, got ' + JSON.stringify(rule('transactional-private')), (rule('transactional-private') || {}).count >= 1)
+check('@Transactional self-invocation should be reported, got ' + JSON.stringify(rule('transactional-self-call')), (rule('transactional-self-call') || {}).count >= 1)
+const conventions = await query.conventions({ limit: 10 })
+check('conventions should count annotations, got ' + JSON.stringify(conventions.annotations), conventions.annotations.some(item => item.name === 'Transactional'))
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

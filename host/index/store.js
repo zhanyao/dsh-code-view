@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 
-const SCHEMA_VERSION = '8'
+const SCHEMA_VERSION = '9'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -139,6 +139,19 @@ CREATE TABLE IF NOT EXISTS docs (
   tokens TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_docs_file ON docs(file_id);
+-- Annotations per type/member: needed for rules that are invisible in the call
+-- graph (@Transactional boundaries, @Scheduled jobs, DI wiring hints).
+CREATE TABLE IF NOT EXISTS annotations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_id INTEGER NOT NULL,
+  owner_type TEXT NOT NULL,
+  owner_member TEXT,
+  member_kind TEXT,
+  name TEXT NOT NULL,
+  line INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_annotations_name ON annotations(name);
+CREATE INDEX IF NOT EXISTS idx_annotations_type ON annotations(owner_type);
 `
 
 export function rootFingerprint(roots) {
@@ -168,6 +181,7 @@ export function openStore(indexDir, roots) {
     db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
     db.exec('DELETE FROM config_refs;')
     db.exec('DELETE FROM docs;')
+    db.exec('DELETE FROM annotations;')
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
 
@@ -216,6 +230,9 @@ export function openStore(indexDir, roots) {
     deleteDocsByFile: db.prepare('DELETE FROM docs WHERE file_id = ?'),
     insertDoc: db.prepare('INSERT INTO docs (file_id, line, kind, name, body, tokens) VALUES (?, ?, ?, ?, ?, ?)'),
     countDocs: db.prepare('SELECT COUNT(*) AS n FROM docs'),
+    deleteAnnotationsByFile: db.prepare('DELETE FROM annotations WHERE file_id = ?'),
+    insertAnnotation: db.prepare('INSERT INTO annotations (file_id, owner_type, owner_member, member_kind, name, line) VALUES (?, ?, ?, ?, ?, ?)'),
+    countAnnotations: db.prepare('SELECT COUNT(*) AS n FROM annotations'),
     countTableRefs: db.prepare('SELECT COUNT(*) AS n FROM table_refs'),
     mapperStatements: db.prepare('SELECT * FROM mapper_statements WHERE namespace = ? AND name = ? LIMIT 10'),
     mapperRoot: db.prepare('SELECT * FROM mappers WHERE namespace = ? LIMIT 3'),
@@ -304,6 +321,7 @@ export function openStore(indexDir, roots) {
         statements.deleteCallsByFile.run(fileId)
         statements.deleteConfigRefsByPath.run(filePath)
         statements.deleteDocsByFile.run(fileId)
+        statements.deleteAnnotationsByFile.run(fileId)
       }
       const typeIds = new Map()
       for (const type of parsed.types) {
@@ -349,6 +367,19 @@ export function openStore(indexDir, roots) {
         const tokens = tokenize(item.body + ' ' + item.name)
         if (tokens.length === 0) continue
         statements.insertDoc.run(fileId, item.line || 1, item.kind || '', item.name || '', item.body || '', tokens.join(' '))
+      }
+      for (const type of parsed.types || []) {
+        for (const annotation of type.annotations || []) {
+          if (!annotation) continue
+          statements.insertAnnotation.run(fileId, type.fqn, null, 'type', annotation, type.line || 1)
+        }
+      }
+      for (const member of parsed.members || []) {
+        if (!member.owner) continue
+        for (const annotation of member.annotations || []) {
+          if (!annotation) continue
+          statements.insertAnnotation.run(fileId, member.owner, member.name, member.kind, annotation, member.line || 1)
+        }
       }
     }
     if (inTransaction) write()
@@ -444,6 +475,7 @@ export function openStore(indexDir, roots) {
         tableRefs: statements.countTableRefs.get().n,
         configRefs: statements.countConfigRefs.get().n,
         docs: statements.countDocs.get().n,
+        annotations: statements.countAnnotations.get().n,
       }
     },
     close() {

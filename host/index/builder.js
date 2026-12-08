@@ -381,7 +381,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       if (options.full) {
         store.db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners; DELETE FROM table_refs;')
         store.db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
-        store.db.exec('DELETE FROM config_refs; DELETE FROM docs;')
+        store.db.exec('DELETE FROM config_refs; DELETE FROM docs; DELETE FROM annotations;')
       }
       try {
         const files = await collectJavaFiles(roots, exclude)

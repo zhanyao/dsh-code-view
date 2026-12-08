@@ -272,6 +272,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       if (data.typeSuffixes.length) lines.push('type suffixes: ' + format(data.typeSuffixes))
       if (data.methodPrefixes.length) lines.push('method prefixes: ' + format(data.methodPrefixes))
       if (data.responseWrappers.length) lines.push('controller responses: ' + format(data.responseWrappers))
+      if (data.annotations && data.annotations.length) lines.push('annotations: ' + format(data.annotations))
       if (data.layers.length) lines.push('package layers: ' + format(data.layers))
       const examples = (data.controllerMapperCalls.examples || [])
         .slice(0, 3)
@@ -291,7 +292,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       properties: {
         rules: {
           type: 'array',
-          items: { type: 'string', enum: ['layering', 'duplicate-endpoint', 'config-missing', 'config-unused', 'duplicate-mapper', 'unused-method'] },
+          items: { type: 'string', enum: ['layering', 'duplicate-endpoint', 'config-missing', 'config-unused', 'duplicate-mapper', 'unused-method', 'transactional-private', 'transactional-self-call'] },
           description: 'Optional subset of rules; defaults to all',
         },
         limit: { type: 'integer', description: 'Examples per rule, 1-20; defaults to 5' },
@@ -333,8 +334,8 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Name, path fragment, endpoint path, mapper id, Class.method, or a concept such as "退款金额计算"' },
-        kind: { type: 'string', enum: ['symbol', 'file', 'endpoint', 'mapper', 'concept', 'all'], description: 'Result kind; defaults to all' },
+        query: { type: 'string', description: 'Name, path fragment, endpoint path, mapper id, Class.method, annotation (@Transactional), or a concept such as "退款金额计算"' },
+        kind: { type: 'string', enum: ['symbol', 'file', 'endpoint', 'mapper', 'concept', 'annotation', 'all'], description: 'Result kind; defaults to all' },
         limit: { type: 'integer', description: 'Max results, 1-80; defaults to 20' },
       },
       required: ['query'],
@@ -365,6 +366,10 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         if (items.length === 0) {
           return { ok: true, query: term, kind, items: [], fallback: Boolean(result.fallback), text: result.unavailable ? 'Concept search needs SQLite FTS5, which this build lacks.' : 'No documentation matches.' }
         }
+      } else if (kind === 'annotation') {
+        const result = await active.query.searchAnnotations({ name: term, limit })
+        items = result.items || []
+        if (items.length === 0) return { ok: true, query: term, kind, items: [], text: 'No annotation matches.' }
       } else {
         const result = await active.query.everywhere({ query: term, limit: MAX_SEARCH_LIMIT })
         items = flattenItems(result.items || [], MAX_SEARCH_LIMIT)

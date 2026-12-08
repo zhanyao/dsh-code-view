@@ -194,6 +194,7 @@ export function parseJava(text) {
   let depth = 0
   let pendingDoc = ''
   let pendingModifiers = ''
+  let pendingAnnotations = []
   let index = 0
 
   const currentType = () => (typeStack.length > 0 ? typeStack[typeStack.length - 1] : null)
@@ -212,16 +213,17 @@ export function parseJava(text) {
 
     if (token.t === 'doc') { pendingDoc = docSummary(token.v); i += 1; continue }
     if (token.t === 'cmt') { i += 1; continue }
-    if (token.v === ';') { pendingDoc = ''; pendingModifiers = ''; i += 1; continue }
+    if (token.v === ';') { pendingDoc = ''; pendingModifiers = ''; pendingAnnotations = []; i += 1; continue }
     if (token.v === '}') {
       depth -= 1
       while (typeStack.length > 0 && depth < typeStack[typeStack.length - 1].bodyDepth) typeStack.pop()
       pendingDoc = ''
       pendingModifiers = ''
+      pendingAnnotations = []
       i += 1
       continue
     }
-    if (token.v === '{') { depth += 1; pendingModifiers = ''; i += 1; continue }
+    if (token.v === '{') { depth += 1; pendingModifiers = ''; pendingAnnotations = []; i += 1; continue }
 
     // package / import
     if (token.t === 'kw' && token.v === 'package') {
@@ -259,7 +261,10 @@ export function parseJava(text) {
         j = end >= 0 ? end + 1 : j + 1
       }
       const annotation = nameParts.join('.')
-      if (annotation) captureConfigRefs(tokens, i, argsEnd, annotation, result)
+      if (annotation) {
+        pendingAnnotations.push(annotation)
+        captureConfigRefs(tokens, i, argsEnd, annotation, result)
+      }
       i = j
       continue
     }
@@ -275,8 +280,10 @@ export function parseJava(text) {
     if (token.t === 'kw' && TYPE_KEYWORDS.has(token.v)) {
       const parsed = parseTypeDecl(tokens, i, token.v, result, typeStack, depth, pendingDoc)
       if (parsed) {
+        parsed.type.annotations = pendingAnnotations.slice()
         pendingDoc = ''
         pendingModifiers = ''
+        pendingAnnotations = []
         if (parsed.brace >= 0) {
           depth += 1
           typeStack.push({ bodyDepth: depth, type: parsed.type })
@@ -293,10 +300,12 @@ export function parseJava(text) {
       if (owner && owner.type.kind === 'enum' && member.kind === 'field' && member.rawNameOnly) {
         member.kind = 'enumconst'
       }
+      member.annotations = pendingAnnotations.slice()
       if (pendingModifiers) {
         member.modifiers = (pendingModifiers + (member.modifiers ? ' ' + member.modifiers : '')).trim()
         pendingModifiers = ''
       }
+      pendingAnnotations = []
       attach(member)
       pendingDoc = member.doc ? '' : ''
       if (member.kind === 'method' && member.hasBody) {

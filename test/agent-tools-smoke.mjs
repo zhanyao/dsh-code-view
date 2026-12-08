@@ -198,6 +198,11 @@ async function main() {
   const review = await call('code_review', { verify: false })
   if (!review.ok || !Array.isArray(review.files)) throw new Error('review returned no report')
 
+  // Annotation search covers the annotation index (types and members).
+  const annotationSearch = await call('code_search', { query: 'Transactional', kind: 'annotation', limit: 5 })
+  if (!annotationSearch.items.length) throw new Error('annotation search returned nothing')
+  if (!String(annotationSearch.items[0].name).startsWith('@')) throw new Error('annotation items should carry the @ prefix')
+
   // Audit rules must run and report their shape.
   const audit = await call('code_audit', { limit: 2 })
   if (!Array.isArray(audit.rules) || audit.rules.length === 0) throw new Error('audit returned no rules')

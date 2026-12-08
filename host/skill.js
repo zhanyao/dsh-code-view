@@ -28,9 +28,9 @@ non-indexed ranges, non-Java files, and regex over many files.
 1. \`code_status\` — confirm the root and that the index is ready.
    \`code_conventions\` — read the project's own style (suffixes, response
    wrapper, layers, exceptions) before writing new code.
-2. \`code_search { query, kind }\` — find symbols, files, endpoints or mappers.
-   \`kind: "concept"\` searches documentation text, including Chinese comments
-   ("退款金额" matches "计算退款金额的核心逻辑").
+2. \`code_search { query, kind }\` — find symbols, files, endpoints, mappers,
+   annotations (\`kind: "annotation"\`) or documentation text
+   (\`kind: "concept"\`, Chinese included).
 3. \`code_outline { path }\` — see types/methods/fields with line numbers.
 4. \`code_read { path, symbol | line, maxLines }\` — read only the snippet you need.
 5. \`code_context { path, line | symbol }\` — get the target body plus type header,
@@ -51,7 +51,8 @@ non-indexed ranges, non-Java files, and regex over many files.
     Run it after editing; it never writes into the workspace.
 11. \`code_audit { rules? }\` — deterministic findings: controller→mapper
     layering, duplicate endpoint mappings, config keys never defined or never
-    read, duplicate mapper statement ids, uncalled public service methods.
+    read, duplicate mapper statement ids, uncalled public service methods,
+    @Transactional on private methods and self-invocation.
 12. \`code_review { paths?, verify? }\` — one-call review of the working tree:
     touched symbols with caller counts, public signature / endpoint / config
     changes, javac verification and audit hits for the changed files.
