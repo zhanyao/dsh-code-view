@@ -2293,6 +2293,23 @@ function DiffModal({ state, onClose }) {
     ]))
 }
 
+function ToolOutputModal({ state, onClose }) {
+  return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
+    h('div', { className: 'cv-palette cv-diff' }, [
+      h('div', { key: 'head', className: 'cv-palette-head' }, [
+        h('span', { key: 'name', className: 'cv-palette-name' }, state.title || '结果'),
+        h('button', { key: 'x', className: 'cv-icon-btn', onClick: onClose }, '×'),
+      ]),
+      state.loading ? h('div', { key: 'l', className: 'cv-msg' }, '加载中…')
+        : state.error ? h('div', { key: 'e', className: 'cv-msg cv-err' }, state.error)
+          : h('pre', {
+            key: 'body',
+            className: 'cv-diff-body',
+            style: { whiteSpace: 'pre-wrap', margin: 0, padding: '10px 14px', overflow: 'auto', maxHeight: '70vh', fontFamily: 'var(--cv-mono, monospace)', fontSize: '11.5px', lineHeight: '1.55' },
+          }, state.text || '（空）'),
+    ]))
+}
+
 function TypeModal({ state, onClose, onOpen }) {
   const data = state.data || {}
   const row = (item, label, depth) => h('div', {
@@ -2381,6 +2398,7 @@ function Page(props) {
   const [recentOpen, setRecentOpen] = React.useState({ open: false, query: '', index: 0 })
   const [workingSet, setWorkingSet] = React.useState([])
   const [workOpen, setWorkOpen] = React.useState({ open: false, query: '', index: 0 })
+  const [toolView, setToolView] = React.useState({ open: false, title: '', text: '', loading: false, error: '' })
   const [followAgent, setFollowAgent] = React.useState(() => {
     try { return localStorage.getItem('dsh.code-view.follow') === '1' } catch { return false }
   })
@@ -2580,6 +2598,20 @@ function Page(props) {
       if (Array.isArray(value.items)) setWorkingSet(value.items)
     } catch {
       // The host may be reloading.
+    }
+  }, [])
+
+  // Run one of the agent tools (code_flow / code_impact / code_review) and show
+  // its text output in a modal.
+  const runTool = React.useCallback(async (title, name, args) => {
+    setToolView({ open: true, title, text: '', loading: true, error: '' })
+    try {
+      const value = await api('/tool', { name, args })
+      const result = value && value.value ? value.value : null
+      const text = result && typeof result.text === 'string' ? result.text : JSON.stringify(result, null, 2)
+      setToolView({ open: true, title, text, loading: false, error: '' })
+    } catch (error) {
+      setToolView({ open: true, title, text: '', loading: false, error: String(error && error.message ? error.message : error) })
     }
   }, [])
 
@@ -3525,6 +3557,10 @@ function Page(props) {
         { label: '转到实现', hint: 'Ctrl+Alt+B', run: () => void runImplementations() },
         { label: '调用层次', hint: 'Ctrl+Alt+H', run: () => void runCalls() },
         { sep: true },
+        { label: 'Agent 调用链', hint: 'flow', run: () => { if (activeTab) void runTool('调用链 · ' + activeTab.name, 'code_flow', { entry: activeTab.path + ':' + cursor.line }) } },
+        { label: 'Agent 影响面', hint: 'impact', run: () => { if (activeTab) void runTool('影响面 · ' + activeTab.name, 'code_impact', { subject: activeTab.path + ':' + cursor.line }) } },
+        { label: 'Agent 改动审阅', hint: 'review', run: () => void runTool('改动审阅', 'code_review', {}) },
+        { sep: true },
         { label: 'Git 变更', run: () => { setSideOpen(true); setSideTab('diff'); void loadGit() } },
         { label: 'Spring 接口', run: () => { setSideOpen(true); setSideTab('api') } },
         { label: '全项目搜索', hint: 'Ctrl+Shift+F', run: () => setProjectSearch(current => ({ ...current, open: true })) },
@@ -3598,6 +3634,11 @@ function Page(props) {
       key: 'diff',
       state: diffView,
       onClose: () => setDiffView(current => ({ ...current, open: false })),
+    }) : null,
+    toolView.open ? h(ToolOutputModal, {
+      key: 'toolout',
+      state: toolView,
+      onClose: () => setToolView(current => ({ ...current, open: false })),
     }) : null,
     bookmarkOpen.open ? h(BookmarksModal, {
       key: 'bookmarks',

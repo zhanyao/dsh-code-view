@@ -33,6 +33,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **类型层次**：Ctrl+H 查看当前类型的父类型/子类型，点击跳转。
 - **对话引用**：右键「复制为对话引用」复制 `@相对路径`，可直接粘贴到 DSH 输入框。
 - **Agent 工作集**：顶部「更多操作 → Agent 工作集」列出本次会话里 Agent 读过/改过的文件（工具名、行号、时间），点击跳到该位置；「跟随 Agent 阅读」开启后，页面会自动打开 Agent 最新读取的文件。数据来自 `code_*` 工具的调用，只存在宿主进程内。
+- **Agent 分析面板**：「更多操作 → Agent 调用链 / 影响面 / 改动审阅」在页面里直接跑 `code_flow`、`code_impact`、`code_review`，结果以等宽文本弹窗展示——和模型调用的是同一套实现，界面与 Agent 不会出现口径差异。
 - **书签**：Ctrl+F11 在当前行切换书签，Shift+F11 打开全部书签（按文件分组、可过滤），持久化在 localStorage，行号处显示标记。
 - **Search Everywhere**：Ctrl+Shift+S，统一检索文件、类、方法与 Mapper XML statement，支持 `Class.method` 限定与 `/` 文件、`#` 符号、`>` 动作前缀；↑/↓ 选择、回车跳转。
 - **Spring 接口**：侧栏「接口」页扫描 `@RestController` / `@Controller` 的请求映射，合并类级 `@RequestMapping` 前缀，支持字符串常量、`{"/a","/b"}` 数组路径与 `RequestMethod.*`；行内显示 body/参数摘要，支持面板过滤与复制 cURL，点击跳到方法。
@@ -233,6 +234,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Type hierarchy**: `Ctrl+H` lists the current type's parents and children; click one to jump.
 - **Chat reference**: the context menu copies `@relative/path`, ready to paste into the DSH composer.
 - **Agent working set**: **More actions → Agent working set** lists the files the agent read or changed in this session (tool, line, time) and jumps to them on click; **Follow agent** auto-opens the file the agent is reading right now. The data comes from `code_*` tool calls and lives only in the host process.
+- **Agent analysis panels**: **More actions → Agent call chain / Impact / Change review** run `code_flow`, `code_impact` and `code_review` from the page and show the text result in a monospace modal — the same implementations the model calls, so the page and the agent never disagree.
 - **Bookmarks**: `Ctrl+F11` toggles a bookmark on the current line; `Shift+F11` lists all bookmarks grouped by file with filtering. They persist in localStorage and show a gutter marker.
 - **Search Everywhere**: `Ctrl+Shift+S` searches files, classes, methods, mapper XML statements and commands in one list; supports `Class.method` qualification and `/` file, `#` symbol, `>` action prefixes; Enter opens the highlighted result.
 - **Spring endpoints**: the **Endpoints** side panel scans `@RestController` / `@Controller` request mappings, applies the class-level `@RequestMapping` prefix, resolves string constants, `{"/a","/b"}` arrays and `RequestMethod.*`; rows show body/parameter summaries, support filtering and copying a cURL, and jump to the method on click.

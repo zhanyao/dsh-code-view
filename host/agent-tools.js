@@ -1439,5 +1439,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
   })
 
   disposers.names = names
+  disposers.names = names
+  disposers.definitions = definitions
   return disposers
 }

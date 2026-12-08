@@ -401,6 +401,7 @@ export async function createApp({ ctx, config, version, dir }) {
     try {
       const toolDisposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot, getRoots: () => state.roots, javac, findModuleRoot, log })
       state.agentTools = Array.isArray(toolDisposers.names) ? toolDisposers.names : []
+      state.toolDefinitions = toolDisposers.definitions || null
       for (const dispose of toolDisposers) {
         if (typeof dispose === 'function') disposers.push(dispose)
       }
@@ -614,6 +615,26 @@ export async function createApp({ ctx, config, version, dir }) {
   register('/code-view/agent-tools', async (req, res) => {
     if (!guard(req, res, 'GET')) return
     sendJson(res, 200, { ok: true, tools: state.agentTools || [] })
+  })
+
+  /**
+   * Run one of the agent tools from the page (call chain, impact, review).
+   * Same implementations the model calls, so the UI and the agent never drift.
+   */
+  register('/code-view/tool', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      const name = String(body.name || '')
+      const definition = state.toolDefinitions && typeof state.toolDefinitions.get === 'function'
+        ? state.toolDefinitions.get(name)
+        : null
+      if (!definition) return sendError(res, 404, 'unknown-tool', 'unknown tool: ' + name)
+      const value = await definition.execute(body.args || {}, {})
+      sendJson(res, 200, { ok: true, value })
+    } catch (error) {
+      sendError(res, 500, 'tool-failed', String(error?.message ?? error))
+    }
   })
 
   register('/code-view/status', async (req, res) => {
