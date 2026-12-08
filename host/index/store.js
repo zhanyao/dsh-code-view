@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 
-const SCHEMA_VERSION = '7'
+const SCHEMA_VERSION = '8'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);

@@ -60,7 +60,7 @@ async function main() {
   const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
   const disposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot: async () => session, getRoots: () => [ROOT], log: () => {} })
 
-  const expected = ['code_status', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_audit', 'code_diff', 'code_context']
+  const expected = ['code_status', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_audit', 'code_review', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
   const call = async (name, args, exec = {}) => {
@@ -190,6 +190,10 @@ async function main() {
   const conventions = await call('code_conventions', { limit: 6 })
   if (!conventions.typeSuffixes.length) throw new Error('conventions found no type suffixes')
   if (!String(conventions.text).includes('type suffixes')) throw new Error('conventions text is missing the suffix line')
+
+  // A review of a clean tree is an empty (but well-formed) report.
+  const review = await call('code_review', { verify: false })
+  if (!review.ok || !Array.isArray(review.files)) throw new Error('review returned no report')
 
   // Audit rules must run and report their shape.
   const audit = await call('code_audit', { limit: 2 })

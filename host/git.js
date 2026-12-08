@@ -104,6 +104,18 @@ export async function gitStatus(root) {
   return { available: true, repo, branch, files }
 }
 
+/** HEAD version of one file, used to diff symbols between the index and git. */
+export async function gitShow(root, rel) {
+  const top = await run(root, ['rev-parse', '--show-toplevel'])
+  if (top.code !== 0 || !top.stdout.trim()) return { ok: false, error: 'not a git repository' }
+  const repo = top.stdout.trim()
+  const safe = String(rel || '').replace(/\\\\/g, '/').replace(/^\/+/, '')
+  if (!safe || safe.includes('..')) return { ok: false, error: 'invalid path' }
+  const result = await run(repo, ['show', 'HEAD:' + safe])
+  if (result.code !== 0) return { ok: false, error: result.stderr.trim() || 'not in HEAD' }
+  return { ok: true, repo, text: result.stdout.slice(0, 2 * 1024 * 1024) }
+}
+
 /** Read-only unified diff for one changed file (untracked files are shown as all-added). */
 export async function gitDiff(root, rel) {
   const top = await run(root, ['rev-parse', '--show-toplevel'])

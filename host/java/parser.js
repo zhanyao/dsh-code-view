@@ -193,6 +193,7 @@ export function parseJava(text) {
   let i = 0
   let depth = 0
   let pendingDoc = ''
+  let pendingModifiers = ''
   let index = 0
 
   const currentType = () => (typeStack.length > 0 ? typeStack[typeStack.length - 1] : null)
@@ -211,15 +212,16 @@ export function parseJava(text) {
 
     if (token.t === 'doc') { pendingDoc = docSummary(token.v); i += 1; continue }
     if (token.t === 'cmt') { i += 1; continue }
-    if (token.v === ';') { pendingDoc = ''; i += 1; continue }
+    if (token.v === ';') { pendingDoc = ''; pendingModifiers = ''; i += 1; continue }
     if (token.v === '}') {
       depth -= 1
       while (typeStack.length > 0 && depth < typeStack[typeStack.length - 1].bodyDepth) typeStack.pop()
       pendingDoc = ''
+      pendingModifiers = ''
       i += 1
       continue
     }
-    if (token.v === '{') { depth += 1; i += 1; continue }
+    if (token.v === '{') { depth += 1; pendingModifiers = ''; i += 1; continue }
 
     // package / import
     if (token.t === 'kw' && token.v === 'package') {
@@ -262,14 +264,19 @@ export function parseJava(text) {
       continue
     }
 
-    // modifiers
-    if (token.t === 'kw' && MODIFIERS.has(token.v)) { i += 1; continue }
+    // modifiers: collected here because the member parser starts after them
+    if (token.t === 'kw' && MODIFIERS.has(token.v)) {
+      pendingModifiers = pendingModifiers ? pendingModifiers + ' ' + token.v : token.v
+      i += 1
+      continue
+    }
 
     // type declarations
     if (token.t === 'kw' && TYPE_KEYWORDS.has(token.v)) {
       const parsed = parseTypeDecl(tokens, i, token.v, result, typeStack, depth, pendingDoc)
       if (parsed) {
         pendingDoc = ''
+        pendingModifiers = ''
         if (parsed.brace >= 0) {
           depth += 1
           typeStack.push({ bodyDepth: depth, type: parsed.type })
@@ -285,6 +292,10 @@ export function parseJava(text) {
       const owner = currentType()
       if (owner && owner.type.kind === 'enum' && member.kind === 'field' && member.rawNameOnly) {
         member.kind = 'enumconst'
+      }
+      if (pendingModifiers) {
+        member.modifiers = (pendingModifiers + (member.modifiers ? ' ' + member.modifiers : '')).trim()
+        pendingModifiers = ''
       }
       attach(member)
       pendingDoc = member.doc ? '' : ''

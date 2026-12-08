@@ -9,6 +9,7 @@ import { promises as fs } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gitDiff, gitStatus } from './git.js'
+import { buildReview } from './review.js'
 
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 80
@@ -193,6 +194,8 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
     return active
   }
 
+  const definitions = new Map()
+
   const register = (name, definition) => {
     const execute = definition.execute
     definition = {
@@ -211,6 +214,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       },
     }
     names.push(name)
+    definitions.set(name, definition)
     const disposer = ctx.tools.register(definition)
     if (typeof disposer === 'function') disposers.push(disposer)
     return disposer
@@ -1062,6 +1066,82 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         tables: flow.tables,
         truncated: flow.truncated,
         tree: flow.root,
+        text: lines.join('\n'),
+      }
+    },
+  })
+
+  register('code_review', {
+    name: 'code_review',
+    description: 'Review the working-tree changes in one call: changed files and hunks, the symbols each hunk touches with their direct caller counts, structural risks (public signature / endpoint path / config key changes), optional javac verification, and audit findings limited to the changed files. Use it before reporting a change as done.',
+    parameters: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', items: { type: 'string' }, description: 'Limit the review to these files; defaults to all working-tree changes' },
+        verify: { type: 'boolean', description: 'Also compile the changed Java files; defaults to true' },
+        limit: { type: 'integer', description: 'Max files/symbols to report, 1-20; defaults to 8' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = sessionCwd(exec) || root()
+      if (!base) fail('no project root is selected', 'no-root')
+      const review = await buildReview({ query: active.query, base, paths: args.paths, limit: args.limit })
+      if (!review.ok) return review
+      for (const file of review.files) {
+        noteFile({ path: join(review.repo || base, file.rel), tool: 'code_review', root: base, line: 0 })
+      }
+
+      let verify = null
+      if (args.verify !== false) {
+        const javaFiles = review.files.filter(file => /\.java$/i.test(file.rel)).map(file => join(review.repo || base, file.rel))
+        const definition = definitions.get('code_verify')
+        if (definition && javaFiles.length > 0) {
+          verify = await definition.execute({ paths: javaFiles, limit: 40 }, exec)
+        }
+      }
+
+      const changedPaths = new Set(review.files.map(file => String(file.rel).replace(/\\/g, '/')))
+      const audit = await active.query.audit({ limit: 3 })
+      const auditHits = []
+      for (const rule of audit.rules) {
+        const items = (rule.items || []).filter(item => {
+          const rel = path => relative(review.repo || base, path).replace(/\\/g, '/')
+          if (item.path) return changedPaths.has(rel(item.path))
+          if (Array.isArray(item.items)) return item.items.some(candidate => candidate.path && changedPaths.has(rel(candidate.path)))
+          return false
+        })
+        if (items.length > 0) auditHits.push({ rule: rule.title, id: rule.id, count: items.length, items })
+      }
+
+      const lines = [`review: ${review.totals.files} file(s) (+${review.totals.added} -${review.totals.removed})${review.branch ? ', branch ' + review.branch : ''}`]
+      for (const file of review.files.slice(0, 12)) {
+        lines.push('')
+        lines.push(`${file.status} ${file.rel}  +${file.added} -${file.removed}`)
+        if (file.symbols.length > 0) {
+          lines.push('  symbols: ' + file.symbols.map(symbol => `${symbol.type.split('.').pop()}.${symbol.name} (${symbol.callers})`).join(', '))
+        }
+        for (const risk of file.risks) lines.push(`  risk[${risk.kind}]: ${risk.detail}`)
+      }
+      if (verify) {
+        lines.push('', `verify: ${verify.ok ? 'no errors' : verify.errors + ' error(s)'}` + (verify.warnings ? `, ${verify.warnings} warning(s)` : '') +
+          (verify.otherErrors ? ` (${verify.otherErrors} in related files)` : ''))
+      }
+      if (auditHits.length > 0) {
+        lines.push('', 'audit in changed files: ' + auditHits.map(hit => `${hit.rule} (${hit.count})`).join(', '))
+      }
+      if (review.risks.length === 0 && !(verify && verify.errors)) {
+        lines.push('', 'No structural risks found; still read the hunks before reporting done.')
+      }
+      return {
+        ok: true,
+        ...review,
+        verify,
+        audit: auditHits,
         text: lines.join('\n'),
       }
     },

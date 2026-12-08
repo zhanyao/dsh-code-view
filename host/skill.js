@@ -52,6 +52,9 @@ non-indexed ranges, non-Java files, and regex over many files.
 11. \`code_audit { rules? }\` — deterministic findings: controller→mapper
     layering, duplicate endpoint mappings, config keys never defined or never
     read, duplicate mapper statement ids, uncalled public service methods.
+12. \`code_review { paths?, verify? }\` — one-call review of the working tree:
+    touched symbols with caller counts, public signature / endpoint / config
+    changes, javac verification and audit hits for the changed files.
 
 ## Rules
 
