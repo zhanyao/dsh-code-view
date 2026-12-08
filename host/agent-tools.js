@@ -413,6 +413,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
         line: { type: 'integer', description: '1-based line of the target symbol; defaults to the first type' },
         symbol: { type: 'string', description: 'Optional type or member name to locate' },
         budget: { type: 'integer', description: 'Approximate max characters, 2000-40000; defaults to 14000' },
+        include: { type: 'array', items: { type: 'string', enum: ['endpoint', 'tests', 'mapper', 'callers', 'callees'] }, description: 'Optional sections to include' },
       },
       required: ['path'],
       additionalProperties: false,
@@ -429,6 +430,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       const { type, member } = findMember(outline, line)
       if (!type) fail('no type found at this position', 'not-found')
       const budget = Math.max(2000, Math.min(40000, Number(args.budget) || DEFAULT_CONTEXT_CHARS))
+      const include = new Set(Array.isArray(args.include) ? args.include : ['endpoint', 'tests', 'mapper', 'callees', 'callers'])
       const sections = []
       let used = 0
       const push = (title, from, to, reason) => {
@@ -461,6 +463,61 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       } else {
         push('target ' + type.name, type.line, type.line + 79, 'target type body')
       }
+      if (member && member.kind === 'method' && (include.has('callees') || include.has('callers'))) {
+        const siblings = (type.children || []).filter(item => item.line > member.line)
+        const bodyEnd = siblings.length ? Math.min(...siblings.map(item => item.line)) - 1 : member.line + 119
+        const bodyText = lines.slice(member.line - 1, bodyEnd).join('\n')
+        if (include.has('callees')) {
+          const skip = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'super', 'this', 'synchronized', 'try', 'do', 'throw', 'assert', 'case'])
+          const names = new Set()
+          for (const match of bodyText.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+            if (!skip.has(match[1])) names.add(match[1])
+          }
+          const found = []
+          for (const name of names) {
+            if (found.length >= 10) break
+            try {
+              const result = await active.query.everywhere({ query: name, limit: 12 })
+              const hit = (result.items || []).find(item => item.kind === 'method' && String(item.detail || '').includes(type.fqn))
+                || (result.items || []).find(item => item.kind === 'method')
+              if (hit) found.push({ name: hit.name, path: hit.path, line: hit.line, detail: hit.detail })
+            } catch { /* best effort */ }
+          }
+          if (found.length) {
+            const text = found.map(item => `${item.name}  ${item.path}:${item.line}`).join('\n')
+            if (used + text.length <= budget) {
+              used += text.length
+              sections.push({ title: 'callees', reason: 'methods called by the target (index match)', items: found, text })
+            }
+          }
+        }
+        if (include.has('callers')) {
+          try {
+            const result = await active.query.references({ path: file, line: member.line, column: 1, limit: 300 })
+            const rows = []
+            const seen = new Set()
+            for (const group of result.groups || []) {
+              for (const match of group.matches || []) {
+                if (rows.length >= 10) break
+                if (!String(match.preview || '').includes(member.name + '(')) continue
+                if (group.path === file && match.line === member.line) continue
+                const key = group.path + ':' + match.line
+                if (seen.has(key)) continue
+                seen.add(key)
+                rows.push({ name: member.name, path: group.path, line: match.line, detail: match.preview })
+              }
+              if (rows.length >= 10) break
+            }
+            if (rows.length) {
+              const text = rows.map(item => `${item.path}:${item.line}  ${item.detail}`).join('\n')
+              if (used + text.length <= budget) {
+                used += text.length
+                sections.push({ title: 'callers', reason: 'call sites of the target (index)', items: rows, text })
+              }
+            }
+          } catch { /* best effort */ }
+        }
+      }
       try {
         const mapper = await active.query.mapperAt({ path: file, line: member ? member.line : type.line, column: 1 })
         if (mapper && (mapper.path || mapper.statement)) {
@@ -479,6 +536,37 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
           }
         }
       } catch { /* optional */ }
+      if (include.has('endpoint') && /controller/i.test(file)) {
+        try {
+          const result = await active.query.endpoints({})
+          const rel = relativeTo(root(), file)
+          const matches = (result.items || []).filter(item => item.file === file || relativeTo(root(), item.file) === rel).slice(0, 8)
+          if (matches.length) {
+            const body = matches.map(item => item.method + ' ' + item.path + '  (' + item.controller + '.' + item.name + ':' + item.line + ')').join('\n')
+            if (used + body.length <= budget) {
+              used += body.length
+              sections.push({ title: 'endpoint', reason: 'Spring request mapping', items: matches, text: body })
+            }
+          }
+        } catch { /* endpoint scan is optional */ }
+      }
+      if (javac && findModuleRoot) {
+        for (const op of ['callers', 'callees']) {
+          if (!include.has(op)) continue
+          try {
+            const moduleRoot = (await findModuleRoot(file)) || root()
+            const result = await javac.query(moduleRoot, { op, path: file, line: member ? member.line : type.line, column: 1 })
+            const rows = (result.locations || []).slice(0, 10).map(item => `${item.name || ''}  ${item.path || ''}:${item.line || 1}`)
+            if (rows.length) {
+              const body = rows.join('\n')
+              if (used + body.length <= budget) {
+                used += body.length
+                sections.push({ title: op, reason: 'javac ' + op, text: body })
+              }
+            }
+          } catch { /* engine may be unavailable */ }
+        }
+      }
       const text = sections.map(section => `## ${section.title}\n${section.text}`).join('\n\n')
       return {
         ok: true,

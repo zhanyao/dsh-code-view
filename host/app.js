@@ -17,6 +17,7 @@ import { openStore } from './index/store.js'
 import { gitDiff, gitStatus } from './git.js'
 import { createJavacService, findModuleRoot } from './javac/engine.js'
 import { exportIndexDocuments } from './index/export.js'
+import { installAgentSkill } from './skill.js'
 import { registerAgentTools } from './agent-tools.js'
 
 /** Bumped on every behaviour change; surfaced by /code-view/ping. */
@@ -328,6 +329,7 @@ export async function createApp({ ctx, config, version, dir }) {
     try { ctx.logger?.warn?.(...args) } catch { /* logging is best effort */ }
   }
   const disposers = []
+  void installAgentSkill({ log })
   let session = createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config, state.roots), log, onIndexFinish: () => { void exportDocs() } })
   const javac = createJavacService({ dir, indexDir: indexDirectory(config, state.roots), log })
   const exportDocs = async () => {

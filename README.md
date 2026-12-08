@@ -12,7 +12,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 ### 能力
 
 - **入口**：`conversation.view` 标签页（id `code-view`，`order: 20`），显示在每个会话的「对话 / 轨迹 / 代码」里。
-- **索引位置**：索引放在项目根目录的 `.dsh-code-view/` 下（类似 `.git`），并自动写入 `INDEX.md`、`symbols/<模块>.tsv`、`files.tsv`、`mappers.tsv` 等纯文本索引文档，供不使用插件的 AI 直接读取；`.dsh-code-view/` 会写入 `.git/info/exclude`，不会进入版本库。
+- **索引位置**：索引放在项目根目录的 `.dsh-code-view/` 下（类似 `.git`），并自动写入 `INDEX.md`、`symbols/<模块>.jsonl`、`files.jsonl`、`mappers.jsonl` 等纯文本索引文档（每行一个 JSON 数组，列定义在 `metadata.json`），供不使用插件的 AI 直接读取；`.dsh-code-view/` 会写入 `.git/info/exclude`，不会进入版本库。
 - **项目根**：默认没有目录；页内文件夹选择器选完后写入 `$DSH_HOME/code-view/roots.json`，**重启自动恢复最近一次目录**；顶部根名 chip 可随时更换。
 - **项目树**：懒加载、目录/文件图标、排除 `target/logs/archives/node_modules/.git/.idea`、折叠全部；当前文件高亮并自动展开定位。
 - **文件标签页**：多标签、去重、`×`/中键/`Ctrl+W` 关闭、按根记忆打开列表与活动文件。
@@ -52,7 +52,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 ### Agent 工具
 
-插件把项目索引暴露给 DSH Agent（`code_status` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
+插件把项目索引暴露给 DSH Agent（`code_status` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。插件还会安装用户级 skill（`$DSH_HOME/skills/dsh-code-view/SKILL.md`）提示 Agent 何时使用这些工具；用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
 
 ## 快捷键
 
@@ -167,7 +167,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 ### Features
 
 - **Entry point**: a `conversation.view` tab (id `code-view`, `order: 20`), shown as **Chat / Trajectory / Code** in every session.
-- **Index location**: the index lives in `.dsh-code-view/` at the project root (like `.git`) and also writes model-readable documents: `INDEX.md`, `symbols/<module>.tsv`, `files.tsv`, `mappers.tsv`. The directory is added to `.git/info/exclude` so it never enters version control.
+- **Index location**: the index lives in `.dsh-code-view/` at the project root (like `.git`) and also writes model-readable documents: `INDEX.md`, `symbols/<module>.jsonl`, `files.jsonl`, `mappers.jsonl` (one JSON array per line; columns in `metadata.json`). The directory is added to `.git/info/exclude` so it never enters version control.
 - **Project root**: no directory by default; pick one with the in-page folder picker. The choice is stored in `$DSH_HOME/code-view/roots.json` and restored on restart. The root chip in the header switches directories at any time.
 - **Project tree**: lazy-loaded levels, file/folder icons, `target/logs/archives/node_modules/.git/.idea` excluded, collapse-all; the current file is highlighted, expanded into view and scrolled to.
 - **File tabs**: multiple tabs, de-duplicated, close with `×` / middle click / `Ctrl+W`; open tabs and the active file are remembered per root.
@@ -207,7 +207,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 
 ### Agent tools
 
-The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. See [docs/AGENT.md](docs/AGENT.md).
+The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. The plugin also installs a user-level skill (`$DSH_HOME/skills/dsh-code-view/SKILL.md`) telling agents when to use the tools. See [docs/AGENT.md](docs/AGENT.md).
 
 ## Shortcuts
 

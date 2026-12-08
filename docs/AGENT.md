@@ -51,12 +51,32 @@ code_diff {}
 code_diff { path: ".../OrderService.java" }
 ```
 
+## Index documents
+
+The plugin writes model-readable documents to `.dsh-code-view/` at the project root:
+
+- `INDEX.md` — counts, module table, query recipes
+- `symbols/<module>.jsonl` — one JSON array per type/member
+- `files.jsonl`, `mappers.jsonl`
+- `metadata.json` — column definitions and counts
+
+Each JSONL line is a standalone array, so `rg` works and a parser can read rows
+one at a time without loading the whole file.
+
+## Agent skill
+
+On activation the plugin installs `$DSH_HOME/skills/dsh-code-view/SKILL.md` (a
+user-level skill). It tells the model when to prefer `code_*` over `read`/`grep`.
+A user-edited copy without the managed marker is never overwritten.
+
 ## Budgets and truncation
 
 - `code_search`: default 20 results, max 80.
 - `code_read`: default 120 lines, max 400.
 - `code_context`: default ~14,000 characters, max 40,000.
-- Every truncated result sets `truncated` and provides `next` where applicable.
+- `code_context` adds callees/callers from the index by default (pass `include` to
+choose sections). Every truncated result sets `truncated` and provides `next`
+where applicable.
 - If the index is still building, tools return `reason: "index-not-ready"`; retry.
 
 ## Metrics
@@ -70,3 +90,17 @@ Use them to compare a task with the `read` + `grep` baseline.
 - Paths must resolve inside the selected project root.
 - Callers/callees use the optional javac engine; when it is unavailable the tool
   reports `engine-unavailable` rather than guessing.
+
+## Baseline
+
+Measured with `test/agent-benchmark.mjs` on the haitun backend
+(7,948 Java files, 132k-line service file):
+
+| Task | Tool tokens | read+grep tokens | Ratio | Tool calls |
+|---|---:|---:|---:|---:|
+| locate a type | 754 | 980 | 0.77x | 1 vs 2 |
+| read one method | 887 | 132,865 | 0.01x | 1 vs 1 |
+| field references | 965 | 6,273 | 0.15x | 1 vs 2 |
+| context pack | 2,071 | 132,865 | 0.02x | 1 vs 1 |
+
+Run it with `node test/agent-benchmark.mjs`; values depend on the project.
