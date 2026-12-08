@@ -1,10 +1,12 @@
 /**
- * Export the SQLite index into small, model-readable documents inside the
- * project's `.dsh-code-view/` directory.
+ * Export the SQLite index into portable text documents for AI agents that
+ * cannot query the database. The plugin itself always uses SQLite; this export
+ * is optional and configurable (`exportDocs`, `docFormat`, `docSplitThreshold`).
  *
- * Format: one JSON array per line (JSONL). Column names are defined once in
- * `metadata.json`, so every row stays line-addressable for grep while remaining
- * unambiguous to parse (unlike TSV, quotes/tabs/newlines are escaped by JSON).
+ * Formats:
+ * - jsonl (default): one JSON array per line, columns in metadata.json
+ * - tsv: tab-separated with a header row
+ * - json: one { columns, rows } document per module
  */
 import { promises as fs } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -33,14 +35,33 @@ function safeName(name) {
   return String(name).replace(/[^A-Za-z0-9._-]+/g, '_') || 'root'
 }
 
+function cell(value) {
+  return String(value == null ? '' : value).replace(/[\t\r\n]+/g, ' ').trim()
+}
+
 function dirOf(rel) {
   const parts = String(rel || '').replace(/\\/g, '/').split('/')
   if (parts.length <= 1) return '(root)'
   return parts.slice(0, Math.min(2, parts.length - 1)).join('/')
 }
 
-function jsonl(rows) {
-  return rows.map(row => JSON.stringify(row)).join('\n') + '\n'
+function extension(format) {
+  if (format === 'tsv') return 'tsv'
+  if (format === 'json') return 'json'
+  return 'jsonl'
+}
+
+async function writeRows(path, rows, format, columns) {
+  if (format === 'tsv') {
+    const body = rows.map(row => row.map(cell).join('\t')).join('\n')
+    await fs.writeFile(path, columns.join('\t') + '\n' + body + '\n', 'utf8')
+    return
+  }
+  if (format === 'json') {
+    await fs.writeFile(path, JSON.stringify({ columns, rows }) + '\n', 'utf8')
+    return
+  }
+  await fs.writeFile(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n', 'utf8')
 }
 
 async function findGitDir(root) {
@@ -71,17 +92,23 @@ async function ignoreInGit(root) {
   } catch { /* local ignore is best effort */ }
 }
 
+function normalizeFormat(value) {
+  const text = String(value || 'jsonl').toLowerCase()
+  return text === 'tsv' || text === 'json' ? text : 'jsonl'
+}
+
 /**
- * Write INDEX.md / README.md / metadata.json / JSONL files. Returns metadata.
- * @param {{ db: import('node:sqlite').DatabaseSync, root: string, log?: Function }} options
+ * @param {{ db: import('node:sqlite').DatabaseSync, root: string, log?: Function,
+ *   format?: 'jsonl'|'tsv'|'json', splitThreshold?: number }} options
  */
-export async function exportIndexDocuments({ db, root, log }) {
+export async function exportIndexDocuments({ db, root, log, format = 'jsonl', splitThreshold = 2000 }) {
+  const formatName = normalizeFormat(format)
+  const ext = extension(formatName)
+  const threshold = Math.max(1, Number(splitThreshold) || 2000)
   const stateDir = join(root, STATE_DIR)
   const symbolsDir = join(stateDir, SYMBOLS_DIR)
   await fs.mkdir(stateDir, { recursive: true })
-  for (const legacy of ['symbols.tsv', 'files.tsv', 'mappers.tsv']) {
-    await fs.rm(join(stateDir, legacy), { force: true })
-  }
+  for (const legacy of ['symbols.tsv', 'files.tsv', 'mappers.tsv']) await fs.rm(join(stateDir, legacy), { force: true })
   await fs.rm(symbolsDir, { recursive: true, force: true })
   await fs.mkdir(symbolsDir, { recursive: true })
   await ignoreInGit(root)
@@ -92,13 +119,18 @@ export async function exportIndexDocuments({ db, root, log }) {
       t.fqn AS container, f.rel AS path FROM members m JOIN types t ON t.id = m.type_id JOIN files f ON f.id = m.file_id`).all()
   const mappers = db.prepare('SELECT namespace, name, kind, path, line FROM mapper_statements ORDER BY namespace, name').all()
   const typePath = new Map(db.prepare('SELECT t.fqn AS fqn, f.rel AS rel FROM types t JOIN files f ON f.id = t.file_id').all().map(row => [row.fqn, row.rel]))
+  const packages = new Map(files.map(file => [file.rel, file.pkg || '']))
 
-  await fs.writeFile(join(stateDir, 'files.jsonl'), jsonl(files.map(row => [row.rel, row.pkg, row.size, row.mtime])), 'utf8')
+  await writeRows(join(stateDir, 'files.' + ext), files.map(row => [row.rel, row.pkg, row.size, row.mtime]), formatName, COLUMNS.files)
 
   const groups = new Map()
-  const push = (module, row, path, kind) => {
-    const entry = groups.get(module) || { rows: [], types: 0, members: 0, files: new Set() }
+  const push = (module, row, path, kind, pkg) => {
+    const entry = groups.get(module) || { rows: [], packages: new Map(), types: 0, members: 0, files: new Set() }
     entry.rows.push(row)
+    const packageName = pkg || '(default)'
+    const bucket = entry.packages.get(packageName) || []
+    bucket.push(row)
+    entry.packages.set(packageName, bucket)
     if (kind === 'type') entry.types += 1
     else entry.members += 1
     if (path) entry.files.add(path)
@@ -106,21 +138,47 @@ export async function exportIndexDocuments({ db, root, log }) {
   }
   for (const type of types) {
     const rel = typePath.get(type.fqn) || ''
-    push(moduleOf(rel), ['type', type.name, type.fqn, rel, type.line, type.kind + ' ' + type.name], rel, 'type')
+    const pkg = packages.get(rel) || ''
+    push(moduleOf(rel), ['type', type.name, type.fqn, rel, type.line, type.kind + ' ' + type.name], rel, 'type', pkg)
   }
   for (const member of members) {
-    push(moduleOf(member.path), ['member', member.name, member.container, member.path, member.line, member.signature || member.kind], member.path, 'member')
+    const pkg = packages.get(member.path) || ''
+    push(moduleOf(member.path), ['member', member.name, member.container, member.path, member.line, member.signature || member.kind], member.path, 'member', pkg)
   }
 
   const moduleDocs = []
   for (const [module, entry] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    entry.rows.sort((a, b) => String(a[3]).localeCompare(String(b[3])) || a[4] - b[4])
-    const name = safeName(module) + '.jsonl'
-    await fs.writeFile(join(symbolsDir, name), jsonl(entry.rows), 'utf8')
-    moduleDocs.push({ module, file: SYMBOLS_DIR + '/' + name, types: entry.types, members: entry.members, files: entry.files.size })
+    const split = entry.rows.length > threshold
+    if (!split) {
+      entry.rows.sort((a, b) => String(a[3]).localeCompare(String(b[3])) || a[4] - b[4])
+      const name = safeName(module) + '.' + ext
+      await writeRows(join(symbolsDir, name), entry.rows, formatName, COLUMNS.symbols)
+      moduleDocs.push({ module, file: SYMBOLS_DIR + '/' + name, split: false, types: entry.types, members: entry.members, files: entry.files.size })
+      continue
+    }
+    const moduleDirName = safeName(module)
+    const moduleDir = join(symbolsDir, moduleDirName)
+    await fs.mkdir(moduleDir, { recursive: true })
+    const packageDocs = []
+    for (const [pkg, rows] of [...entry.packages.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      rows.sort((a, b) => String(a[3]).localeCompare(String(b[3])) || a[4] - b[4])
+      const name = safeName(pkg) + '.' + ext
+      await writeRows(join(moduleDir, name), rows, formatName, COLUMNS.symbols)
+      packageDocs.push({ package: pkg, file: SYMBOLS_DIR + '/' + moduleDirName + '/' + name, symbols: rows.length })
+    }
+    const moduleIndex = `# ${module}
+
+Symbols split by package (${packageDocs.length} packages, ${entry.rows.length} rows).
+
+| Package | File | Symbols |
+|---|---|---|
+${packageDocs.map(item => `| \`${item.package}\` | \`${item.file}\` | ${item.symbols} |`).join('\n')}
+`
+    await fs.writeFile(join(moduleDir, 'INDEX.md'), moduleIndex, 'utf8')
+    moduleDocs.push({ module, dir: SYMBOLS_DIR + '/' + moduleDirName + '/', split: true, packages: packageDocs.length, types: entry.types, members: entry.members, files: entry.files.size })
   }
 
-  await fs.writeFile(join(stateDir, 'mappers.jsonl'), jsonl(mappers.map(row => [row.namespace, row.name, row.kind, relPath(root, row.path), row.line])), 'utf8')
+  await writeRows(join(stateDir, 'mappers.' + ext), mappers.map(row => [row.namespace, row.name, row.kind, relPath(root, row.path), row.line]), formatName, COLUMNS.mappers)
 
   const dirs = new Map()
   for (const file of files) {
@@ -139,27 +197,29 @@ export async function exportIndexDocuments({ db, root, log }) {
   const metadata = {
     root,
     generatedAt,
+    format: formatName,
+    splitThreshold: threshold,
     files: files.length,
     types: types.length,
     members: members.length,
     mappers: mappers.length,
-    format: 'jsonl-arrays',
     columns: COLUMNS,
-    docs: {
-      symbols: SYMBOLS_DIR + '/',
-      files: 'files.jsonl',
-      mappers: 'mappers.jsonl',
-    },
+    docs: { symbols: SYMBOLS_DIR + '/', files: 'files.' + ext, mappers: 'mappers.' + ext },
     modules: moduleDocs,
   }
   await fs.writeFile(join(stateDir, 'metadata.json'), JSON.stringify(metadata, null, 2) + '\n', 'utf8')
 
   const top = [...dirs.entries()].sort((a, b) => b[1].files - a[1].files).slice(0, 40)
+  const formatHint = formatName === 'tsv'
+    ? 'Files are tab-separated with a header row; grep works line by line.'
+    : formatName === 'json'
+      ? 'Each file is a JSON object with `columns` and `rows` arrays.'
+      : 'Each line is a standalone JSON array; `rg` works line by line.'
   const index = `# Code Index
 
 Generated: ${generatedAt}
 Root: \`${root}\`
-Format: one JSON array per line; columns are defined in \`metadata.json\`.
+Format: ${formatName} — ${formatHint}
 
 | Metric | Count |
 |---|---|
@@ -168,22 +228,20 @@ Format: one JSON array per line; columns are defined in \`metadata.json\`.
 | Members | ${members.length} |
 | Mapper statements | ${mappers.length} |
 
-The plugin rebuilds this directory; it is safe to delete. Git excludes it via
-\`.git/info/exclude\`, and the local \`.gitignore\` here keeps it out of commits.
+The plugin rebuilds this directory when export is enabled; it is safe to delete.
+Git excludes it via \`.git/info/exclude\`, and the local \`.gitignore\` here keeps
+it out of commits.
 
 ## Symbol files
 
-Read only the module you need. Each line is a JSON array:
+Large modules are split by package (\`symbols/<module>/\`); small modules stay in
+one file. Read only the package you need.
 
-- symbols: \`["kind","name","fqn","path","line","signature"]\`
-- files: \`["rel","package","size","mtime"]\`
-- mappers: \`["namespace","name","kind","path","line"]\`
-
-| Module | File | Types | Members |
+| Module | Document | Types | Members |
 |---|---|---|---|
-${moduleDocs.map(item => `| \`${item.module}\` | \`${item.file}\` | ${item.types} | ${item.members} |`).join('\n')}
+${moduleDocs.map(item => `| \`${item.module}\` | \`${item.split ? item.dir : item.file}\` | ${item.types} | ${item.members} |`).join('\n')}
 
-For members, \`fqn\` is the owning type and \`path\` is repository-relative.
+Also see \`files.${ext}\` (file list) and \`mappers.${ext}\` (MyBatis statements).
 
 ## Directory map
 
@@ -193,48 +251,33 @@ ${top.map(([dir, entry]) => `| \`${dir}\` | ${entry.files} | ${entry.types} |`).
 
 ## Query recipes
 
-Find a symbol by name across all modules:
-
 \`\`\`sh
-rg -n '"OrderService"' .dsh-code-view/symbols/
+rg -n "OrderService" .dsh-code-view/symbols/
+rg -n "selectById" .dsh-code-view/mappers.${ext}
 \`\`\`
 
-List methods of a class (second column is the owning fqn):
-
-\`\`\`sh
-rg -n '"com\\.example\\.OrderService"' .dsh-code-view/symbols/backend-common.jsonl | rg '"member"'
-\`\`\`
-
-Find mapper statements:
-
-\`\`\`sh
-rg -n 'selectById' .dsh-code-view/mappers.jsonl
-\`\`\`
-
-Each JSON array can be parsed on its own; use the \`path\` and \`line\` fields to
-read the real source range.
+Use \`path\` and \`line\` to read the real source range.
 `
   await fs.writeFile(join(stateDir, 'INDEX.md'), index, 'utf8')
 
   const readme = `# .dsh-code-view
 
-Generated index documents for AI agents and humans. Do not edit by hand.
+Generated index documents for AI agents and humans (optional export).
 
 - \`INDEX.md\` — overview, module table, query recipes
-- \`symbols/<module>.jsonl\` — one JSON array per type/member
-- \`files.jsonl\` — Java file list with package
-- \`mappers.jsonl\` — MyBatis mapper statements
-- \`metadata.json\` — counts, columns and module list
-- \`index/\` — SQLite index used by the plugin
+- \`symbols/\` — type/member locations; large modules split by package
+- \`files.${ext}\` — Java file list
+- \`mappers.${ext}\` — MyBatis mapper statements
+- \`metadata.json\` — counts, format, columns, module list
+- \`index/\` — SQLite index (primary source for the plugin)
 
-Every JSONL line is a standalone JSON array; column order is listed in
-\`metadata.json\` under \`columns\`. Paths are relative to the project root.
+Format: ${formatName}. Columns are listed in \`metadata.json\`; paths are relative
+to the project root.
 `
   await fs.writeFile(join(stateDir, 'README.md'), readme, 'utf8')
-
   await fs.writeFile(join(stateDir, '.gitignore'), '# Generated by dsh-code-view; never commit index output.\n*\n', 'utf8')
 
-  if (log) log('index documents exported: %s files, %s symbols in %s modules', files.length, types.length + members.length, moduleDocs.length)
+  if (log) log('index documents exported (%s): %s files, %s symbols, %s modules', formatName, files.length, types.length + members.length, moduleDocs.length)
   return metadata
 }
 

@@ -53,6 +53,10 @@ code_diff { path: ".../OrderService.java" }
 
 ## Index documents
 
+The SQLite index is the primary source; the text export is optional (default off).
+Enable it with `exportDocs: true` or the **Export index documents** menu, and pick
+`docFormat` (`jsonl` / `tsv` / `json`) plus `docSplitThreshold` for package splits.
+
 The plugin writes model-readable documents to `.dsh-code-view/` at the project root:
 
 - `INDEX.md` — counts, module table, query recipes
@@ -73,7 +77,8 @@ A user-edited copy without the managed marker is never overwritten.
 
 - `code_search`: default 20 results, max 80.
 - `code_read`: default 120 lines, max 400.
-- `code_context`: default ~14,000 characters, max 40,000.
+- `code_context`: default ~14,000 characters, max 40,000; add `include: ['precise']`
+  to resolve callers with the javac engine instead of the index.
 - `code_context` adds callees/callers from the index by default (pass `include` to
 choose sections). Every truncated result sets `truncated` and provides `next`
 where applicable.

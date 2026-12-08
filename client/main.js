@@ -3434,6 +3434,7 @@ function Page(props) {
         { label: '折叠项目树', run: () => setExpanded(new Set()) },
         { label: '刷新索引', run: () => { void api('/reindex', {}).catch(() => {}) } },
         { label: '重载项目根', run: () => { void loadRoot() } },
+        { label: '导出索引文档', run: async () => { try { const result = await api('/export-docs', {}); setToast('已导出 ' + ((result.modules || []).length) + ' 个模块') } catch (failure) { setToast('导出失败: ' + String(failure.message || failure)) } } },
         { label: '护眼模式', hint: eye ? '开' : '关', active: eye, run: () => setEye(value => !value) },
         { label: '精确引擎', hint: engine === 'javac' ? '开' : '关', active: engine === 'javac', run: () => toggleEngine() },
       ],

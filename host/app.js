@@ -330,17 +330,18 @@ export async function createApp({ ctx, config, version, dir }) {
   }
   const disposers = []
   void installAgentSkill({ log })
-  let session = createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config, state.roots), log, onIndexFinish: () => { void exportDocs() } })
+  const autoExportDocs = config?.exportDocs === true
+  let session = createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config, state.roots), log, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
   const javac = createJavacService({ dir, indexDir: indexDirectory(config, state.roots), log })
   const exportDocs = async () => {
     if (!session || !session.store || !state.roots[0]) return
     try {
-      await exportIndexDocuments({ db: session.store.db, root: state.roots[0], log })
+      await exportIndexDocuments({ db: session.store.db, root: state.roots[0], log, format: config?.docFormat, splitThreshold: config?.docSplitThreshold })
     } catch (error) {
       log('index document export failed: %s', error?.message)
     }
   }
-  setTimeout(() => { void exportDocs() }, 3500)
+  if (autoExportDocs) setTimeout(() => { void exportDocs() }, 3500)
   if (ctx.tools && typeof ctx.tools.register === 'function') {
     try {
       const toolDisposers = registerAgentTools({ ctx, getSession: () => session, getRoots: () => state.roots, javac, findModuleRoot, log })
@@ -428,7 +429,7 @@ export async function createApp({ ctx, config, version, dir }) {
       if (session) session.dispose()
       state.roots = next
       await persistRoots(config, next)
-      session = createSession({ roots: next, exclude, indexDir: indexDirectory(config, next), log, onIndexFinish: () => { void exportDocs() } })
+      session = createSession({ roots: next, exclude, indexDir: indexDirectory(config, next), log, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
       sendJson(res, 200, { ok: true, roots: state.roots, index: session ? session.builder.status() : emptyIndex() })
     } catch (error) {
       sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
@@ -541,6 +542,18 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!guard(req, res, 'GET')) return
     try { await javac.ensureCompiled() } catch { /* status carries the error */ }
     sendJson(res, 200, { ok: true, ...javac.status() })
+  })
+
+  register('/code-view/export-docs', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const metadata = await exportIndexDocuments({ db: active.store.db, root: state.roots[0], log, format: config?.docFormat, splitThreshold: config?.docSplitThreshold })
+      sendJson(res, 200, { ok: true, ...metadata })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
   })
 
   register('/code-view/agent-tools', async (req, res) => {

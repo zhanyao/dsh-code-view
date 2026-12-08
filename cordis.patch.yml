@@ -16,5 +16,12 @@
           - node_modules
           - .git
           - .idea
+          - .dsh-code-view
         # Refuse files larger than this (bytes).
         maxFileBytes: 8388608
+        # Optional portable index documents for agents that cannot query SQLite.
+        exportDocs: false
+        # jsonl | tsv | json
+        docFormat: jsonl
+        # Split modules with more symbols than this into per-package files.
+        docSplitThreshold: 2000

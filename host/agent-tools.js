@@ -413,7 +413,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
         line: { type: 'integer', description: '1-based line of the target symbol; defaults to the first type' },
         symbol: { type: 'string', description: 'Optional type or member name to locate' },
         budget: { type: 'integer', description: 'Approximate max characters, 2000-40000; defaults to 14000' },
-        include: { type: 'array', items: { type: 'string', enum: ['endpoint', 'tests', 'mapper', 'callers', 'callees'] }, description: 'Optional sections to include' },
+        include: { type: 'array', items: { type: 'string', enum: ['endpoint', 'tests', 'mapper', 'callers', 'callees', 'precise'] }, description: 'Optional sections to include' },
       },
       required: ['path'],
       additionalProperties: false,
@@ -491,7 +491,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
             }
           }
         }
-        if (include.has('callers')) {
+        if (include.has('callers') && !include.has('precise')) {
           try {
             const result = await active.query.references({ path: file, line: member.line, column: 1, limit: 300 })
             const rows = []
@@ -517,6 +517,20 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
             }
           } catch { /* best effort */ }
         }
+      }
+      if (member && member.kind === 'method' && include.has('callers') && include.has('precise') && javac && findModuleRoot) {
+        try {
+          const moduleRoot = (await findModuleRoot(file)) || root()
+          const result = await javac.query(moduleRoot, { op: 'callers', path: file, line: member.line, column: 1 })
+          const rows = (result.locations || []).slice(0, 12).map(item => `${item.name || ''}  ${item.path || ''}:${item.line || 1}`)
+          if (rows.length) {
+            const body = rows.join('\n')
+            if (used + body.length <= budget) {
+              used += body.length
+              sections.push({ title: 'callers (javac)', reason: 'precise compiler call sites', items: result.locations.slice(0, 12), text: body })
+            }
+          }
+        } catch { /* precise engine unavailable: keep the index callers if present */ }
       }
       try {
         const mapper = await active.query.mapperAt({ path: file, line: member ? member.line : type.line, column: 1 })
@@ -549,23 +563,6 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
             }
           }
         } catch { /* endpoint scan is optional */ }
-      }
-      if (javac && findModuleRoot) {
-        for (const op of ['callers', 'callees']) {
-          if (!include.has(op)) continue
-          try {
-            const moduleRoot = (await findModuleRoot(file)) || root()
-            const result = await javac.query(moduleRoot, { op, path: file, line: member ? member.line : type.line, column: 1 })
-            const rows = (result.locations || []).slice(0, 10).map(item => `${item.name || ''}  ${item.path || ''}:${item.line || 1}`)
-            if (rows.length) {
-              const body = rows.join('\n')
-              if (used + body.length <= budget) {
-                used += body.length
-                sections.push({ title: op, reason: 'javac ' + op, text: body })
-              }
-            }
-          } catch { /* engine may be unavailable */ }
-        }
       }
       const text = sections.map(section => `## ${section.title}\n${section.text}`).join('\n\n')
       return {
