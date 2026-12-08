@@ -92,7 +92,7 @@ async function collectXmlFiles(roots, exclude) {
   }
   return found
 }
-export function createBuilder({ roots, exclude, store, log }) {
+export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   const progress = {
     state: 'idle',
     done: 0,
@@ -299,6 +299,9 @@ export function createBuilder({ roots, exclude, store, log }) {
         try { store.db.exec('PRAGMA synchronous = NORMAL') } catch { /* optional */ }
         lastFinished = Date.now()
         running = null
+        if (typeof onIndexFinish === 'function') {
+          try { void onIndexFinish(progress) } catch { /* export must not break indexing */ }
+        }
       }
     })()
     return running

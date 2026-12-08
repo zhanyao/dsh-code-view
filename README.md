@@ -12,6 +12,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 ### 能力
 
 - **入口**：`conversation.view` 标签页（id `code-view`，`order: 20`），显示在每个会话的「对话 / 轨迹 / 代码」里。
+- **索引位置**：索引放在项目根目录的 `.dsh-code-view/` 下（类似 `.git`），并自动写入 `INDEX.md`、`symbols/<模块>.tsv`、`files.tsv`、`mappers.tsv` 等纯文本索引文档，供不使用插件的 AI 直接读取；`.dsh-code-view/` 会写入 `.git/info/exclude`，不会进入版本库。
 - **项目根**：默认没有目录；页内文件夹选择器选完后写入 `$DSH_HOME/code-view/roots.json`，**重启自动恢复最近一次目录**；顶部根名 chip 可随时更换。
 - **项目树**：懒加载、目录/文件图标、排除 `target/logs/archives/node_modules/.git/.idea`、折叠全部；当前文件高亮并自动展开定位。
 - **文件标签页**：多标签、去重、`×`/中键/`Ctrl+W` 关闭、按根记忆打开列表与活动文件。
@@ -49,7 +50,11 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **性能**：全量重建 7,943 个 Java 文件约 **3.4 秒**（worker_threads 并行解析 + 多行批量插入 + `synchronous=OFF`）；增量启动约 1 秒。快速打开改为服务端检索（约 0.2 秒，此前 ~2.2 秒）；引用查找并行读取（约 1.7 秒 → 0.5 秒）；代码区按视口虚拟化渲染（只挂载可见行 + 40 行预渲染，8,000 行文件不再一次性创建 8,000 个行节点）；代码行 memo 化，悬停/移动光标只重绘受影响行。
 - **热更新**：`tooling/watch.mjs` 重建 `client.js`；Host 侧模块 resolve hook 让 `host/` 下任意文件改动自动重载。
 
-### 快捷键
+### Agent 工具
+
+插件把项目索引暴露给 DSH Agent（`code_status` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
+
+## 快捷键
 
 | 动作 | 快捷键 |
 |---|---|
@@ -162,6 +167,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 ### Features
 
 - **Entry point**: a `conversation.view` tab (id `code-view`, `order: 20`), shown as **Chat / Trajectory / Code** in every session.
+- **Index location**: the index lives in `.dsh-code-view/` at the project root (like `.git`) and also writes model-readable documents: `INDEX.md`, `symbols/<module>.tsv`, `files.tsv`, `mappers.tsv`. The directory is added to `.git/info/exclude` so it never enters version control.
 - **Project root**: no directory by default; pick one with the in-page folder picker. The choice is stored in `$DSH_HOME/code-view/roots.json` and restored on restart. The root chip in the header switches directories at any time.
 - **Project tree**: lazy-loaded levels, file/folder icons, `target/logs/archives/node_modules/.git/.idea` excluded, collapse-all; the current file is highlighted, expanded into view and scrolled to.
 - **File tabs**: multiple tabs, de-duplicated, close with `×` / middle click / `Ctrl+W`; open tabs and the active file are remembered per root.
@@ -199,7 +205,11 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Performance**: a full rebuild of 7,943 Java files takes about **3.4 s** (worker_threads parsing, multi-row inserts, `synchronous=OFF`); an incremental start is about 1 s. Quick open is a server-side search now (about 0.2 s instead of ~2.2 s); references read files in parallel (~1.7 s → 0.5 s); the code area renders virtualized rows (visible lines plus 40 rows of overscan, so an 8,000-line file no longer mounts 8,000 line nodes); code lines are memoized so hover and cursor moves only repaint affected rows.
 - **Hot reload**: `tooling/watch.mjs` rebuilds `client.js`; a Host-side resolve hook reloads any change under `host/`.
 
-### Shortcuts
+### Agent tools
+
+The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. See [docs/AGENT.md](docs/AGENT.md).
+
+## Shortcuts
 
 | Action | Shortcut |
 |---|---|

@@ -16,11 +16,13 @@ import { createQuery } from './index/query.js'
 import { openStore } from './index/store.js'
 import { gitDiff, gitStatus } from './git.js'
 import { createJavacService, findModuleRoot } from './javac/engine.js'
+import { exportIndexDocuments } from './index/export.js'
+import { registerAgentTools } from './agent-tools.js'
 
 /** Bumped on every behaviour change; surfaced by /code-view/ping. */
 export const HOST_VERSION = 4
 
-const DEFAULT_EXCLUDE = ['target', 'logs', 'archives', 'node_modules', '.git', '.idea']
+const DEFAULT_EXCLUDE = ['target', 'logs', 'archives', 'node_modules', '.git', '.idea', '.dsh-code-view']
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 const MAX_ENTRIES = 4000
 const MAX_PAGE_LINES = 8000
@@ -42,13 +44,20 @@ function normalizeMaxBytes(config) {
   return Number.isFinite(value) && value > 0 ? value : DEFAULT_MAX_BYTES
 }
 
-function indexDirectory(config) {
+function configDirectory(config) {
+  if (typeof config?.configDir === 'string' && config.configDir.trim() !== '') return resolve(config.configDir)
+  return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'code-view')
+}
+
+function indexDirectory(config, roots) {
   if (typeof config?.indexDir === 'string' && config.indexDir.trim() !== '') return resolve(config.indexDir)
-  return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'code-view', 'index')
+  const first = Array.isArray(roots) ? roots.find(value => typeof value === 'string' && value.trim() !== '') : ''
+  if (first) return join(resolve(first), '.dsh-code-view', 'index')
+  return join(configDirectory(config), 'index')
 }
 
 function rootsFile(config) {
-  return join(dirname(indexDirectory(config)), 'roots.json')
+  return join(configDirectory(config), 'roots.json')
 }
 
 function readPersistedRoots(config) {
@@ -283,10 +292,10 @@ async function browseDirectories(requested) {
 }
 
 /** Create the index session for one root list (null when there is no root). */
-function createSession({ roots, exclude, indexDir, log }) {
+function createSession({ roots, exclude, indexDir, log, onIndexFinish }) {
   if (roots.length === 0) return null
   const store = openStore(indexDir, roots)
-  const builder = createBuilder({ roots, exclude, store, log })
+  const builder = createBuilder({ roots, exclude, store, log, onIndexFinish })
   let query = null
   try {
     query = createQuery({ store, log })
@@ -319,8 +328,28 @@ export async function createApp({ ctx, config, version, dir }) {
     try { ctx.logger?.warn?.(...args) } catch { /* logging is best effort */ }
   }
   const disposers = []
-  let session = createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config), log })
-  const javac = createJavacService({ dir, indexDir: indexDirectory(config), log })
+  let session = createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config, state.roots), log, onIndexFinish: () => { void exportDocs() } })
+  const javac = createJavacService({ dir, indexDir: indexDirectory(config, state.roots), log })
+  const exportDocs = async () => {
+    if (!session || !session.store || !state.roots[0]) return
+    try {
+      await exportIndexDocuments({ db: session.store.db, root: state.roots[0], log })
+    } catch (error) {
+      log('index document export failed: %s', error?.message)
+    }
+  }
+  setTimeout(() => { void exportDocs() }, 3500)
+  if (ctx.tools && typeof ctx.tools.register === 'function') {
+    try {
+      const toolDisposers = registerAgentTools({ ctx, getSession: () => session, getRoots: () => state.roots, javac, findModuleRoot, log })
+      state.agentTools = Array.isArray(toolDisposers.names) ? toolDisposers.names : []
+      for (const dispose of toolDisposers) {
+        if (typeof dispose === 'function') disposers.push(dispose)
+      }
+    } catch (error) {
+      log('agent tools registration failed: %s', error?.message)
+    }
+  }
 
   const emptyIndex = () => ({ state: 'idle', done: 0, total: 0, parsed: 0, removed: 0, startedAt: 0, finishedAt: 0, error: null, generation: 0, stats: { files: 0, types: 0, members: 0 } })
 
@@ -397,7 +426,7 @@ export async function createApp({ ctx, config, version, dir }) {
       if (session) session.dispose()
       state.roots = next
       await persistRoots(config, next)
-      session = createSession({ roots: next, exclude, indexDir: indexDirectory(config), log })
+      session = createSession({ roots: next, exclude, indexDir: indexDirectory(config, next), log, onIndexFinish: () => { void exportDocs() } })
       sendJson(res, 200, { ok: true, roots: state.roots, index: session ? session.builder.status() : emptyIndex() })
     } catch (error) {
       sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
@@ -510,6 +539,11 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!guard(req, res, 'GET')) return
     try { await javac.ensureCompiled() } catch { /* status carries the error */ }
     sendJson(res, 200, { ok: true, ...javac.status() })
+  })
+
+  register('/code-view/agent-tools', async (req, res) => {
+    if (!guard(req, res, 'GET')) return
+    sendJson(res, 200, { ok: true, tools: state.agentTools || [] })
   })
 
   register('/code-view/status', async (req, res) => {
@@ -712,7 +746,7 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!guard(req, res, 'POST')) return
     try {
       const body = await readJson(req)
-      const file = join(indexDirectory(config), '..', 'client.log')
+      const file = join(configDirectory(config), 'client.log')
       await fs.appendFile(file, JSON.stringify({ time: new Date().toISOString(), message: body.message, stack: body.stack, url: body.url }) + '\n', 'utf8')
       sendJson(res, 200, { ok: true })
     } catch (error) {

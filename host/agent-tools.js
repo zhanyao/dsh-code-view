@@ -1,0 +1,499 @@
+/**
+ * Agent-facing code reading tools.
+ *
+ * Registered on the Host `ctx.tools` registry by the Web app, backed by the same
+ * index session that serves the page. Every tool is read-only, root-scoped and
+ * returns a compact, budgeted answer instead of whole files.
+ */
+import { promises as fs } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { gitDiff, gitStatus } from './git.js'
+
+const DEFAULT_SEARCH_LIMIT = 20
+const MAX_SEARCH_LIMIT = 80
+const DEFAULT_READ_LINES = 120
+const MAX_READ_LINES = 400
+const DEFAULT_CONTEXT_CHARS = 14000
+
+const metrics = { calls: 0, errors: 0, ms: 0, bytes: 0, byTool: Object.create(null) }
+
+function record(name, started, error, text) {
+  const elapsed = Date.now() - started
+  metrics.calls += 1
+  metrics.ms += elapsed
+  if (error) metrics.errors += 1
+  metrics.bytes += Buffer.byteLength(String(text || ''), 'utf8')
+  const bucket = metrics.byTool[name] || (metrics.byTool[name] = { calls: 0, ms: 0, errors: 0 })
+  bucket.calls += 1
+  bucket.ms += elapsed
+  if (error) bucket.errors += 1
+}
+
+function indexGate(active) {
+  if (!active.builder || typeof active.builder.status !== 'function') return null
+  const state = active.builder.status()
+  if (state && state.state !== 'ready') {
+    try { active.builder.ensure() } catch { /* started by the host already */ }
+    return { ok: false, reason: 'index-not-ready', index: state, text: 'The code index is still building (' + (state.done || 0) + '/' + (state.total || 0) + '). Retry in a moment.' }
+  }
+  return null
+}
+
+function fail(message, code = 'bad-arguments') {
+  throw Object.assign(new Error(message), { code })
+}
+
+function asText(value) {
+  if (typeof value === 'string') return value
+  return JSON.stringify(value, null, 2)
+}
+
+function lineTag(number, text) {
+  return String(number).padStart(5, ' ') + '  ' + text
+}
+
+function clip(value, max) {
+  const text = String(value == null ? '' : value)
+  return text.length > max ? text.slice(0, max) + '…' : text
+}
+
+function withinRoot(root, input) {
+  if (!root) fail('no project root is selected', 'no-root')
+  if (typeof input !== 'string' || input.trim() === '') fail('path is required')
+  const absolute = isAbsolute(input) ? resolve(input) : resolve(join(root, input))
+  const normalizedRoot = resolve(root)
+  if (absolute !== normalizedRoot && !absolute.toLowerCase().startsWith(normalizedRoot.toLowerCase() + sep)) {
+    fail('path is outside the project root', 'outside-root')
+  }
+  return absolute
+}
+
+function relativeTo(root, absolute) {
+  try { return relative(root, absolute).replace(/\\/g, '/') } catch { return absolute }
+}
+
+async function readFileLines(path) {
+  const text = await fs.readFile(path, 'utf8')
+  return { text, lines: text.split(/\r\n|\r|\n/) }
+}
+
+function symbolLine(outline, symbol) {
+  if (!symbol || !outline || !Array.isArray(outline.types)) return 0
+  const needle = symbol.toLowerCase()
+  for (const type of outline.types) {
+    if (String(type.name).toLowerCase() === needle || String(type.fqn).toLowerCase() === needle || String(type.fqn).toLowerCase().endsWith('.' + needle)) return type.line
+    for (const child of type.children || []) {
+      if (String(child.name).toLowerCase() === needle) return child.line
+    }
+  }
+  return 0
+}
+
+function findMember(outline, line) {
+  let type = null
+  for (const candidate of (outline && outline.types) || []) {
+    if (candidate.line <= line) type = candidate
+  }
+  if (!type) return { type: null, member: null }
+  let member = null
+  for (const candidate of type.children || []) {
+    if (candidate.line <= line) member = candidate
+  }
+  return { type, member }
+}
+
+function flattenItems(items, limit) {
+  return (items || []).slice(0, limit).map(item => ({
+    kind: item.kind,
+    name: item.name,
+    detail: clip(item.detail || item.signature || '', 180),
+    path: item.path,
+    line: item.line || 1,
+    col: item.col || 1,
+  }))
+}
+
+function textForItems(items) {
+  return items.map(item => `${item.kind.padEnd(7)} ${item.name}  ${item.detail ? '— ' + item.detail : ''}  (${item.path}:${item.line})`).join('\n')
+}
+
+export function registerAgentTools({ ctx, getSession, getRoots, javac, findModuleRoot, log }) {
+  if (!ctx || !ctx.tools || typeof ctx.tools.register !== 'function') return []
+
+  const disposers = []
+  const names = []
+  const root = () => (getRoots ? getRoots()[0] : '') || ''
+  const session = () => (getSession ? getSession() : null)
+  const ready = () => {
+    const active = session()
+    if (!active || !active.query) fail('the code index is not ready; choose a project root first', 'no-root')
+    return active
+  }
+
+  const register = (name, definition) => {
+    const execute = definition.execute
+    definition = {
+      ...definition,
+      async execute(args, exec) {
+        const started = Date.now()
+        try {
+          const value = await execute(args || {}, exec || {})
+          const text = value && typeof value === 'object' && value.text ? value.text : asText(value)
+          record(name, started, false, text)
+          return value
+        } catch (error) {
+          record(name, started, true, error && error.message)
+          throw error
+        }
+      },
+    }
+    names.push(name)
+    const disposer = ctx.tools.register(definition)
+    if (typeof disposer === 'function') disposers.push(disposer)
+    return disposer
+  }
+
+  const output = {
+    schema: { type: 'object' },
+    render: (_args, value) => [{ type: 'text', text: value && value.text ? value.text : asText(value) }],
+  }
+
+  register('code_status', {
+    name: 'code_status',
+    description: 'Report the code index root, readiness, size and tool metrics. Call this first when you are unsure whether the Java index is available.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    output,
+    async execute() {
+      const active = session()
+      if (!active) {
+        return { ok: false, reason: 'no-root', root: '', text: 'No project root is selected. Ask the user to open the Code tab and choose a directory.' }
+      }
+      const index = active.builder && typeof active.builder.status === 'function' ? active.builder.status() : {}
+      const stats = active.store && typeof active.store.stats === 'function' ? active.store.stats() : {}
+      const text = [
+        'root: ' + root(),
+        'index: ' + (index.state || 'unknown') + ' ' + (index.done || 0) + '/' + (index.total || 0),
+        'files: ' + (stats.files || 0) + '  types: ' + (stats.types || 0) + '  members: ' + (stats.members || 0),
+        'metrics: ' + metrics.calls + ' calls, ' + metrics.errors + ' errors, ' + Math.round(metrics.ms / Math.max(1, metrics.calls)) + ' ms avg',
+      ].join('\n')
+      return { ok: true, root: root(), index, stats, metrics, text }
+    },
+  })
+
+  register('code_search', {
+    name: 'code_search',
+    description: 'Search the Java project index for symbols, files, Spring endpoints or MyBatis mapper statements. Returns locations and small metadata, never file bodies. Prefer this over grep for names.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Name, path fragment, endpoint path, mapper id, or Class.method' },
+        kind: { type: 'string', enum: ['symbol', 'file', 'endpoint', 'mapper', 'all'], description: 'Result kind; defaults to all' },
+        limit: { type: 'integer', description: 'Max results, 1-80; defaults to 20' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args) {
+      const term = String(args.query || '').trim()
+      if (!term) fail('query is required')
+      const limit = Math.max(1, Math.min(MAX_SEARCH_LIMIT, Number(args.limit) || DEFAULT_SEARCH_LIMIT))
+      const kind = String(args.kind || 'all')
+      const active = ready()
+      const gate = indexGate(active)
+      if (gate) return gate
+      let items = []
+      if (kind === 'file') {
+        const result = await active.query.quickOpen({ query: term, limit })
+        items = (result.files || []).map(file => ({ kind: 'file', name: file.name, detail: file.rel, path: file.path, line: 1, col: 1 }))
+      } else if (kind === 'endpoint') {
+        const result = await active.query.endpoints({})
+        const needle = term.toLowerCase()
+        items = (result.items || []).filter(item => (item.path + ' ' + item.controller + ' ' + item.name).toLowerCase().includes(needle))
+          .slice(0, limit)
+          .map(item => ({ kind: 'endpoint', name: item.method + ' ' + item.path, detail: item.controller + '.' + item.name, path: item.file, line: item.line, col: 1 }))
+      } else {
+        const result = await active.query.everywhere({ query: term, limit: MAX_SEARCH_LIMIT })
+        items = flattenItems(result.items || [], MAX_SEARCH_LIMIT)
+        if (kind === 'symbol') items = items.filter(item => item.kind === 'type' || item.kind === 'method' || item.kind === 'field')
+        if (kind === 'mapper') items = items.filter(item => item.kind === 'mapper')
+        items = items.slice(0, limit)
+      }
+      const text = items.length ? textForItems(items) : 'No matches.'
+      return { ok: true, query: term, kind, items, truncated: items.length >= limit, text }
+    },
+  })
+
+  register('code_outline', {
+    name: 'code_outline',
+    description: 'List the types, methods and fields of one file with line numbers, without method bodies. Use it before reading a Java file.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'File path, absolute or relative to the project root' },
+        includeFields: { type: 'boolean', description: 'Include fields; defaults to true' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args) {
+      const active = ready()
+      const gate = indexGate(active)
+      if (gate) return gate
+      const file = withinRoot(root(), args.path)
+      const outline = await active.query.outline({ path: file })
+      const includeFields = args.includeFields !== false
+      const rows = []
+      for (const type of outline.types || []) {
+        rows.push({ kind: type.kind, name: type.name, line: type.line, container: type.fqn, signature: type.fqn })
+        for (const child of type.children || []) {
+          if (!includeFields && (child.kind === 'field' || child.kind === 'enum-constant')) continue
+          rows.push({ kind: child.kind, name: child.name, line: child.line, container: type.name, signature: child.signature || '' })
+        }
+      }
+      const text = rows.map(row => lineTag(row.line, `${row.kind.padEnd(9)} ${row.name}${row.signature && row.signature !== row.name ? '  ' + clip(row.signature, 120) : ''}`)).join('\n')
+      return { ok: true, path: file, rel: relativeTo(root(), file), items: rows, text: text || 'No symbols.' }
+    },
+  })
+
+  register('code_read', {
+    name: 'code_read',
+    description: 'Read one symbol body or a bounded line range with line numbers. Use symbol/path instead of reading a whole file; the result is capped and reports truncation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'File path, absolute or relative to the project root' },
+        symbol: { type: 'string', description: 'Type or member name to locate; optional if line is given' },
+        line: { type: 'integer', description: '1-based start line; defaults to the symbol line' },
+        maxLines: { type: 'integer', description: 'Max lines to return, 1-400; defaults to 120' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args) {
+      const active = ready()
+      const gate = indexGate(active)
+      if (gate) return gate
+      const file = withinRoot(root(), args.path)
+      const maxLines = Math.max(1, Math.min(MAX_READ_LINES, Number(args.maxLines) || DEFAULT_READ_LINES))
+      let start = Number(args.line) || 0
+      let outline = null
+      if (args.symbol || !start) {
+        outline = await active.query.outline({ path: file })
+        if (!start) start = symbolLine(outline, args.symbol)
+      }
+      if (!start) fail('line or a matching symbol is required', 'not-found')
+      const { lines } = await readFileLines(file)
+      const end = Math.min(lines.length, start - 1 + maxLines)
+      const slice = []
+      for (let i = start - 1; i < end; i += 1) slice.push([i + 1, lines[i]])
+      const text = slice.map(([number, value]) => lineTag(number, value)).join('\n')
+      return {
+        ok: true,
+        path: file,
+        rel: relativeTo(root(), file),
+        startLine: start,
+        endLine: end,
+        totalLines: lines.length,
+        truncated: end < lines.length,
+        next: end < lines.length ? { line: end + 1 } : null,
+        lines: slice,
+        text,
+      }
+    },
+  })
+
+  register('code_nav', {
+    name: 'code_nav',
+    description: 'Resolve Java navigation at a position: definition, references, implementations, callers/callees, or supertypes/subtypes. Returns locations and usage counts instead of code.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['definition', 'references', 'implementations', 'callers', 'callees', 'supertypes', 'subtypes', 'type_hierarchy'] },
+        path: { type: 'string', description: 'File path, absolute or relative to the root' },
+        line: { type: 'integer', description: '1-based line' },
+        column: { type: 'integer', description: '1-based column; defaults to 1' },
+        limit: { type: 'integer', description: 'Max locations, 1-300; defaults to 100' },
+      },
+      required: ['action', 'path', 'line'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args) {
+      const active = ready()
+      const gate = indexGate(active)
+      if (gate) return gate
+      const file = withinRoot(root(), args.path)
+      const line = Number(args.line) || 1
+      const column = Number(args.column) || 1
+      const limit = Math.max(1, Math.min(300, Number(args.limit) || 100))
+      const action = String(args.action)
+      let locations = []
+      let counts = null
+      let symbol = ''
+      let extra = null
+      if (action === 'definition') {
+        const result = await active.query.definition({ path: file, line, column })
+        locations = result.locations || []
+        symbol = (locations[0] && locations[0].name) || ''
+      } else if (action === 'references') {
+        const result = await active.query.references({ path: file, line, column, limit })
+        symbol = result.symbol || ''
+        counts = result.counts || null
+        for (const group of result.groups || []) {
+          for (const match of group.matches || []) {
+            locations.push({ path: group.path, line: match.line, col: match.column || 1, kind: match.access || 'reference', name: symbol, preview: clip(match.preview, 160) })
+            if (locations.length >= limit) break
+          }
+          if (locations.length >= limit) break
+        }
+      } else if (action === 'implementations') {
+        const result = await active.query.implementations({ path: file, line, column })
+        locations = result.locations || []
+      } else if (action === 'type_hierarchy' || action === 'supertypes' || action === 'subtypes') {
+        const result = await active.query.typeHierarchy({ path: file, line, column })
+        extra = { root: result.root, parents: result.parents || [], children: result.children || [] }
+        if (action !== 'subtypes') locations.push(...(result.parents || []).map(item => ({ ...item, kind: 'supertype' })))
+        if (action !== 'supertypes') locations.push(...(result.children || []).map(item => ({ ...item, kind: 'subtype' })))
+      } else if (action === 'callers' || action === 'callees') {
+        if (!javac || !findModuleRoot) fail('precise engine is unavailable', 'engine-unavailable')
+        const moduleRoot = (await findModuleRoot(file)) || root()
+        const result = await javac.query(moduleRoot, { op: action, path: file, line, column })
+        locations = (result.locations || []).slice(0, limit)
+      } else {
+        fail('unknown action ' + action)
+      }
+      const text = locations.length
+        ? locations.map(item => `${String(item.kind || 'location').padEnd(12)} ${item.name || ''}  ${item.path || ''}:${item.line || 1}${item.preview ? '  ' + item.preview : ''}`).join('\n')
+        : 'No locations.'
+      return { ok: true, action, symbol, counts, locations: locations.slice(0, limit), extra, text }
+    },
+  })
+
+  register('code_diff', {
+    name: 'code_diff',
+    description: 'Read working-tree changes: changed file list or a unified diff for one file. Use it before reading changed code when reviewing or explaining edits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional file path; when omitted, lists changed files' },
+        includePatch: { type: 'boolean', description: 'Include a unified diff for the file; defaults to true' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args) {
+      const base = root()
+      if (!base) fail('no project root is selected', 'no-root')
+      const status = await gitStatus(base)
+      if (!status.available) return { ok: false, reason: 'not-a-repository', text: 'The project is not a Git repository.' }
+      const files = status.files || []
+      if (!args.path) {
+        const text = files.map(file => `${file.status.padEnd(2)} ${file.rel}  +${file.added} -${file.removed}`).join('\n') || 'No working-tree changes.'
+        return { ok: true, branch: status.branch || '', files: files.map(file => ({ rel: file.rel, status: file.status, added: file.added, removed: file.removed })), text }
+      }
+      const file = withinRoot(base, args.path)
+      const rel = relative(status.repo || base, file).replace(/\\/g, '/')
+      const result = await gitDiff(base, rel)
+      if (result.ok === false) return { ok: false, reason: 'diff-unavailable', text: result.error || 'Unable to read diff.' }
+      const text = clip(result.diff || '', 60000) || 'No textual diff for this file.'
+      return { ok: true, rel, diff: result.diff || '', truncated: (result.diff || '').length > 60000, text }
+    },
+  })
+
+  register('code_context', {
+    name: 'code_context',
+    description: 'Assemble a budgeted context pack for one symbol: target body, enclosing type header, imports, mapper/endpoint links and related tests. Prefer this over reading many files when explaining or changing a method.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'File path, absolute or relative to the root' },
+        line: { type: 'integer', description: '1-based line of the target symbol; defaults to the first type' },
+        symbol: { type: 'string', description: 'Optional type or member name to locate' },
+        budget: { type: 'integer', description: 'Approximate max characters, 2000-40000; defaults to 14000' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args) {
+      const active = ready()
+      const gate = indexGate(active)
+      if (gate) return gate
+      const file = withinRoot(root(), args.path)
+      const outline = await active.query.outline({ path: file })
+      let line = Number(args.line) || symbolLine(outline, args.symbol) || (outline.types[0] && outline.types[0].line) || 1
+      const { lines } = await readFileLines(file)
+      const { type, member } = findMember(outline, line)
+      if (!type) fail('no type found at this position', 'not-found')
+      const budget = Math.max(2000, Math.min(40000, Number(args.budget) || DEFAULT_CONTEXT_CHARS))
+      const sections = []
+      let used = 0
+      const push = (title, from, to, reason) => {
+        const start = Math.max(1, from)
+        const end = Math.min(lines.length, to)
+        if (end < start) return
+        const content = []
+        for (let i = start - 1; i < end; i += 1) content.push([i + 1, lines[i]])
+        const text = content.map(([number, value]) => lineTag(number, value)).join('\n')
+        if (used + text.length > budget) return
+        used += text.length
+        sections.push({ title, reason, startLine: start, endLine: end, lines: content, text })
+      }
+      const imports = []
+      for (let i = 0; i < lines.length; i += 1) {
+        if (/^\s*import\s/.test(lines[i])) imports.push([i + 1, lines[i]])
+      }
+      if (imports.length) {
+        const text = imports.slice(0, 40).map(([number, value]) => lineTag(number, value)).join('\n')
+        if (used + text.length <= budget) {
+          used += text.length
+          sections.push({ title: 'imports', reason: 'referenced types', startLine: imports[0][0], endLine: imports[0][0], lines: imports.slice(0, 40), text })
+        }
+      }
+      push('type ' + type.name, type.line, Math.min(type.line + 24, (member && member.line - 1) || type.line + 24), 'enclosing type declaration')
+      if (member) {
+        const siblings = (type.children || []).filter(item => item.line > member.line)
+        const next = siblings.length ? Math.min(...siblings.map(item => item.line)) - 1 : member.line + 79
+        push('target ' + member.name, member.line, Math.min(next, member.line + 119), 'target symbol body')
+      } else {
+        push('target ' + type.name, type.line, type.line + 79, 'target type body')
+      }
+      try {
+        const mapper = await active.query.mapperAt({ path: file, line: member ? member.line : type.line, column: 1 })
+        if (mapper && (mapper.path || mapper.statement)) {
+          sections.push({ title: 'mapper', reason: 'MyBatis mapping', text: asText(mapper) })
+          used += asText(mapper).length
+        }
+      } catch { /* not a mapper */ }
+      try {
+        const tests = await active.query.quickOpen({ query: type.name + 'Test', limit: 5 })
+        const rows = (tests.files || []).map(item => ({ name: item.name, rel: item.rel }))
+        if (rows.length) {
+          const text = rows.map(item => item.rel).join('\n')
+          if (used + text.length <= budget) {
+            used += text.length
+            sections.push({ title: 'related tests', reason: 'same-name test files', items: rows, text })
+          }
+        }
+      } catch { /* optional */ }
+      const text = sections.map(section => `## ${section.title}\n${section.text}`).join('\n\n')
+      return {
+        ok: true,
+        path: file,
+        rel: relativeTo(root(), file),
+        target: { type: type.name, fqn: type.fqn, member: member ? member.name : '', line: member ? member.line : type.line },
+        sections,
+        budget,
+        used,
+        truncated: used >= budget,
+        text: text || 'No context could be assembled.',
+      }
+    },
+  })
+
+  disposers.names = names
+  return disposers
+}
