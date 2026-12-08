@@ -3,13 +3,18 @@
  * Reports tool calls, wall time and approximate tokens (chars / 4).
  *
  *   node test/agent-benchmark.mjs
+ *
+ * Uses the throwaway index built by callgraph-smoke (current schema); falls back
+ * to the plugin's state directory when that is all there is.
  */
 import { promises as fs, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-const INDEX = join(process.env.USERPROFILE || process.env.HOME || '.', '.dsh', 'code-view', 'index')
+const INDEX = process.env.DSH_CODE_VIEW_TEST_INDEX || join(tmpdir(), 'dsh-code-view-callgraph')
+const FALLBACK = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'code-view', 'index')
+
 function persistedRoot() {
   try {
     const home = process.env.DSH_HOME || join(homedir(), '.dsh')
@@ -18,6 +23,21 @@ function persistedRoot() {
   } catch { return '' }
 }
 const ROOT = process.env.DSH_CODE_VIEW_TEST_ROOT || persistedRoot()
+
+async function newestDatabase(dir) {
+  try {
+    const names = await fs.readdir(dir)
+    const files = []
+    for (const name of names) {
+      if (!name.endsWith('.db')) continue
+      files.push({ name, mtime: (await fs.stat(join(dir, name))).mtimeMs })
+    }
+    files.sort((a, b) => b.mtime - a.mtime)
+    return files[0] ? { dir, name: files[0].name } : null
+  } catch {
+    return null
+  }
+}
 
 async function walkJava(root) {
   const out = []
@@ -36,31 +56,22 @@ async function walkJava(root) {
 }
 
 async function main() {
-  let dbFile
-  try {
-    const names = await fs.readdir(INDEX)
-    const files = []
-    for (const name of names) {
-      if (!name.endsWith('.db')) continue
-      files.push({ name, mtime: (await fs.stat(join(INDEX, name))).mtimeMs })
-    }
-    files.sort((a, b) => b.mtime - a.mtime)
-    dbFile = files[0] && files[0].name
-  } catch { /* no index */ }
-  if (!dbFile) { console.log('SKIP no local index'); return }
-
+  const found = (await newestDatabase(INDEX)) || (await newestDatabase(FALLBACK))
+  if (!found) { console.log('SKIP no local index'); return }
   if (!ROOT) { console.log('SKIP no test root (set DSH_CODE_VIEW_TEST_ROOT)'); return }
+
   const dir = await fs.mkdtemp(join(tmpdir(), 'code-view-bench-'))
   for (const suffix of ['', '-wal', '-shm']) {
-    try { await fs.copyFile(join(INDEX, dbFile + suffix), join(dir, dbFile + suffix)) } catch { /* optional */ }
+    try { await fs.copyFile(join(found.dir, found.name + suffix), join(dir, found.name + suffix)) } catch { /* optional */ }
   }
-  const db = new DatabaseSync(join(dir, dbFile))
+  const db = new DatabaseSync(join(dir, found.name))
   const { createQuery } = await import('../host/index/query.js')
   const { registerAgentTools } = await import('../host/agent-tools.js')
-  const query = createQuery({ store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, log: () => {} })
+  const store = { db, stats: () => ({ files: 0, types: 0, members: 0 }) }
+  const query = createQuery({ store, log: () => {} })
   const tools = new Map()
   const ctx = { tools: { register: definition => { tools.set(definition.name, definition); return () => tools.delete(definition.name) } } }
-  const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
+  const session = { query, store, builder: { status: () => ({ state: 'ready' }) } }
   registerAgentTools({ ctx, getSession: () => session, getRoots: () => [ROOT], log: () => {} })
 
   const javaFiles = await walkJava(ROOT)
@@ -72,17 +83,36 @@ async function main() {
   const report = []
   const add = (task, mode, result, calls) => report.push({ task, mode, calls, ms: result.ms, chars: result.chars, tokens: Math.ceil(result.chars / 4) })
 
-  // 1. locate a symbol
-  const search = await call('code_search', { query: 'CustomBiConfig', kind: 'symbol', limit: 10 })
-  add('locate CustomBiConfig', 'tools', search, 1)
-  {
+  /** What `grep -rn` would print: path:line:text for every match, capped. */
+  const grepBaseline = async (term, maxLines = 4000) => {
     const started = Date.now()
-    let chars = 0
+    const lines = []
+    let first = null
     for (const file of javaFiles) {
-      const text = await fs.readFile(file, 'utf8')
-      if (text.includes('CustomBiConfig')) { chars = text.length; break }
+      const text = await fs.readFile(file, 'utf8').catch(() => '')
+      if (!text.includes(term)) continue
+      if (!first) first = { file, text }
+      const parts = text.split(/\r?\n/)
+      for (let i = 0; i < parts.length && lines.length < maxLines; i += 1) {
+        if (parts[i].includes(term)) lines.push(file + ':' + (i + 1) + ':' + parts[i].trim().slice(0, 200))
+      }
+      if (lines.length >= maxLines) break
     }
-    report.push({ task: 'locate CustomBiConfig', mode: 'grep+read', calls: 2, ms: Date.now() - started, chars, tokens: Math.ceil(chars / 4) })
+    return { lines, first, ms: Date.now() - started }
+  }
+
+  // 1. locate a symbol: pick the first indexed type so the benchmark works on
+  // any repository (no project-specific names in this file).
+  const seed = db.prepare('SELECT name FROM types ORDER BY id LIMIT 1').get()
+  const symbol = seed ? seed.name : 'Service'
+  const search = await call('code_search', { query: symbol, kind: 'symbol', limit: 10 })
+  add('locate ' + symbol, 'tools', search, 1)
+  {
+    const { lines, first, ms } = await grepBaseline(symbol, 200)
+    // A real agent also opens one hit and reads around it (~80 lines).
+    const contextLines = first ? first.text.split(/\r?\n/).slice(0, 80).join('\n') : ''
+    const chars = lines.join('\n').length + contextLines.length
+    report.push({ task: 'locate ' + symbol, mode: 'grep+read', calls: 2, ms, chars, tokens: Math.ceil(chars / 4) })
   }
 
   // 2. read a method from the largest Java file (a realistic long file)
@@ -99,23 +129,21 @@ async function main() {
     report.push({ task: 'read ' + (name || 'symbol'), mode: 'read whole file', calls: 1, ms: Date.now() - started, chars: text.length, tokens: Math.ceil(text.length / 4) })
   }
 
-  // 3. references of a field (locate it through the search index)
-  const fieldSearch = await call('code_search', { query: 'customBiConfigId', kind: 'symbol', limit: 20 })
-  const field = (fieldSearch.value.items || []).find(item => item.kind === 'field')
-  if (field) {
-    const text = await fs.readFile(field.path, 'utf8')
-    const lineText = text.split(/\r?\n/)[field.line - 1] || ''
-    const column = Math.max(1, lineText.indexOf(field.name) + 1)
-    const nav = await call('code_nav', { action: 'references', path: field.path, line: field.line, column, limit: 100 })
-    add('references customBiConfigId', 'tools', nav, 1)
-    const started = Date.now()
-    let chars = 0
-    const matched = new Set()
-    for (const file of javaFiles) {
-      const content = await fs.readFile(file, 'utf8')
-      if (content.includes('customBiConfigId')) { matched.add(file); chars += content.length }
-    }
-    report.push({ task: 'references customBiConfigId', mode: 'grep+read', calls: 2, ms: Date.now() - started, chars, tokens: Math.ceil(chars / 4) })
+  // 3. references of a field: grep output across the tree, then reading one hit.
+  // A long field name is a realistic, specific search term.
+  const fieldRow = db.prepare(`SELECT m.name AS name, m.line AS line, f.path AS path FROM members m
+    JOIN files f ON f.id = m.file_id WHERE m.kind = 'field' AND m.name GLOB '[a-z]*'
+    ORDER BY LENGTH(m.name) DESC LIMIT 20`).get()
+  if (fieldRow) {
+    const text = await fs.readFile(fieldRow.path, 'utf8').catch(() => '')
+    const lineText = text.split(/\r?\n/)[fieldRow.line - 1] || ''
+    const column = Math.max(1, lineText.indexOf(fieldRow.name) + 1)
+    const nav = await call('code_nav', { action: 'references', path: fieldRow.path, line: fieldRow.line, column, limit: 100 })
+    add('references ' + fieldRow.name, 'tools', nav, 1)
+    const { lines, first, ms } = await grepBaseline(fieldRow.name, 400)
+    const contextLines = first ? first.text.split(/\r?\n/).slice(0, 80).join('\n') : ''
+    const chars = lines.join('\n').length + contextLines.length
+    report.push({ task: 'references ' + fieldRow.name, mode: 'grep+read', calls: 2, ms, chars, tokens: Math.ceil(chars / 4) })
   }
 
   // 4. context pack for the large-file method

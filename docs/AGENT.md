@@ -153,27 +153,28 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 ### 基准
 
 在示例 Java 后端（7,948 个 Java 文件，含 13.2 万行的 Service）用
-`test/agent-benchmark.mjs` 测得：
+`test/agent-benchmark.mjs` 测得。基线 = `grep -rn` 的全部命中行 + 打开一处命中读 80 行；
+"读一个方法" 的基线是读整个文件。
 
 | 任务 | 工具 tokens | read+grep tokens | 比例 | 工具调用 |
 |---|---:|---:|---:|---:|
-| 定位类型 | 754 | 980 | 0.77x | 1 vs 2 |
+| 定位类型 | 616 | 11,562 | 0.05x | 1 vs 2 |
 | 读一个方法 | 887 | 132,865 | 0.01x | 1 vs 1 |
-| 字段引用 | 965 | 6,273 | 0.15x | 1 vs 2 |
-| 上下文包 | 1,581 | 132,865 | 0.012x | 1 vs 1 |
+| 字段引用 | 180 | 889 | 0.20x | 1 vs 2 |
+| 上下文包 | 1,583 | 132,865 | 0.012x | 1 vs 1 |
 
-索引就绪时的工具耗时：定位 27–38 ms，读方法 1–2 ms（缓存热），引用 390–530 ms，上下文包 10 ms（缓存热；首次 callers 20–70 ms）。
+索引就绪时的工具耗时：定位 26 ms，读方法 1–4 ms，引用 336 ms，上下文包 90 ms（含 callers 扫描）。
 
 查询速度（索引就绪）：
 
 | 场景 | 工具 | grep+read | 速度 |
 |---|---:|---:|---:|
-| 定位类型 | 27 ms | 207 ms | 7.7x |
-| 读取方法（已知位置） | 5 ms | 2 ms | 0.4x |
-| 读取方法（含定位） | 32 ms | 207 ms | 6.5x |
-| 字段引用 | 402 ms | 1,505 ms | 3.7x |
-| 上下文包（已知位置） | 10 ms | 1 ms | 0.1x |
-| 上下文包（含定位） | 37 ms | 207 ms | 5.6x |
+| 定位类型 | 26 ms | 180 ms | 6.9x |
+| 读取方法（已知位置） | 4 ms | 1 ms | 0.25x（省的是 token） |
+| 字段引用 | 336 ms | 1,836 ms | 5.5x |
+| 上下文包（已知位置） | 90 ms | 4 ms | 0.04x（省的是 token） |
+| 调用者 / 被调用者 | 15–25 ms | 需 javac 分析，秒级 | 一个数量级 |
+| `code_path` / `code_impact` / `code_flow` | 5–20 ms | 需逐个读中间文件 | — |
 运行 `node test/agent-benchmark.mjs` 可复现；具体数值取决于项目。
 
 ---
@@ -338,26 +339,30 @@ Use them to compare a task with the `read` + `grep` baseline.
 
 ### Baseline
 
-Measured with `test/agent-benchmark.mjs` on a sample Java backend
-(7,948 Java files, 132k-line service file):
+Measured with `test/agent-benchmark.mjs` on a sample Java backend (7,948 Java
+files, 132k-line service file). The baseline is every `grep -rn` hit line plus
+one 80-line read around a hit; "read one method" is compared against reading the
+whole file.
 
 | Task | Tool tokens | read+grep tokens | Ratio | Tool calls |
 |---|---:|---:|---:|---:|
-| locate a type | 754 | 980 | 0.77x | 1 vs 2 |
+| locate a type | 616 | 11,562 | 0.05x | 1 vs 2 |
 | read one method | 887 | 132,865 | 0.01x | 1 vs 1 |
-| field references | 965 | 6,273 | 0.15x | 1 vs 2 |
-| context pack | 1,581 | 132,865 | 0.012x | 1 vs 1 |
+| field references | 180 | 889 | 0.20x | 1 vs 2 |
+| context pack | 1,583 | 132,865 | 0.012x | 1 vs 1 |
 
-Tool latency with a warm index: locate 27–38 ms, read 1–2 ms,
-references 390–530 ms, context 10 ms (20–70 ms when callers run first).
+Tool latency with a warm index: locate 26 ms, read 1–4 ms, references 336 ms,
+context 90 ms (includes the callers scan).
 
 Query speed (warm index):
 
 | Scenario | Tool | grep+read | Speed |
 |---|---:|---:|---:|
-| Locate a type | 27 ms | 207 ms | 7.7x |
-| Read a method (known location) | 5 ms | 2 ms | 0.4x |
-| Read a method (incl. locate) | 32 ms | 207 ms | 6.5x |
-| Field references | 402 ms | 1,505 ms | 3.7x |
-| Context pack (known location) | 10 ms | 1 ms | 0.1x |
-| Context pack (incl. locate) | 37 ms | 207 ms | 5.6x | Run `node test/agent-benchmark.mjs`; values depend on the project.
+| Locate a type | 26 ms | 180 ms | 6.9x |
+| Read a method (known location) | 4 ms | 1 ms | 0.25x (the win is tokens) |
+| Field references | 336 ms | 1,836 ms | 5.5x |
+| Context pack (known location) | 90 ms | 4 ms | 0.04x (the win is tokens) |
+| Callers / callees | 15–25 ms | javac analysis, seconds | an order of magnitude |
+| `code_path` / `code_impact` / `code_flow` | 5–20 ms | read every intermediate file | — |
+
+Run `node test/agent-benchmark.mjs`; values depend on the project.

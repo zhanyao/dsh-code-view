@@ -61,34 +61,34 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 ## 性能基准
 
-在示例 Java 后端（7,948 个 Java 文件）用 `test/agent-benchmark.mjs` 对比 `grep + read`：
+在示例 Java 后端（7,948 个 Java 文件）用 `test/agent-benchmark.mjs` 对比 `grep + read`（基线 = `grep -rn` 的全部命中行 + 打开一处命中读 80 行；方法是"读整个方法"的基线则为整文件）：
 
 | 任务 | 工具 tokens | grep+read tokens | 比例 | 工具调用 |
 |---|---:|---:|---:|---:|
-| 定位类型 | 754 | 980 | 0.77x | 1 vs 2 |
+| 定位类型 | 616 | 11,562 | 0.05x | 1 vs 2 |
 | 读一个方法 | 887 | 132,865 | 0.01x | 1 vs 1 |
-| 字段引用 | 965 | 6,273 | 0.15x | 1 vs 2 |
-| 上下文包 | 1,581 | 132,865 | 0.012x | 1 vs 1 |
+| 字段引用 | 180 | 889 | 0.20x | 1 vs 2 |
+| 上下文包 | 1,583 | 132,865 | 0.012x | 1 vs 1 |
 
-查询速度（同一台机器，索引就绪）：
+查询速度（同一台机器，索引就绪，实测）：
 
 | 场景 | 工具 | grep+read | 速度 |
 |---|---:|---:|---:|
-| 定位类型 | 27–38 ms | 200–400 ms | 7–10x |
-| 读取方法（已知位置） | 1–2 ms（缓存热） | 1–4 ms | 约 1–2x |
-| 读取方法（含定位） | 30–45 ms | 200–400 ms | 6–9x |
-| 字段引用 | 390–530 ms | 1.6–2.0 s | 3–5x |
-| 上下文包（已知位置） | 10 ms（缓存热）/ 20–70 ms（首次 callers） | 1–2 ms | 单文件读取更快，但 tokens 0.012x |
-| 上下文包（含定位） | 40–100 ms | 200–400 ms | 3–6x |
+| 定位类型 | 26 ms | 180 ms | 6.9x |
+| 读取方法（已知位置） | 1–4 ms | 1–4 ms | 约 1x（省的是 token） |
+| 字段引用 | 336 ms | 1.8 s | 5.5x |
+| 上下文包（已知位置） | 90 ms（含 callers 扫描） | 1–4 ms | 单文件读取更快，但 tokens 0.012x |
 | 调用者 / 被调用者（索引） | 15–25 ms | 需 javac 分析，秒级 | 一个数量级 |
 | 调用链 `code_path` | 1–5 ms | 需逐个文件阅读 | — |
+| 影响面 `code_impact` | 5–20 ms | 需逐个读调用方 | — |
+| 请求调用链 `code_flow` | 5–11 ms | 需逐个读中间文件 | — |
 
-单文件 `read` 本身只要 1–2 ms，但必须先 `grep` 定位；工具把定位 + 读取合并成一次查询，同时返回的 token 少 1–2 个数量级。`code_context` 默认自动装配 callers，首次会做一次引用扫描（约 20–70 ms）；只需 callees 时传 `include: ['callees']` 可跳过。
+单文件 `read` 本身只要 1–4 ms，但必须先 `grep` 定位；工具把定位 + 读取合并成一次查询，同时返回的 token 少 1–2 个数量级。`code_context` 默认自动装配 callers，首次会做一次引用扫描（约 20–70 ms）；只需 callees 时传 `include: ['callees']` 可跳过。
 
 同一台机器、索引就绪时的工具耗时：
 
-- 定位 **27 ms**，读方法 **4 ms**，引用 **391 ms**，上下文包 **15 ms**
-- 本轮优化：上下文包 **273 → 15 ms**（callees 改为一次批量查询）；引用 **451 → 391 ms**（引用结果缓存 + 短 TTL 文本缓存）
+- 定位 **26 ms**，读方法 **1–4 ms**，引用 **336 ms**，上下文包 **90 ms**（含 callers 扫描）
+- 引用结果带 15 秒缓存与短 TTL 文本缓存；上下文包的 callees 走一次批量查询
 
 ## 稳定性与兼容性
 
@@ -263,35 +263,34 @@ The plugin also injects a short routing section into the system prompt and adds 
 
 ## Benchmarks
 
-On a sample Java backend (7,948 Java files), `test/agent-benchmark.mjs` compares the tools with `grep + read`:
+On a sample Java backend (7,948 Java files), `test/agent-benchmark.mjs` compares the tools with `grep + read` (baseline = every `grep -rn` hit line plus one 80-line read around a hit; "read one method" compares against reading the whole file):
 
 | Task | Tool tokens | grep+read tokens | Ratio | Calls |
 |---|---:|---:|---:|---:|
-| Locate a type | 754 | 980 | 0.77x | 1 vs 2 |
+| Locate a type | 616 | 11,562 | 0.05x | 1 vs 2 |
 | Read one method | 887 | 132,865 | 0.01x | 1 vs 1 |
-| Field references | 965 | 6,273 | 0.15x | 1 vs 2 |
-| Context pack | 1,581 | 132,865 | 0.012x | 1 vs 1 |
+| Field references | 180 | 889 | 0.20x | 1 vs 2 |
+| Context pack | 1,583 | 132,865 | 0.012x | 1 vs 1 |
 
-Query speed (same machine, warm index):
+Query speed (same machine, warm index, measured):
 
 | Scenario | Tool | grep+read | Speed |
 |---|---:|---:|---:|
-| Locate a type | 27–38 ms | 200–400 ms | 7–10x |
-| Read a method (known location) | 1–2 ms warm | 1–4 ms | about 1–2x |
-| Read a method (incl. locate) | 30–45 ms | 200–400 ms | 6–9x |
-| Field references | 390–530 ms | 1.6–2.0 s | 3–5x |
-| Context pack (known location) | 10 ms warm / 20–70 ms first callers scan | 1–2 ms | single-file read is faster, but tokens are 0.012x |
-| Context pack (incl. locate) | 40–100 ms | 200–400 ms | 3–6x |
+| Locate a type | 26 ms | 180 ms | 6.9x |
+| Read a method (known location) | 1–4 ms | 1–4 ms | about 1x (the win is tokens) |
+| Field references | 336 ms | 1.8 s | 5.5x |
+| Context pack (known location) | 90 ms (includes the callers scan) | 1–4 ms | single-file read is faster, but tokens are 0.012x |
 | Callers / callees (index) | 15–25 ms | needs a javac analysis, seconds | an order of magnitude |
 | Call chain `code_path` | 1–5 ms | one file read per hop | — |
 | Impact `code_impact` | 5–20 ms | reads every caller by hand | — |
+| Request flow `code_flow` | 5–11 ms | reads every intermediate file | — |
 
 A single-file `read` costs 1–2 ms, but needs a preceding `grep`; the tools combine
 locate + read into one query and return 1–2 orders of magnitude fewer tokens.
 `code_context` assembles callers by default, so its first call includes a reference
 scan (about 20–70 ms); pass `include: ['callees']` to skip it.
 
-Tool latency with a warm index: locate **27 ms**, read **4 ms**, references **391 ms**, context **15 ms**. This round: context 273 → 15 ms (batched callee lookup) and references 451 → 391 ms (result cache + short-TTL text cache).
+Tool latency with a warm index: locate **26 ms**, read **1–4 ms**, references **336 ms**, context **90 ms** (includes the callers scan).
 
 ## Stability and compatibility
 
