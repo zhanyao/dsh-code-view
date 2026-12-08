@@ -212,6 +212,18 @@ export function createQuery({ store, log }) {
     packageCounts: db.prepare('SELECT f.pkg AS pkg, COUNT(*) AS n FROM files f GROUP BY f.pkg'),
     testFileCount: db.prepare("SELECT COUNT(*) AS n FROM files WHERE instr(path, 'src\\test') > 0 OR instr(path, 'src/test') > 0"),
     totalFileCount: db.prepare('SELECT COUNT(*) AS n FROM files'),
+    configAll: db.prepare('SELECT key, kind, detail, path, line FROM config_refs LIMIT 8000'),
+    duplicateMapperStatements: db.prepare(`SELECT namespace, name, COUNT(*) AS n FROM mapper_statements
+      GROUP BY namespace, name HAVING n > 1 ORDER BY n DESC LIMIT 50`),
+    unusedServiceMethods: db.prepare(`SELECT t.fqn AS fqn, t.name AS type_name, m.name AS name, m.line AS line, f.path AS path
+      FROM members m JOIN types t ON t.id = m.type_id JOIN files f ON f.id = m.file_id
+      WHERE m.kind = 'method' AND m.modifiers LIKE '%public%' AND t.kind = 'class'
+        AND (t.name LIKE '%ServiceImpl' OR t.name LIKE '%QueryImpl' OR t.name LIKE '%Manager')
+        AND m.name GLOB '[a-z]*'
+        AND instr(f.path, 'src\\test') = 0 AND instr(f.path, 'src/test') = 0
+        AND NOT EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.to_owner = o.id WHERE o.fqn = t.fqn AND c.name = m.name)
+        AND NOT EXISTS (SELECT 1 FROM members im JOIN types it ON it.id = im.type_id WHERE it.kind = 'interface' AND im.kind = 'method' AND im.name = m.name)
+      LIMIT 400`),
     membersOfTypeAll: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.arity AS arity
       FROM members m JOIN types t ON t.id = m.type_id WHERE t.fqn = ? LIMIT 80`),
   }
@@ -1961,6 +1973,116 @@ export function createQuery({ store, log }) {
     return { ...result, cached: false }
   }
 
+  // ---- audit --------------------------------------------------------------
+  //
+  // Deterministic rules over the index. Each finding is a location the agent can
+  // open, not a metric: the point is "look here", not "score this project".
+
+  const AUDIT_RULES = [
+    { id: 'layering', title: 'controller calls a mapper directly', severity: 'high' },
+    { id: 'duplicate-endpoint', title: 'duplicate endpoint mapping', severity: 'high' },
+    { id: 'config-missing', title: 'config key read but never defined', severity: 'medium' },
+    { id: 'config-unused', title: 'config key defined but never read', severity: 'low' },
+    { id: 'duplicate-mapper', title: 'duplicate mapper statement id', severity: 'medium' },
+    { id: 'unused-method', title: 'public service method without callers (candidate)', severity: 'low' },
+  ]
+
+  async function audit({ rules, limit = 5 } = {}) {
+    const wanted = Array.isArray(rules) && rules.length > 0 ? new Set(rules) : null
+    const examples = Math.max(1, Math.min(20, Number(limit) || 5))
+    const findings = []
+
+    if (!wanted || wanted.has('layering')) {
+      const rows = statements.controllerMapperCalls.all()
+      findings.push({
+        ...AUDIT_RULES[0],
+        count: rows.length,
+        items: rows.slice(0, examples).map(row => ({ type: row.from_type, member: row.member, path: row.path, line: row.line })),
+      })
+    }
+
+    if (!wanted || wanted.has('duplicate-endpoint')) {
+      const { endpoints } = await springMappings()
+      const groups = new Map()
+      for (const item of endpoints) {
+        const key = (item.method || 'ANY') + ' ' + normalizeHttpPath(item.path)
+        const bucket = groups.get(key) || []
+        bucket.push(item)
+        groups.set(key, bucket)
+      }
+      const duplicates = []
+      for (const [key, items] of groups) {
+        const owners = new Set(items.map(item => (item.controller || '') + '#' + item.name))
+        if (owners.size <= 1) continue
+        duplicates.push({
+          key,
+          items: items.slice(0, 4).map(item => ({ controller: item.controller, member: item.name, path: item.file, line: item.line })),
+        })
+      }
+      findings.push({ ...AUDIT_RULES[1], count: duplicates.length, items: duplicates.slice(0, examples) })
+    }
+
+    if (!wanted || wanted.has('config-missing') || wanted.has('config-unused')) {
+      const rows = statements.configAll.all()
+      const definitions = rows.filter(row => row.kind === 'file')
+      const usages = rows.filter(row => row.kind === 'value' || row.kind === 'condition')
+      const prefixes = rows.filter(row => row.kind === 'prefix').map(row => row.key)
+      const defined = new Set(definitions.map(row => row.key))
+      const used = new Set(usages.map(row => row.key))
+      const underPrefix = key => prefixes.some(prefix => key === prefix || key.startsWith(prefix + '.'))
+      // Framework keys are read by Spring itself, not by project code; reporting
+      // them as "unused" would bury the project's own dead settings.
+      const framework = /^(spring|server|management|logging|mybatis|mybatis-plus|pagehelper|eureka|feign|ribbon|gateway|dubbo|redis|kafka|rocketmq|rabbitmq|datasource|jpa|hibernate|mvc|servlet|tomcat|security|oauth|jwt|swagger|springdoc|knife4j|xxl-job|shiro|druid|hikari|mongo|elasticsearch|minio|oss|s3|zipkin|sleuth|actuator|profiles|debug|info|trace)\./i
+      // ENV_STYLE names are read by external tools (dataway, docker, k8s), not
+      // by @Value in this repository.
+      const envStyle = key => /^[A-Z0-9_]+$/.test(key)
+      if (!wanted || wanted.has('config-missing')) {
+        // Single-segment names are usually dynamic placeholders (`${sql}`), not
+        // configuration keys.
+        const missing = usages.filter(row => !defined.has(row.key) && !underPrefix(row.key) && row.key.includes('.') && !envStyle(row.key))
+        const unique = [...new Map(missing.map(row => [row.key, row])).values()]
+        findings.push({
+          ...AUDIT_RULES[2],
+          count: unique.length,
+          items: unique.slice(0, examples).map(row => ({ key: row.key, path: row.path, line: row.line })),
+        })
+      }
+      if (!wanted || wanted.has('config-unused')) {
+        const unused = definitions.filter(row => !used.has(row.key) && !underPrefix(row.key) && !framework.test(row.key) && !envStyle(row.key))
+        const unique = [...new Map(unused.map(row => [row.key, row])).values()]
+        findings.push({
+          ...AUDIT_RULES[3],
+          count: unique.length,
+          items: unique.slice(0, examples).map(row => ({ key: row.key, path: row.path, line: row.line })),
+        })
+      }
+    }
+
+    if (!wanted || wanted.has('duplicate-mapper')) {
+      const rows = statements.duplicateMapperStatements.all()
+      findings.push({
+        ...AUDIT_RULES[4],
+        count: rows.length,
+        items: rows.slice(0, examples).map(row => ({ namespace: row.namespace, statement: row.name, count: row.n })),
+      })
+    }
+
+    if (!wanted || wanted.has('unused-method')) {
+      const rows = statements.unusedServiceMethods.all()
+      findings.push({
+        ...AUDIT_RULES[5],
+        count: rows.length,
+        items: rows.slice(0, examples).map(row => ({ type: row.fqn, member: row.name, path: row.path, line: row.line })),
+      })
+    }
+
+    return {
+      rules: findings,
+      total: findings.reduce((sum, finding) => sum + finding.count, 0),
+      ruleCount: findings.filter(finding => finding.count > 0).length,
+    }
+  }
+
   function findTypeRow(text) {
     const clean = String(text || '').trim()
     if (!clean) return null
@@ -2077,5 +2199,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf, conventions, endpointImpact, springMappings }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf, conventions, endpointImpact, springMappings, audit }
 }

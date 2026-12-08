@@ -49,6 +49,9 @@ non-indexed ranges, non-Java files, and regex over many files.
 10. \`code_verify { paths? }\` — compile the affected Maven module with javac and
     report errors for the files you touched (defaults to working-tree changes).
     Run it after editing; it never writes into the workspace.
+11. \`code_audit { rules? }\` — deterministic findings: controller→mapper
+    layering, duplicate endpoint mappings, config keys never defined or never
+    read, duplicate mapper statement ids, uncalled public service methods.
 
 ## Rules
 

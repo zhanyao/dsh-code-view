@@ -278,6 +278,50 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
     },
   })
 
+  register('code_audit', {
+    name: 'code_audit',
+    description: 'Run deterministic code-quality rules over the index: controller→mapper layering violations, duplicate endpoint mappings, config keys read but never defined (and vice versa), duplicate mapper statement ids, and public service methods with no callers. Use it before a refactor or a review to find suspects quickly.',
+    parameters: {
+      type: 'object',
+      properties: {
+        rules: {
+          type: 'array',
+          items: { type: 'string', enum: ['layering', 'duplicate-endpoint', 'config-missing', 'config-unused', 'duplicate-mapper', 'unused-method'] },
+          description: 'Optional subset of rules; defaults to all',
+        },
+        limit: { type: 'integer', description: 'Examples per rule, 1-20; defaults to 5' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = root()
+      const report = await active.query.audit({ rules: args.rules, limit: args.limit })
+      const lines = [`audit: ${report.total} finding(s) in ${report.ruleCount} rule(s)`]
+      for (const rule of report.rules) {
+        if (rule.count === 0) continue
+        lines.push('', `[${rule.severity}] ${rule.title} (${rule.count})`)
+        for (const item of rule.items) {
+          if (item.key) {
+            lines.push(`  ${item.key}  ${item.path ? relativeTo(base, item.path) + ':' + item.line : ''}`.trim())
+          } else if (item.namespace) {
+            lines.push(`  ${item.namespace}.${item.statement}  (${item.count} definitions)`)
+          } else if (item.items) {
+            lines.push(`  ${item.key}`)
+          } else if (item.type) {
+            lines.push(`  ${item.type.split('.').pop()}.${item.member}  ${relativeTo(base, item.path)}:${item.line}`)
+          }
+        }
+        if (rule.count > rule.items.length) lines.push(`  … ${rule.count - rule.items.length} more`)
+      }
+      if (report.total === 0) lines.push('No findings.')
+      return { ok: true, ...report, text: lines.join('\n') }
+    },
+  })
+
   register('code_search', {
     name: 'code_search',
     description: 'Search the Java project index: symbols, files, Spring endpoints, MyBatis mappers, or documentation text (kind "concept", works for Chinese comments). Returns locations and small metadata, never file bodies. Prefer this over grep for names.',

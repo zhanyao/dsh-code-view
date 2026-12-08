@@ -15,6 +15,7 @@ This workspace is indexed by the dsh-code-view plugin. Follow this routing:
 - Before changing a method signature or behaviour, use \`code_impact\` to see transitive callers, affected endpoints and tests; pass \`table:<name>\` for mapper SQL, \`config:<key>\` for a setting, or \`endpoint:<METHOD> <path>\` for who serves and who calls an HTTP API (Feign clients included).
 - For changed Java files, use \`code_diff\` before reading code.
 - After editing Java, call \`code_verify\` (paths omitted = working-tree changes) to compile the affected module and catch broken references; fix reported errors before finishing.
+- When reviewing or refactoring, call \`code_audit\` for deterministic suspects (layering, duplicate endpoints, unused/missing config, duplicate mapper ids).
 - Keep using \`read\` / \`grep\` for non-Java files (SQL, JSON, YAML, TypeScript, Markdown), exact arbitrary line ranges, and regex across mixed file types.
 - Tool roots follow the session workspace automatically; do not ask the user to pick a directory.
 `

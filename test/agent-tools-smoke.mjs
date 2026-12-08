@@ -60,7 +60,7 @@ async function main() {
   const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
   const disposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot: async () => session, getRoots: () => [ROOT], log: () => {} })
 
-  const expected = ['code_status', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_diff', 'code_context']
+  const expected = ['code_status', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_audit', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
   const call = async (name, args, exec = {}) => {
@@ -190,6 +190,11 @@ async function main() {
   const conventions = await call('code_conventions', { limit: 6 })
   if (!conventions.typeSuffixes.length) throw new Error('conventions found no type suffixes')
   if (!String(conventions.text).includes('type suffixes')) throw new Error('conventions text is missing the suffix line')
+
+  // Audit rules must run and report their shape.
+  const audit = await call('code_audit', { limit: 2 })
+  if (!Array.isArray(audit.rules) || audit.rules.length === 0) throw new Error('audit returned no rules')
+  if (typeof audit.total !== 'number') throw new Error('audit returned no total')
 
   // A flow from a real method that calls something should reach a callee.
   const controller = db.prepare(`
