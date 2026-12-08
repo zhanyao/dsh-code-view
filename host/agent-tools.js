@@ -244,6 +244,40 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
     },
   })
 
+  register('code_conventions', {
+    name: 'code_conventions',
+    description: 'Summarise the conventions an agent should imitate in this project: type suffixes, method prefixes, controller response wrappers, package layering, direct controller→mapper calls, exception style and test ratio, all with counts. Call it before writing code in an unfamiliar module.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', description: 'Entries per category, 5-30; defaults to 12' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = root()
+      const data = await active.query.conventions({ limit: args.limit })
+      const format = list => (list || []).map(item => item.name + ' ' + item.count).join(' · ')
+      const lines = []
+      lines.push(`project conventions (${data.types} types · ${data.methods} methods · ${data.controllers} controllers)`)
+      if (data.typeSuffixes.length) lines.push('type suffixes: ' + format(data.typeSuffixes))
+      if (data.methodPrefixes.length) lines.push('method prefixes: ' + format(data.methodPrefixes))
+      if (data.responseWrappers.length) lines.push('controller responses: ' + format(data.responseWrappers))
+      if (data.layers.length) lines.push('package layers: ' + format(data.layers))
+      const examples = (data.controllerMapperCalls.examples || [])
+        .slice(0, 3)
+        .map(item => `${item.type.split('.').pop()}.${item.member} (${relativeTo(base, item.path)}:${item.line})`)
+      lines.push(`layering: ${data.controllerMapperCalls.count} controller → mapper direct call(s)` + (examples.length ? ' — ' + examples.join(', ') : ''))
+      if (data.exceptions.length) lines.push('exceptions: ' + data.exceptions.map(item => item.name).join(' · '))
+      lines.push(`tests: ${data.tests.tests} of ${data.tests.files} files (${data.tests.ratio}%)`)
+      return { ok: true, ...data, text: lines.join('\n') }
+    },
+  })
+
   register('code_search', {
     name: 'code_search',
     description: 'Search the Java project index: symbols, files, Spring endpoints, MyBatis mappers, or documentation text (kind "concept", works for Chinese comments). Returns locations and small metadata, never file bodies. Prefer this over grep for names.',

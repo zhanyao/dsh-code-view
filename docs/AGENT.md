@@ -13,6 +13,7 @@
 | 工具 | 用途 | 返回 |
 |---|---|---|
 | `code_status` | 查看根目录 / 索引状态 / 工具指标 | 根目录、索引状态、统计 |
+| `code_conventions` | 归纳项目约定：类型后缀、方法前缀、响应包装、分层、异常、测试占比 | 带计数的统计摘要 |
 | `code_search` | 查找符号、文件、Spring 接口、Mapper statement、文档文本（`kind: "concept"`） | 位置 + 少量元数据 |
 | `code_outline` | 查看文件的类型/方法/字段 | 带行号的骨架 |
 | `code_read` | 读取一个符号或有限行区间 | 带行号的代码片段 |
@@ -29,6 +30,7 @@
 ### 什么时候使用
 
 - **找定义** → `code_search`（symbol）或 `code_nav`（definition），不要先 grep。
+- **动手写代码前** → `code_conventions`：看这个项目用什么响应包装、什么类后缀、Controller 会不会直接调 Mapper。
 - **按含义找代码** → `code_search { kind: "concept" }`：匹配 Javadoc/注释（中文按二元组切分，"退款" 能命中 "计算退款金额"）。
 - **读一个方法** → 先 `code_outline`，再 `code_read`；默认不要读整个 Java 文件。
 - **解释调用流程** → `code_context`（可配合 `code_nav` 的 callers/callees），或直接用 `code_path` 拿整条链。
@@ -37,6 +39,12 @@
 - **非 Java 文件、任意精确行区间、跨文件正则** → 仍用 `read` / `grep`。
 
 ### 工作流
+
+先看约定（写新代码前）：
+
+```text
+code_conventions { limit: 12 }
+```
 
 定位并读取：
 
@@ -175,6 +183,7 @@ navigation, while keeping exact line reads available.
 | Tool | Use it for | Returns |
 |---|---|---|
 | `code_status` | Check root / index readiness / tool metrics | Root, index state, counts |
+| `code_conventions` | Distil project conventions: suffixes, prefixes, response wrapper, layers, exceptions, test ratio | Counted summary |
 | `code_search` | Find symbols, files, Spring endpoints, mapper statements or documentation text (`kind: "concept"`) | Locations + small metadata |
 | `code_outline` | See a file's types/methods/fields | Skeleton with line numbers |
 | `code_read` | Read one symbol body or a bounded range | Line-numbered snippet |
@@ -191,6 +200,7 @@ All tools are read-only. They prefer the session workspace (when it contains a `
 ### When to use them
 
 - **Find a definition** → `code_search` (symbol) or `code_nav` (definition), not grep.
+- **Before writing code** → `code_conventions`: which response wrapper, which class suffixes, whether controllers call mappers directly.
 - **Find code by meaning** → `code_search { kind: "concept" }` matches Javadoc/comments (CJK is indexed as bigrams, so "退款" hits "计算退款金额").
 - **Read a method** → `code_outline` first, then `code_read`; do not read a whole Java file by default.
 - **Explain a call flow** → `code_context` (optionally with `code_nav` callers/callees), or `code_path` for the whole chain in one call.
@@ -199,6 +209,12 @@ All tools are read-only. They prefer the session workspace (when it contains a `
 - **Non-Java files, exact arbitrary ranges, or regex over many files** → `read` / `grep`.
 
 ### Workflows
+
+Read the conventions first (before writing new code):
+
+```text
+code_conventions { limit: 12 }
+```
 
 Locate and read:
 

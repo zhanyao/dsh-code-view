@@ -60,7 +60,7 @@ async function main() {
   const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
   const disposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot: async () => session, getRoots: () => [ROOT], log: () => {} })
 
-  const expected = ['code_status', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_diff', 'code_context']
+  const expected = ['code_status', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
   const call = async (name, args, exec = {}) => {
@@ -185,6 +185,11 @@ async function main() {
     const concept = await call('code_search', { query: phrase, kind: 'concept', limit: 5 })
     if (!concept.items.length) throw new Error('concept search found nothing for ' + phrase)
   }
+
+  // Conventions are aggregates over the index; every project has some.
+  const conventions = await call('code_conventions', { limit: 6 })
+  if (!conventions.typeSuffixes.length) throw new Error('conventions found no type suffixes')
+  if (!String(conventions.text).includes('type suffixes')) throw new Error('conventions text is missing the suffix line')
 
   // A flow from a real method that calls something should reach a callee.
   const controller = db.prepare(`

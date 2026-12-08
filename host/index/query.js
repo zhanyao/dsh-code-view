@@ -142,6 +142,7 @@ export function createQuery({ store, log }) {
   const db = store.db
   const refCache = new Map()
   const outlineCache = new Map()
+  const conventionCache = { value: null, key: '', at: 0 }
   const REF_CACHE_TTL = 15000
   const statements = {
     typeByFqn: db.prepare('SELECT t.*, f.path AS path FROM types t JOIN files f ON f.id = t.file_id WHERE t.fqn = ? LIMIT 5'),
@@ -198,6 +199,19 @@ export function createQuery({ store, log }) {
     tableRefsByStatement: db.prepare('SELECT table_name FROM table_refs WHERE namespace = ? AND statement = ? LIMIT 20'),
     mapperStatementByName: db.prepare('SELECT * FROM mapper_statements WHERE namespace = ? AND name = ? LIMIT 10'),
     mapperRoot: db.prepare('SELECT * FROM mappers WHERE namespace = ? LIMIT 3'),
+    allTypeNames: db.prepare('SELECT name FROM types'),
+    controllerReturns: db.prepare(`SELECT m.type AS type, COUNT(*) AS n FROM members m JOIN types t ON t.id = m.type_id
+      WHERE m.kind = 'method' AND (t.name LIKE '%Controller' OR t.name LIKE '%Resource') AND m.type <> ''
+      GROUP BY m.type ORDER BY n DESC LIMIT 30`),
+    methodNames: db.prepare("SELECT name FROM members WHERE kind = 'method'"),
+    controllerMapperCalls: db.prepare(`SELECT fo.fqn AS from_type, c.from_member AS member, f.path AS path, c.line AS line
+      FROM calls c JOIN owners fo ON fo.id = c.from_owner JOIN owners too ON too.id = c.to_owner
+      JOIN files f ON f.id = c.file_id
+      WHERE fo.fqn LIKE '%Controller' AND too.fqn LIKE '%Mapper' LIMIT 20`),
+    exceptionTypes: db.prepare("SELECT name, extends FROM types WHERE name LIKE '%Exception' LIMIT 200"),
+    packageCounts: db.prepare('SELECT f.pkg AS pkg, COUNT(*) AS n FROM files f GROUP BY f.pkg'),
+    testFileCount: db.prepare("SELECT COUNT(*) AS n FROM files WHERE instr(path, 'src\\test') > 0 OR instr(path, 'src/test') > 0"),
+    totalFileCount: db.prepare('SELECT COUNT(*) AS n FROM files'),
     membersOfTypeAll: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.arity AS arity
       FROM members m JOIN types t ON t.id = m.type_id WHERE t.fqn = ? LIMIT 80`),
   }
@@ -1776,6 +1790,102 @@ export function createQuery({ store, log }) {
     return { root, nodes: count, tables: [...tables].sort(), truncated }
   }
 
+  // ---- project conventions ------------------------------------------------
+  //
+  // A statistical digest of how this codebase writes code: the shapes an agent
+  // should imitate (response wrapper, suffixes, layering, exception style)
+  // without reading hundreds of files. Aggregates only; examples are capped.
+
+  const CONVENTION_LAYERS = ['controller', 'service', 'mapper', 'query', 'dto', 'vo', 'req', 'resp', 'entity', 'domain', 'config', 'util', 'common', 'client', 'job', 'listener', 'convert']
+
+  function typeSuffix(name) {
+    const parts = String(name || '').match(/[A-Z][a-z0-9]*|[A-Z]+(?![a-z])/g) || []
+    if (parts.length < 2) return ''
+    const last = parts[parts.length - 1]
+    if (last === 'Impl' && parts.length >= 3) return parts[parts.length - 2] + last
+    return last
+  }
+
+  function topN(counts, limit) {
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([name, count]) => ({ name, count }))
+  }
+
+  async function conventions({ limit = 12 } = {}) {
+    const max = Math.max(5, Math.min(30, Number(limit) || 12))
+    let indexKey = ''
+    try { indexKey = String(store.getMeta('indexedAt') || '') } catch { /* optional */ }
+    if (conventionCache.value && conventionCache.key === indexKey && Date.now() - conventionCache.at < 60_000) {
+      return { ...conventionCache.value, cached: true }
+    }
+
+    const typeNames = statements.allTypeNames.all().map(row => row.name)
+    const suffixCounts = new Map()
+    for (const name of typeNames) {
+      const suffix = typeSuffix(name)
+      if (!suffix || suffix.length < 2) continue
+      suffixCounts.set(suffix, (suffixCounts.get(suffix) || 0) + 1)
+    }
+
+    const prefixCounts = new Map()
+    for (const row of statements.methodNames.all()) {
+      const match = /^[a-z]+/.exec(String(row.name || ''))
+      if (!match) continue
+      prefixCounts.set(match[0], (prefixCounts.get(match[0]) || 0) + 1)
+    }
+
+    const wrappers = new Map()
+    for (const row of statements.controllerReturns.all()) {
+      const type = String(row.type || '').split('<')[0].trim()
+      if (!type) continue
+      wrappers.set(type, (wrappers.get(type) || 0) + Number(row.n || 0))
+    }
+
+    const layerCounts = new Map()
+    for (const row of statements.packageCounts.all()) {
+      const segments = String(row.pkg || '').split('.').map(part => part.toLowerCase())
+      for (const segment of new Set(segments)) {
+        if (CONVENTION_LAYERS.includes(segment)) {
+          layerCounts.set(segment, (layerCounts.get(segment) || 0) + Number(row.n || 0))
+        }
+      }
+    }
+
+    const violations = statements.controllerMapperCalls.all().map(row => ({
+      type: row.from_type, member: row.member, path: row.path, line: row.line,
+    }))
+
+    const exceptions = statements.exceptionTypes.all().map(row => ({
+      name: row.name,
+      runtime: /(^|\.)(RuntimeException|Exception)$/.test(String(row.extends || '')) || / RuntimeException$/.test(String(row.extends || '')),
+    }))
+    const exceptionNames = new Map()
+    for (const item of exceptions) exceptionNames.set(item.name, (exceptionNames.get(item.name) || 0) + 1)
+
+    let files = 0
+    let tests = 0
+    try {
+      files = Number(statements.totalFileCount.get().n || 0)
+      tests = Number(statements.testFileCount.get().n || 0)
+    } catch { /* optional */ }
+
+    const result = {
+      types: typeNames.length,
+      methods: statements.methodNames.all().length,
+      controllers: typeNames.filter(name => /Controller$|Resource$/.test(name)).length,
+      typeSuffixes: topN(suffixCounts, max),
+      methodPrefixes: topN(prefixCounts, max),
+      responseWrappers: topN(wrappers, max),
+      layers: topN(layerCounts, max),
+      controllerMapperCalls: { count: violations.length, examples: violations.slice(0, 3) },
+      exceptions: topN(exceptionNames, Math.min(8, max)),
+      tests: { files, tests, ratio: files ? Math.round((tests / files) * 1000) / 10 : 0 },
+    }
+    conventionCache.value = result
+    conventionCache.key = indexKey
+    conventionCache.at = Date.now()
+    return { ...result, cached: false }
+  }
+
   function findTypeRow(text) {
     const clean = String(text || '').trim()
     if (!clean) return null
@@ -1892,5 +2002,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf, conventions }
 }

@@ -26,6 +26,8 @@ non-indexed ranges, non-Java files, and regex over many files.
 ## Workflow
 
 1. \`code_status\` — confirm the root and that the index is ready.
+   \`code_conventions\` — read the project's own style (suffixes, response
+   wrapper, layers, exceptions) before writing new code.
 2. \`code_search { query, kind }\` — find symbols, files, endpoints or mappers.
    \`kind: "concept"\` searches documentation text, including Chinese comments
    ("退款金额" matches "计算退款金额的核心逻辑").
