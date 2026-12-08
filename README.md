@@ -69,12 +69,12 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 | 场景 | 工具 | grep+read | 速度 |
 |---|---:|---:|---:|
-| 定位类型 | 27 ms | 207 ms | 7.7x |
-| 读取方法（已知位置） | 5 ms | 2 ms | 0.4x |
-| 读取方法（端到端，含定位） | 32 ms | 207 ms | 6.5x |
-| 字段引用 | 402 ms | 1,505 ms | 3.7x |
-| 上下文包（已知位置） | 10 ms | 1 ms | 0.1x |
-| 上下文包（端到端，含定位） | 37 ms | 207 ms | 5.6x |
+| 定位类型 | 27–38 ms | 200–400 ms | 7–10x |
+| 读取方法（已知位置） | 1–2 ms（缓存热） | 1–4 ms | 约 1–2x |
+| 读取方法（含定位） | 30–45 ms | 200–400 ms | 6–9x |
+| 字段引用 | 390–530 ms | 1.6–2.0 s | 3–5x |
+| 上下文包（已知位置） | 10 ms（缓存热）/ 20–70 ms（首次 callers） | 1–2 ms | 单文件读取更快，但 tokens 0.012x |
+| 上下文包（含定位） | 40–100 ms | 200–400 ms | 3–6x |
 
 单文件 `read` 本身只要 1–2 ms，但必须先 `grep` 定位；工具把定位 + 读取合并成一次查询，同时返回的 token 少 1–2 个数量级。`code_context` 默认自动装配 callers，首次会做一次引用扫描（约 20–70 ms）；只需 callees 时传 `include: ['callees']` 可跳过。
 
@@ -82,6 +82,13 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 - 定位 **27 ms**，读方法 **4 ms**，引用 **391 ms**，上下文包 **15 ms**
 - 本轮优化：上下文包 **273 → 15 ms**（callees 改为一次批量查询）；引用 **451 → 391 ms**（引用结果缓存 + 短 TTL 文本缓存）
+
+## 稳定性与兼容性
+
+- `.dsh-code-view/manifest.json` 记录 `compatSchema` 和插件主版本；任一不匹配会自动清理生成物并重建索引。
+- SQLite 内部 `schemaVersion` 不匹配时也会清空表并重建。
+- 文本导出是可选的；重建时旧文档会被删除，避免读到过期内容。
+- 回归测试：`compat-smoke`、`agent-tools-smoke`、`client-smoke`、`parse-smoke`。
 
 ## 快捷键
 
@@ -257,12 +264,12 @@ Query speed (same machine, warm index):
 
 | Scenario | Tool | grep+read | Speed |
 |---|---:|---:|---:|
-| Locate a type | 27 ms | 207 ms | 7.7x |
-| Read a method (known location) | 5 ms | 2 ms | 0.4x |
-| Read a method (end-to-end, incl. locate) | 32 ms | 207 ms | 6.5x |
-| Field references | 402 ms | 1,505 ms | 3.7x |
-| Context pack (known location) | 10 ms | 1 ms | 0.1x |
-| Context pack (end-to-end, incl. locate) | 37 ms | 207 ms | 5.6x |
+| Locate a type | 27–38 ms | 200–400 ms | 7–10x |
+| Read a method (known location) | 1–2 ms warm | 1–4 ms | about 1–2x |
+| Read a method (incl. locate) | 30–45 ms | 200–400 ms | 6–9x |
+| Field references | 390–530 ms | 1.6–2.0 s | 3–5x |
+| Context pack (known location) | 10 ms warm / 20–70 ms first callers scan | 1–2 ms | single-file read is faster, but tokens are 0.012x |
+| Context pack (incl. locate) | 40–100 ms | 200–400 ms | 3–6x |
 
 A single-file `read` costs 1–2 ms, but needs a preceding `grep`; the tools combine
 locate + read into one query and return 1–2 orders of magnitude fewer tokens.
@@ -270,6 +277,13 @@ locate + read into one query and return 1–2 orders of magnitude fewer tokens.
 scan (about 20–70 ms); pass `include: ['callees']` to skip it.
 
 Tool latency with a warm index: locate **27 ms**, read **4 ms**, references **391 ms**, context **15 ms**. This round: context 273 → 15 ms (batched callee lookup) and references 451 → 391 ms (result cache + short-TTL text cache).
+
+## Stability and compatibility
+
+- `.dsh-code-view/manifest.json` records `compatSchema` and the plugin major; a mismatch clears generated state and rebuilds automatically.
+- The SQLite `schemaVersion` mismatch also clears tables and rebuilds.
+- The text export is optional; regeneration removes stale documents.
+- Regression tests: `compat-smoke`, `agent-tools-smoke`, `client-smoke`, `parse-smoke`.
 
 ## Shortcuts
 

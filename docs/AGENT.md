@@ -110,7 +110,7 @@ SQLite 是主数据源；文本导出是可选的（默认关闭）。用 `expor
 | 字段引用 | 965 | 6,273 | 0.15x | 1 vs 2 |
 | 上下文包 | 1,581 | 132,865 | 0.012x | 1 vs 1 |
 
-索引就绪时的工具耗时：定位 27 ms，读方法 4 ms，引用 391 ms，上下文包 15 ms。
+索引就绪时的工具耗时：定位 27–38 ms，读方法 1–2 ms（缓存热），引用 390–530 ms，上下文包 10 ms（缓存热；首次 callers 20–70 ms）。
 
 查询速度（索引就绪）：
 
@@ -237,8 +237,8 @@ Measured with `test/agent-benchmark.mjs` on a sample Java backend
 | field references | 965 | 6,273 | 0.15x | 1 vs 2 |
 | context pack | 1,581 | 132,865 | 0.012x | 1 vs 1 |
 
-Tool latency with a warm index: locate 27 ms, read 4 ms, references 391 ms,
-context 15 ms.
+Tool latency with a warm index: locate 27–38 ms, read 1–2 ms,
+references 390–530 ms, context 10 ms (20–70 ms when callers run first).
 
 Query speed (warm index):
 
