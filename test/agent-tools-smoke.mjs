@@ -60,7 +60,7 @@ async function main() {
   const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
   const disposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot: async () => session, getRoots: () => [ROOT], log: () => {} })
 
-  const expected = ['code_status', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_impact', 'code_verify', 'code_diff', 'code_context']
+  const expected = ['code_status', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
   const call = async (name, args, exec = {}) => {
@@ -184,6 +184,19 @@ async function main() {
   if (phrase) {
     const concept = await call('code_search', { query: phrase, kind: 'concept', limit: 5 })
     if (!concept.items.length) throw new Error('concept search found nothing for ' + phrase)
+  }
+
+  // A flow from a real method that calls something should reach a callee.
+  const controller = db.prepare(`
+    SELECT t.fqn AS fqn, m.name AS name FROM members m JOIN types t ON t.id = m.type_id
+    WHERE m.kind = 'method' AND m.name GLOB '[a-z]*' AND EXISTS (
+      SELECT 1 FROM owners o JOIN calls c ON c.from_owner = o.id WHERE o.fqn = t.fqn AND c.from_member = m.name
+    ) LIMIT 1
+  `).get()
+  if (controller) {
+    const flow = await call('code_flow', { entry: controller.fqn + '#' + controller.name, depth: 3, breadth: 2 })
+    if (!flow.ok) throw new Error('flow failed: ' + flow.text)
+    if (!flow.nodes || flow.nodes < 2) throw new Error('flow returned no callees')
   }
 
   const diff = await call('code_diff', {})

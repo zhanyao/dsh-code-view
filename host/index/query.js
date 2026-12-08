@@ -195,6 +195,9 @@ export function createQuery({ store, log }) {
     memberAtLine: db.prepare(`SELECT m.name AS name, m.line AS line, t.fqn AS fqn FROM members m
       JOIN files f ON f.id = m.file_id JOIN types t ON t.id = m.type_id
       WHERE f.path = ? AND m.line <= ? ORDER BY m.kind = 'method' DESC, m.line DESC LIMIT 1`),
+    tableRefsByStatement: db.prepare('SELECT table_name FROM table_refs WHERE namespace = ? AND statement = ? LIMIT 20'),
+    mapperStatementByName: db.prepare('SELECT * FROM mapper_statements WHERE namespace = ? AND name = ? LIMIT 10'),
+    mapperRoot: db.prepare('SELECT * FROM mappers WHERE namespace = ? LIMIT 3'),
     membersOfTypeAll: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.arity AS arity
       FROM members m JOIN types t ON t.id = m.type_id WHERE t.fqn = ? LIMIT 80`),
   }
@@ -1343,6 +1346,18 @@ export function createQuery({ store, log }) {
       }
     }
     if (call.to_type) collect(call.to_type)
+    if (results.length === 0 && call.name && call.to_type) {
+      // MyBatis-Plus `BaseMapper.insert(...)` (and any XML-only statement) has no
+      // Java declaration; the mapper XML gives us the target location instead,
+      // which is what makes a flow reach the SQL layer.
+      const statement = statements.mapperStatementByName.all(call.to_type, call.name)[0]
+      if (statement) {
+        results.push({ type: call.to_type, member: call.name, path: statement.path, line: statement.line, arity: call.arity ?? null, mapper: true })
+      } else if (statements.mapperRoot.all(call.to_type).length > 0) {
+        // No XML statement either: still a mapper call (BaseMapper CRUD).
+        results.push({ type: call.to_type, member: call.name, path: '', line: 0, arity: call.arity ?? null, mapper: true })
+      }
+    }
     if (results.length === 0 && call.to_simple) {
       const candidates = statements.typesByName.all(call.to_simple)
       if (candidates.length === 1) collect(candidates[0].fqn)
@@ -1685,6 +1700,82 @@ export function createQuery({ store, log }) {
     return text.length > max ? text.slice(0, max) + '…' : text
   }
 
+  // Accessors, stream plumbing and logging drown a call chain without adding
+  // information; a flow should read like Controller -> Service -> Repository.
+  const FLOW_NOISE = /^(get|set|is|has)[A-Z0-9_]|^(toString|hashCode|equals|of|valueOf|builder|build|toBuilder|stream|map|filter|forEach|collect|toList|toMap|join|format|parse|log|debug|info|warn|error|trace|println|print)$/
+
+  function flowNoise(call, target) {
+    if (call.kind === 'new') return true
+    if (FLOW_NOISE.test(call.name) || FLOW_NOISE.test(target.member)) return true
+    const simple = String(target.type || '').split('.').pop()
+    return /^(String|Objects|Collections|Arrays|Optional|Stream|Collectors|Math|Integer|Long|Boolean|Double|Float|BigDecimal|LocalDate|LocalDateTime|Instant|UUID|System|Logger|LoggerFactory|Assert|Assertions)$/.test(simple)
+  }
+
+  /**
+   * Compressed call chain from an entry point (usually a controller method) to
+   * the data layer. Bounded in depth, fan-out and node count; mapper nodes carry
+   * the tables their statements touch, so a flow also says which SQL it reaches.
+   */
+  async function flowOf({ type, member, depth = 6, breadth = 4, maxNodes = 160 }) {
+    const maxDepth = Math.max(1, Math.min(10, Number(depth) || 6))
+    const fanout = Math.max(1, Math.min(10, Number(breadth) || 4))
+    const limit = Math.max(10, Math.min(500, Number(maxNodes) || 160))
+    const tables = new Set()
+    const visited = new Set([nodeKey(type, member || '')])
+    let count = 1
+    let truncated = false
+
+    const visit = async (node, level) => {
+      if (level >= maxDepth || count >= limit) return
+      const candidates = []
+      const local = new Set()
+      for (const call of statements.callsFrom.all(ownerIdOf(node.type), node.member)) {
+        for (const target of callTargets(call)) {
+          if (flowNoise(call, target)) continue
+          const key = nodeKey(target.type, target.member)
+          if (local.has(key)) continue
+          local.add(key)
+          const refs = statements.tableRefsByStatement.all(target.type, target.member)
+          // Keep the chain meaningful when the fan-out is small: SQL first,
+          // then services/repositories, then everything else.
+          const priority = refs.length > 0 ? 0
+            : /(Mapper|Repository|Dao|Repo|Service|Manager|Handler|Provider)$/.test(String(target.type).split('.').pop()) ? 1 : 2
+          candidates.push({ target, refs, priority })
+        }
+      }
+      candidates.sort((a, b) => a.priority - b.priority)
+      for (const candidate of candidates.slice(0, fanout)) {
+        const { target, refs } = candidate
+        if (count >= limit) { truncated = true; node.truncated = true; break }
+        const child = {
+          type: target.type,
+          member: target.member,
+          path: target.path,
+          line: target.line,
+          level: level + 1,
+          children: [],
+        }
+        if (refs.length > 0) {
+          child.tables = [...new Set(refs.map(row => row.table_name))]
+          for (const table of child.tables) tables.add(table)
+          child.mapper = true
+        } else if (target.mapper) {
+          child.mapper = true
+        }
+        node.children.push(child)
+        count += 1
+        const key = nodeKey(target.type, target.member)
+        if (visited.has(key)) { child.dup = true; continue }
+        visited.add(key)
+        await visit(child, level + 1)
+      }
+    }
+
+    const root = { type, member: member || '', path: '', line: 1, level: 0, children: [] }
+    await visit(root, 0)
+    return { root, nodes: count, tables: [...tables].sort(), truncated }
+  }
+
   function findTypeRow(text) {
     const clean = String(text || '').trim()
     if (!clean) return null
@@ -1725,6 +1816,20 @@ export function createQuery({ store, log }) {
           }
         }
       } catch { /* fall through to the name form */ }
+      // Annotation lines and other untyped positions: use the nearest member.
+      try {
+        const resolved = await symbolAt(path, line, column)
+        if (resolved && resolved.type) {
+          return {
+            type: resolved.type,
+            member: resolved.member || '',
+            path,
+            line,
+            kind: resolved.member ? 'method' : 'type',
+            ref: text,
+          }
+        }
+      } catch { /* unresolved */ }
       return null
     }
     const dotted = /^([\w.$]+)[.#]([A-Za-z_$][\w$]*)$/.exec(text)
@@ -1787,5 +1892,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf }
 }

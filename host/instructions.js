@@ -10,6 +10,7 @@ This workspace is indexed by the dsh-code-view plugin. Follow this routing:
 - For Java symbols, use \`code_search\` → \`code_outline\` → \`code_read\` instead of starting with grep/rg. \`code_search { kind: "concept" }\` matches documentation text, including Chinese comments.
 - For a method's context or call chain, use \`code_context\`; for definitions, references, implementations, callers/callees and type hierarchy, use \`code_nav\`.
 - To explain how one method reaches another (or who eventually calls into a type), use \`code_path\` instead of reading every file in between.
+- To understand one request end to end (controller → service → mapper → table), use \`code_flow\` with the endpoint path or a controller method.
 - Before changing a method signature or behaviour, use \`code_impact\` to see transitive callers, affected endpoints and tests; pass \`table:<name>\` to see which mapper SQL and Java code touch a database table, or \`config:<key>\` to see where a setting is defined and read.
 - For changed Java files, use \`code_diff\` before reading code.
 - After editing Java, call \`code_verify\` (paths omitted = working-tree changes) to compile the affected module and catch broken references; fix reported errors before finishing.

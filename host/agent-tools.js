@@ -831,6 +831,123 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
     },
   })
 
+  register('code_flow', {
+    name: 'code_flow',
+    description: 'Compressed call chain from an entry point down to the data layer: controller → service → mapper, with the SQL tables reached. Accepts an endpoint path (GET /orders/{id}), Type.method or File.java:line. Use it to understand one request without reading the intermediate files.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entry: { type: 'string', description: 'GET /orders/{id}, /orders/{id}, OrderController.create, or a File.java:line reference' },
+        depth: { type: 'integer', description: 'Max call depth, 1-10; defaults to 6' },
+        breadth: { type: 'integer', description: 'Max callees per node, 1-10; defaults to 4' },
+        budget: { type: 'integer', description: 'Approximate max characters, 1000-20000; defaults to 8000' },
+      },
+      required: ['entry'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = root()
+      const entry = String(args.entry || '').trim()
+      if (!entry) fail('entry is required')
+      const budget = Math.max(1000, Math.min(20000, Number(args.budget) || 8000))
+
+      let start = null
+      let endpoint = null
+      const endpointText = /^(?:(GET|POST|PUT|DELETE|PATCH|ANY)\s+)?(\/.*)$/i.exec(entry)
+      if (endpointText || /^endpoint:/i.test(entry)) {
+        const wanted = endpointText ? endpointText[2] : entry.replace(/^endpoint:/i, '')
+        const wantedMethod = endpointText ? String(endpointText[1] || '').toUpperCase() : ''
+        const list = await active.query.endpoints({})
+        const items = (list.items || []).filter(item => {
+          if (!item.path) return false
+          const samePath = item.path === wanted || item.path.replace(/\{[^}]+\}/g, '{}') === wanted.replace(/\{[^}]+\}/g, '{}')
+          if (!samePath) return false
+          return !wantedMethod || String(item.method || '').toUpperCase() === wantedMethod
+        })
+        const hit = items[0]
+        if (!hit) {
+          const sample = (list.items || []).filter(item => item.path && item.path.toLowerCase().includes(wanted.toLowerCase())).slice(0, 5)
+          return {
+            ok: false,
+            reason: 'unknown-endpoint',
+            text: `No endpoint matches "${entry}".` + (sample.length ? '\nDid you mean: ' + sample.map(item => item.method + ' ' + item.path).join(', ') : ''),
+          }
+        }
+        endpoint = hit
+        // The endpoint line is the mapping annotation, not the method; resolve
+        // the controller type from the file contents instead.
+        try {
+          const symbols = await active.query.fileSymbols(hit.file)
+          const type = (symbols.types || []).find(item => item.name === hit.controller) || (symbols.types || [])[0]
+          if (type) {
+            const member = (type.children || []).find(child => child.name === hit.name && child.kind === 'method')
+            start = {
+              type: type.fqn,
+              member: hit.name,
+              path: hit.file,
+              line: member ? member.line : (type.line || hit.line),
+              kind: 'method',
+            }
+          }
+        } catch { /* fall back to the position */ }
+        if (!start) start = await active.query.resolveSymbolRef(`${hit.file}:${hit.line}`)
+        if (!start) start = { type: hit.controller || '', member: hit.name || '', path: hit.file, line: hit.line }
+      } else {
+        const positional = /^(.*\.java):(\d+)(?::(\d+))?$/i.exec(entry)
+        start = positional && !isAbsolute(positional[1])
+          ? await active.query.resolveSymbolRef(`${join(base, positional[1])}:${positional[2]}${positional[3] ? ':' + positional[3] : ''}`)
+          : await active.query.resolveSymbolRef(entry)
+      }
+      if (!start || !start.type || !start.member) {
+        return { ok: false, reason: 'unknown-entry', text: `Could not resolve "${entry}". Use an endpoint path, Type.method or File.java:line.` }
+      }
+      noteFile({ path: start.path, tool: 'code_flow', root: base, line: start.line })
+
+      const flow = await active.query.flowOf({
+        type: start.type,
+        member: start.member,
+        depth: args.depth,
+        breadth: args.breadth,
+      })
+      flow.root.path = start.path
+      flow.root.line = start.line
+
+      const lines = []
+      lines.push(`flow: ${endpoint ? String(endpoint.method || 'ANY') + ' ' + endpoint.path + ' → ' : ''}${start.type.split('.').pop()}.${start.member}  ${start.path ? relativeTo(base, start.path) : ''}:${start.line || 1}`)
+      lines.push(`${flow.nodes} node(s)${flow.truncated ? ' (truncated)' : ''}${flow.tables.length ? ' · tables: ' + flow.tables.join(', ') : ''}`)
+      const walk = (node, indent) => {
+        if (lines.join('\n').length > budget) return
+        const location = node.path ? `${relativeTo(base, node.path)}:${node.line || 1}` : ''
+        const tags = []
+        if (node.tables && node.tables.length) tags.push('SQL: ' + node.tables.join(', '))
+        else if (node.mapper) tags.push('mapper')
+        const suffix = tags.length ? '  [' + tags.join(' · ') + ']' : ''
+        lines.push('  '.repeat(indent) + `${node.type.split('.').pop()}.${node.member}  ${location}${suffix}`)
+        for (const child of node.children) {
+          if (lines.join('\n').length > budget) return
+          walk(child, indent + 1)
+        }
+      }
+      walk(flow.root, 0)
+      if (flow.truncated) lines.push('… truncated: lower breadth/depth or raise maxNodes')
+      return {
+        ok: true,
+        entry,
+        endpoint: endpoint ? { method: endpoint.method, path: endpoint.path } : null,
+        start: { type: start.type, member: start.member, path: start.path, line: start.line },
+        nodes: flow.nodes,
+        tables: flow.tables,
+        truncated: flow.truncated,
+        tree: flow.root,
+        text: lines.join('\n'),
+      }
+    },
+  })
+
   register('code_diff', {
     name: 'code_diff',
     description: 'Read working-tree changes: changed file list or a unified diff for one file. Use it before reading changed code when reviewing or explaining edits.',

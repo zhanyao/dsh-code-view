@@ -37,6 +37,8 @@ non-indexed ranges, non-Java files, and regex over many files.
    callers, callees, supertypes/subtypes.
 7. \`code_path { from, to }\` — shortest call chain between two methods, or the
    chain that reaches a type. Accepts \`Type.method\` or \`File.java:line\`.
+   \`code_flow { entry }\` shows the whole request path (controller → service →
+   mapper, with SQL tables) for an endpoint or method.
 8. \`code_impact { subject, depth }\` — reverse call graph: transitive callers,
    affected HTTP endpoints and tests. Run it before changing a method. Pass
    \`table:<name>\` for mapper SQL or \`config:<key>\` for a setting.

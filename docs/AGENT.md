@@ -18,6 +18,7 @@
 | `code_read` | 读取一个符号或有限行区间 | 带行号的代码片段 |
 | `code_nav` | 定义 / 引用 / 实现 / 调用者 / 被调用 / 类型层次 | 位置与使用统计 |
 | `code_path` | 两个方法之间的最短调用链 | 逐跳的方法位置与调用点 |
+| `code_flow` | 一个请求的压缩调用链（Controller → Service → Mapper） | 带 SQL 表的分层调用树 |
 | `code_impact` | 反向调用图：谁会被影响（`table:表名` 查 SQL、`config:键名` 查配置） | 分层调用者、接口与测试、Mapper 语句、配置定义与读取点 |
 | `code_diff` | 查看工作区改动 | 变更文件列表或统一 diff |
 | `code_verify` | 用 javac 编译受影响的 Maven 模块 | 目标文件的错误/警告（含相关文件） |
@@ -58,6 +59,13 @@ code_nav { action: "callees", path: "...", line: 42 }
 ```text
 code_path { from: "OrderController.create", to: "OrderRepository.insert" }
 code_path { from: "src/main/java/OrderController.java:42", to: "OrderService" }
+```
+
+理解一个请求：
+
+```text
+code_flow { entry: "POST /orders/{id}/cancel" }
+code_flow { entry: "OrderController.cancel", depth: 5, breadth: 4 }
 ```
 
 改动前评估影响：
@@ -111,6 +119,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 - `code_context` 默认自动装配 callees/callers（索引）；首次 callers 会触发一次引用扫描（约 20–70 ms），只需 callees 时传 `include: ['callees']`。
 - `code_nav` 的 callers/callees 现在走索引（毫秒级，不需要 JDK）；索引无法解析的位置才回退到编译器引擎，返回里的 `engine` 字段标明来源。
 - `code_path` 默认最多 7 跳、250 个节点、每个节点展开 10 条边，避免枢纽方法把搜索放大。
+- `code_flow` 默认 6 层、每层 4 个分支、最多 160 个节点；getter/setter、Stream、日志类调用会被过滤，Mapper 与 Service 优先展开；MyBatis-Plus `BaseMapper` 的方法没有 XML statement 时标 `[mapper]`。
 - 所有截断结果都会标记 `truncated`，并在适用时给出 `next`。
 - 索引仍在构建时，工具返回 `reason: "index-not-ready"`，稍后重试。
 
@@ -171,6 +180,7 @@ navigation, while keeping exact line reads available.
 | `code_read` | Read one symbol body or a bounded range | Line-numbered snippet |
 | `code_nav` | Definition / references / implementations / callers / callees / type hierarchy | Locations and usage counts |
 | `code_path` | Shortest call chain between two methods | Hop-by-hop locations and call sites |
+| `code_flow` | Compressed request chain (controller → service → mapper) | Layered call tree with SQL tables |
 | `code_impact` | Reverse call graph: what a change affects (`table:<name>` for SQL, `config:<key>` for settings) | Callers by level, endpoints and tests, mapper statements, config definitions and readers |
 | `code_diff` | Review working-tree changes | Changed files or unified diff |
 | `code_verify` | Compile the affected Maven module with javac | Errors and warnings for the requested files (plus related files) |
@@ -211,6 +221,13 @@ Trace a call chain:
 ```text
 code_path { from: "OrderController.create", to: "OrderRepository.insert" }
 code_path { from: "src/main/java/OrderController.java:42", to: "OrderService" }
+```
+
+Understand one request:
+
+```text
+code_flow { entry: "POST /orders/{id}/cancel" }
+code_flow { entry: "OrderController.cancel", depth: 5, breadth: 4 }
 ```
 
 Assess impact before editing:
@@ -270,6 +287,10 @@ blocks the call and fires at most once per agent per ten minutes. Disable with
   `engine` field reports which one answered.
 - `code_path` is bounded to 7 hops, 250 expanded nodes and 10 edges per node by
   default, so a hub method cannot blow up the search.
+- `code_flow` is bounded to 6 levels, 4 branches per node and 160 nodes;
+  accessor/stream/logging calls are filtered out and mappers/services are
+  expanded first. MyBatis-Plus `BaseMapper` methods without an XML statement are
+  marked `[mapper]`.
 - Every truncated result sets `truncated` and provides `next` where applicable.
 - If the index is still building, tools return `reason: "index-not-ready"`; retry.
 
