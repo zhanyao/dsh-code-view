@@ -17,6 +17,7 @@ import { openStore } from './index/store.js'
 import { gitDiff, gitStatus } from './git.js'
 import { createJavacService, findModuleRoot } from './javac/engine.js'
 import { exportIndexDocuments } from './index/export.js'
+import { prepareStateDirectory } from './index/compat.js'
 import { installAgentSkill } from './skill.js'
 import { registerAgentTools } from './agent-tools.js'
 
@@ -292,9 +293,14 @@ async function browseDirectories(requested) {
   return { path: dir, parent: parent === dir ? '' : parent, entries }
 }
 
+function pluginVersionOf(dir) {
+  try { return String(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version || '') } catch { return '' }
+}
+
 /** Create the index session for one root list (null when there is no root). */
-function createSession({ roots, exclude, indexDir, log, onIndexFinish }) {
+async function createSession({ roots, exclude, indexDir, log, onIndexFinish, pluginVersion }) {
   if (roots.length === 0) return null
+  await prepareStateDirectory({ root: roots[0], stateDir: dirname(indexDir), pluginVersion, log })
   const store = openStore(indexDir, roots)
   const builder = createBuilder({ roots, exclude, store, log, onIndexFinish })
   let query = null
@@ -331,7 +337,8 @@ export async function createApp({ ctx, config, version, dir }) {
   const disposers = []
   void installAgentSkill({ log })
   const autoExportDocs = config?.exportDocs === true
-  let session = createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config, state.roots), log, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
+  const pluginVersion = pluginVersionOf(dir)
+  let session = await createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config, state.roots), log, pluginVersion, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
   const javac = createJavacService({ dir, indexDir: indexDirectory(config, state.roots), log })
   const exportDocs = async () => {
     if (!session || !session.store || !state.roots[0]) return
@@ -429,7 +436,7 @@ export async function createApp({ ctx, config, version, dir }) {
       if (session) session.dispose()
       state.roots = next
       await persistRoots(config, next)
-      session = createSession({ roots: next, exclude, indexDir: indexDirectory(config, next), log, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
+      session = await createSession({ roots: next, exclude, indexDir: indexDirectory(config, next), log, pluginVersion, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
       sendJson(res, 200, { ok: true, roots: state.roots, index: session ? session.builder.status() : emptyIndex() })
     } catch (error) {
       sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))

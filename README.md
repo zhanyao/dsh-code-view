@@ -12,7 +12,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 ### 能力
 
 - **入口**：`conversation.view` 标签页（id `code-view`，`order: 20`），显示在每个会话的「对话 / 轨迹 / 代码」里。
-- **索引位置**：SQLite 索引固定放在项目根目录的 `.dsh-code-view/index/`（类似 `.git`）。可选地把索引导出成 AI 可读文档（默认关闭）：`exportDocs: true` 或点「⋯ → 导出索引文档」，支持 `jsonl` / `tsv` / `json`，大模块会自动按包拆分到 `symbols/<模块>/`；`.dsh-code-view/` 会写入 `.git/info/exclude`，不会进入版本库。
+- **索引位置**：SQLite 索引固定放在项目根目录的 `.dsh-code-view/index/`（类似 `.git`）。可选地把索引导出成 AI 可读文档（默认关闭）：`exportDocs: true` 或点「⋯ → 导出索引文档」，支持 `jsonl` / `tsv` / `json`，大模块会自动按包拆分到 `symbols/<模块>/`；`.dsh-code-view/` 会写入 `.git/info/exclude`，不会进入版本库。目录内的 `manifest.json` 记录兼容 schema 与插件主版本；主版本或兼容 schema 变化时会自动清空生成物并重建索引，不需要手工删目录。
 - **项目根**：默认没有目录；页内文件夹选择器选完后写入 `$DSH_HOME/code-view/roots.json`，**重启自动恢复最近一次目录**；顶部根名 chip 可随时更换。
 - **项目树**：懒加载、目录/文件图标、排除 `target/logs/archives/node_modules/.git/.idea`、折叠全部；当前文件高亮并自动展开定位。
 - **文件标签页**：多标签、去重、`×`/中键/`Ctrl+W` 关闭、按根记忆打开列表与活动文件。
@@ -171,7 +171,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 ### Features
 
 - **Entry point**: a `conversation.view` tab (id `code-view`, `order: 20`), shown as **Chat / Trajectory / Code** in every session.
-- **Index location**: the SQLite index lives in `.dsh-code-view/index/` at the project root (like `.git`). Portable AI-readable documents are optional (off by default): enable `exportDocs: true` or use **⋯ → Export index documents**; formats are `jsonl`, `tsv` or `json`, and large modules split by package under `symbols/<module>/`. The directory is added to `.git/info/exclude`.
+- **Index location**: the SQLite index lives in `.dsh-code-view/index/` at the project root (like `.git`). Portable AI-readable documents are optional (off by default): enable `exportDocs: true` or use **⋯ → Export index documents**; formats are `jsonl`, `tsv` or `json`, and large modules split by package under `symbols/<module>/`. The directory is added to `.git/info/exclude`. Its `manifest.json` records the compatibility schema and plugin major; when either changes the plugin clears generated state and rebuilds automatically.
 - **Project root**: no directory by default; pick one with the in-page folder picker. The choice is stored in `$DSH_HOME/code-view/roots.json` and restored on restart. The root chip in the header switches directories at any time.
 - **Project tree**: lazy-loaded levels, file/folder icons, `target/logs/archives/node_modules/.git/.idea` excluded, collapse-all; the current file is highlighted, expanded into view and scrolled to.
 - **File tabs**: multiple tabs, de-duplicated, close with `×` / middle click / `Ctrl+W`; open tabs and the active file are remembered per root.
