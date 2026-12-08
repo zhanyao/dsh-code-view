@@ -53,7 +53,7 @@ async function main() {
   }
   const db = new DatabaseSync(join(dir, dbFile))
   const { createQuery } = await import('../host/index/query.js')
-  const { registerAgentTools } = await import('../host/agent-tools.js')
+  const { registerAgentTools, workingSetSnapshot } = await import('../host/agent-tools.js')
   const query = createQuery({ store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, log: () => {} })
   const tools = new Map()
   const ctx = { tools: { register: definition => { tools.set(definition.name, definition); return () => tools.delete(definition.name) } } }
@@ -87,6 +87,12 @@ async function main() {
 
   const read = await call('code_read', { path: file, symbol: outline.items[0].name, maxLines: 20 })
   if (!read.lines.length) throw new Error('read returned nothing')
+
+  // The Code tab reads the working set from here: the file we just read must be
+  // in it, with the tool that touched it.
+  const working = workingSetSnapshot({ root: ROOT })
+  if (!working.some(item => item.path === file)) throw new Error('working set did not record the read file')
+  if (!working[0].tool) throw new Error('working set entry has no tool name')
 
   const nav = await call('code_nav', { action: 'definition', path: file, line: read.startLine, column: 1 })
   if (!nav.text) throw new Error('nav returned nothing')

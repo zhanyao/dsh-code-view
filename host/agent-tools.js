@@ -20,6 +20,44 @@ const rootScope = new AsyncLocalStorage()
 
 const metrics = { calls: 0, errors: 0, ms: 0, bytes: 0, byTool: Object.create(null) }
 
+/**
+ * Files the agent touched this session, newest last. The Code tab shows this as
+ * its "working set": which files the conversation is actually reading, without
+ * asking the model to narrate it.
+ */
+const workingSet = []
+const WORKING_SET_LIMIT = 300
+
+function noteFile({ path, tool, root, line }) {
+  if (!path) return
+  const existing = workingSet.find(item => item.path === path)
+  const now = Date.now()
+  if (existing) {
+    workingSet.splice(workingSet.indexOf(existing), 1)
+    existing.at = now
+    existing.tool = tool
+    existing.line = Number(line) || existing.line || 0
+    existing.root = root || existing.root
+    existing.hits = (existing.hits || 1) + 1
+    workingSet.push(existing)
+  } else {
+    workingSet.push({ path, tool, root, line: Number(line) || 0, at: now, hits: 1 })
+  }
+  while (workingSet.length > WORKING_SET_LIMIT) workingSet.shift()
+}
+
+export function workingSetSnapshot({ root, limit = 80 } = {}) {
+  return workingSet
+    .filter(item => !root || item.root === root)
+    .slice(-Math.max(1, Math.min(WORKING_SET_LIMIT, Number(limit) || 80)))
+    .reverse()
+    .map(item => ({ path: item.path, tool: item.tool, line: item.line || 0, at: item.at, hits: item.hits || 1 }))
+}
+
+export function clearWorkingSet() {
+  workingSet.length = 0
+}
+
 function record(name, started, error, text) {
   const elapsed = Date.now() - started
   metrics.calls += 1
@@ -276,6 +314,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const file = withinRoot(root(), args.path)
       const outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : await active.query.outline({ path: file })
       const includeFields = args.includeFields !== false
+      noteFile({ path: file, tool: 'code_outline', root: root(), line: outline.types && outline.types[0] ? outline.types[0].line : 0 })
       const rows = []
       for (const type of outline.types || []) {
         rows.push({ kind: type.kind, name: type.name, line: type.line, container: type.fqn, signature: type.fqn })
@@ -317,6 +356,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         if (!start) start = symbolLine(outline, args.symbol)
       }
       if (!start) fail('line or a matching symbol is required', 'not-found')
+      noteFile({ path: file, tool: 'code_read', root: root(), line: start })
       const lines = active.query && active.query.readLines ? await active.query.readLines(file) : (await readFileLines(file)).lines
       const end = Math.min(lines.length, start - 1 + maxLines)
       const slice = []
@@ -362,6 +402,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const column = Number(args.column) || 1
       const limit = Math.max(1, Math.min(300, Number(args.limit) || 100))
       const action = String(args.action)
+      noteFile({ path: file, tool: 'code_nav', root: root(), line })
       let locations = []
       let counts = null
       let symbol = ''
@@ -607,6 +648,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         return { ok: false, reason: 'unknown-subject', text: `Could not resolve "${subject}" in the index. Use Type.method or File.java:line.` }
       }
       const result = await active.query.impactOf({ type: resolved.type, member: resolved.member, depth: args.depth })
+      noteFile({ path: resolved.path, tool: 'code_impact', root: base, line: resolved.line })
 
       const byController = new Map()
       if (args.includeEndpoints !== false) {
@@ -709,6 +751,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         files = changed.map(file => join(status.repo || base, file.rel))
       }
       if (files.length === 0) return { ok: true, checked: 0, items: [], text: 'Nothing to verify: no changed Java files.' }
+      for (const file of files) noteFile({ path: file, tool: 'code_verify', root: base, line: 0 })
 
       const byModule = new Map()
       for (const file of files) {
@@ -812,6 +855,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       }
       const file = withinRoot(base, args.path)
       const rel = relative(status.repo || base, file).replace(/\\/g, '/')
+      if (/\.java$/i.test(file)) noteFile({ path: file, tool: 'code_diff', root: base, line: 0 })
       const result = await gitDiff(base, rel)
       if (result.ok === false) return { ok: false, reason: 'diff-unavailable', text: result.error || 'Unable to read diff.' }
       const text = clip(result.diff || '', 60000) || 'No textual diff for this file.'
@@ -842,6 +886,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const file = withinRoot(root(), args.path)
       const outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : await active.query.outline({ path: file })
       let line = Number(args.line) || symbolLine(outline, args.symbol) || (outline.types[0] && outline.types[0].line) || 1
+      noteFile({ path: file, tool: 'code_context', root: root(), line })
       const { lines } = await readFileLines(file)
       const { type, member } = findMember(outline, line)
       if (!type) fail('no type found at this position', 'not-found')

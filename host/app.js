@@ -10,7 +10,7 @@
 
 import { promises as fs, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { createBuilder } from './index/builder.js'
 import { createQuery } from './index/query.js'
 import { openStore } from './index/store.js'
@@ -21,7 +21,7 @@ import { prepareStateDirectory } from './index/compat.js'
 import { installAgentSkill } from './skill.js'
 import { CODE_VIEW_PROMPT } from './instructions.js'
 import { installCodeViewNudge } from './nudge.js'
-import { registerAgentTools } from './agent-tools.js'
+import { registerAgentTools, workingSetSnapshot } from './agent-tools.js'
 
 /** Bumped on every behaviour change; surfaced by /code-view/ping. */
 export const HOST_VERSION = 4
@@ -618,7 +618,23 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/status', async (req, res) => {
     if (!guard(req, res, 'GET')) return
-    sendJson(res, 200, { ok: true, roots: state.roots, index: session ? session.builder.status() : emptyIndex() })
+    sendJson(res, 200, {
+      ok: true,
+      roots: state.roots,
+      index: session ? session.builder.status() : emptyIndex(),
+      workingSet: workingSetSnapshot({ root: state.roots[0], limit: 80 }),
+    })
+  })
+
+  register('/code-view/working-set', async (req, res) => {
+    if (!guard(req, res, 'GET')) return
+    const root = state.roots[0] || ''
+    const items = workingSetSnapshot({ root, limit: 100 }).map(item => ({
+      ...item,
+      rel: root ? relative(root, item.path).replace(/\\/g, '/') : item.path,
+      name: basename(item.path),
+    }))
+    sendJson(res, 200, { ok: true, root, items })
   })
 
   register('/code-view/reindex', async (req, res) => {
