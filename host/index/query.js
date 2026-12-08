@@ -112,6 +112,13 @@ export function createQuery({ store, log }) {
       f.path AS path, t.fqn AS fqn FROM members m JOIN files f ON f.id = m.file_id JOIN types t ON t.id = m.type_id
       WHERE m.name LIKE ? LIMIT 30`),
     filePaths: db.prepare('SELECT path FROM files'),
+    mapperSearch: db.prepare('SELECT name, kind, namespace, path, line, col FROM mapper_statements WHERE name LIKE ? LIMIT 30'),
+    typesSearch: db.prepare(`SELECT t.name AS name, t.kind AS kind, t.fqn AS fqn, t.line AS line, t.col AS col, f.path AS path
+      FROM types t JOIN files f ON f.id = t.file_id
+      WHERE t.name LIKE ? AND (? = '' OR t.fqn LIKE ? OR t.name LIKE ?) LIMIT 30`),
+    membersSearch: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.signature AS signature, m.line AS line, m.col AS col,
+      f.path AS path, t.fqn AS fqn FROM members m JOIN files f ON f.id = m.file_id JOIN types t ON t.id = m.type_id
+      WHERE m.name LIKE ? AND (? = '' OR t.fqn LIKE ? OR t.name LIKE ?) LIMIT 30`),
   }
 
   async function loadFile(path) {
@@ -751,42 +758,319 @@ export function createQuery({ store, log }) {
     }
     return { groups, truncated, scanned }
   }
+
+  function lineAt(text, index) {
+    let line = 1
+    for (let i = 0; i < index && i < text.length; i += 1) if (text[i] === '\n') line += 1
+    return line
+  }
+
+  function firstPath(args) {
+    const match = /["']([^"']*)["']/.exec(args)
+    return match ? match[1] : ''
+  }
+
+  function splitTopLevel(value) {
+    const parts = []
+    let current = ''
+    let depth = 0
+    let quote = ''
+    for (let i = 0; i < value.length; i += 1) {
+      const ch = value[i]
+      if (quote) {
+        current += ch
+        if (ch === '\\') { current += value[i + 1] || ''; i += 1 }
+        else if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === '"' || ch === "'") { quote = ch; current += ch; continue }
+      if (ch === '{' || ch === '(') depth += 1
+      if (ch === '}' || ch === ')') depth -= 1
+      if (ch === ',' && depth === 0) { parts.push(current.trim()); current = ''; continue }
+      current += ch
+    }
+    if (current.trim()) parts.push(current.trim())
+    return parts
+  }
+
+  function balancedArgs(source, openIndex) {
+    let depth = 0
+    let quote = ''
+    for (let i = openIndex; i < source.length; i += 1) {
+      const ch = source[i]
+      if (quote) {
+        if (ch === '\\') i += 1
+        else if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === '"' || ch === "'") { quote = ch; continue }
+      if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth === 0) return { args: source.slice(openIndex + 1, i), end: i + 1 }
+      }
+    }
+    return null
+  }
+
+  function annotationEnd(source, from) {
+    let index = from
+    while (index < source.length) {
+      const at = source.indexOf('@', index)
+      if (at < 0) return index
+      const between = source.slice(index, at)
+      if (/[^\s]/.test(between)) return index
+      const name = /^@[\w.]+/.exec(source.slice(at))
+      if (!name) return index
+      let after = at + name[0].length
+      const paren = source.slice(after).match(/^\s*\(/)
+      if (paren) {
+        const open = after + paren[0].length - 1
+        const found = balancedArgs(source, open)
+        if (!found) return index
+        after = found.end
+      }
+      index = after
+    }
+    return index
+  }
+
+  function pathValues(expression, constants, depth = 0) {
+    if (depth > 4) return []
+    let value = String(expression || '').trim()
+    if (!value) return []
+    value = value.replace(/^(?:value|path)\s*=\s*/i, '').trim()
+    if (value.startsWith('{') && value.endsWith('}')) {
+      return splitTopLevel(value.slice(1, -1)).flatMap(part => pathValues(part, constants, depth + 1))
+    }
+    if (value.startsWith('[') && value.endsWith(']')) {
+      return splitTopLevel(value.slice(1, -1)).flatMap(part => pathValues(part, constants, depth + 1))
+    }
+    const literal = /^"((?:[^"\\]|\\.)*)"$/.exec(value)
+    if (literal) return [literal[1].replace(/\\(.)/g, '$1')]
+    const sum = splitTopLevel(value)
+    if (sum.length > 1 && !/[{}]/.test(value)) {
+      const parts = sum.map(part => pathValues(part, constants, depth + 1))
+      if (parts.every(part => part.length === 1)) return [parts.map(part => part[0]).join('')]
+    }
+    const name = /^([A-Za-z_$][\w$]*)(?:\.([A-Za-z_$][\w$]*))?$/.exec(value)
+    if (name) {
+      const direct = constants.get(name[1])
+      if (direct !== undefined) return [direct]
+      const qualified = name[2] ? constants.get(name[1] + '.' + name[2]) : undefined
+      if (qualified !== undefined) return [qualified]
+    }
+    return []
+  }
+
+  function parseEndpoints(filePath, text) {
+    const constants = new Map()
+    const field = /(?:static\s+final|final\s+static|static)\s+String\s+(\w+)\s*=\s*"((?:[^"\\]|\\.)*)"/g
+    const plain = /(?:^|\n)\s*(?:private|public|protected|static|final|\s)+String\s+(\w+)\s*=\s*"((?:[^"\\]|\\.)*)"/g
+    for (const pattern of [field, plain]) {
+      let hit
+      while ((hit = pattern.exec(text)) !== null) if (!constants.has(hit[1])) constants.set(hit[1], hit[2].replace(/\\(.)/g, '$1'))
+    }
+
+    const results = []
+    const classMatch = /(?:^|\n)\s*(?:public\s+)?(?:final\s+)?(?:abstract\s+)?(?:class|interface)\s+(\w+)/.exec(text)
+    const controller = classMatch ? classMatch[1] : basename(filePath).replace(/\.java$/i, '')
+    let prefixes = ['']
+    if (classMatch) {
+      const before = text.slice(Math.max(0, classMatch.index - 1200), classMatch.index)
+      const matches = [...before.matchAll(/@RequestMapping\s*\(/g)]
+      if (matches.length > 0) {
+        const last = matches[matches.length - 1]
+        const open = last.index + last[0].length - 1
+        const found = balancedArgs(before, open)
+        if (found) {
+          const values = []
+          for (const attr of splitTopLevel(found.args)) values.push(...pathValues(attr, constants))
+          if (values.length > 0) prefixes = values
+        }
+      }
+    }
+
+    const annotation = /@(Get|Post|Put|Delete|Patch|Request)Mapping\b/g
+    let match
+    while ((match = annotation.exec(text)) !== null) {
+      const rest = text.slice(annotation.lastIndex)
+      const paren = /^\s*\(/.exec(rest)
+      let args = ''
+      let after = annotation.lastIndex
+      if (paren) {
+        const found = balancedArgs(text, annotation.lastIndex + paren[0].length - 1)
+        if (!found) continue
+        args = found.args
+        after = found.end
+      }
+      const signatureStart = annotationEnd(text, after)
+      const afterText = text.slice(signatureStart, signatureStart + 500)
+      const classDecl = /\b(?:class|interface)\s+\w+/.exec(afterText)
+      const methodMatch = /(?:public|protected|private|static|final|synchronized|abstract|native|default|\s)+[\w<>\[\],.?]+\s+(\w+)\s*\(/.exec(afterText)
+      if (!methodMatch) continue
+      if (classDecl && classDecl.index < methodMatch.index) continue
+
+      let httpMethods = []
+      if (match[1] === 'Request') {
+        httpMethods = [...args.matchAll(/RequestMethod\.(\w+)/g)].map(item => item[1])
+        if (httpMethods.length === 0) httpMethods = ['ANY']
+      } else {
+        httpMethods = [match[1].toUpperCase()]
+      }
+
+      const pathAttrs = splitTopLevel(args).filter(attr => !/^(?:method|consumes|produces|headers|params|name)\s*=/i.test(attr))
+      const paths = []
+      for (const attr of pathAttrs) paths.push(...pathValues(attr, constants))
+      const effective = paths.length > 0 ? paths : ['']
+      const line = lineAt(text, match.index)
+      for (const prefix of prefixes) {
+        for (const sub of effective) {
+          for (const httpMethod of httpMethods) {
+            results.push({
+              controller,
+              name: methodMatch[1],
+              method: httpMethod,
+              path: (prefix + sub).replace(/\/{2,}/g, '/') || '/',
+              file: filePath,
+              line,
+              col: 1,
+            })
+          }
+        }
+      }
+    }
+    return results
+  }
+
+  let endpointCache = { at: 0, items: [] }
+
+  /** Spring MVC endpoints under the configured root (heuristic annotation scan). */
+  async function endpoints({ refresh = false } = {}) {
+    if (!refresh && endpointCache.items.length > 0 && Date.now() - endpointCache.at < 30000) {
+      return { items: endpointCache.items, cached: true }
+    }
+    const items = []
+    for (const row of statements.filePaths.all()) {
+      let text
+      try { text = decode(await fs.readFile(row.path)) } catch { continue }
+      if (!text.includes('@RestController') && !text.includes('@Controller')) continue
+      items.push(...parseEndpoints(row.path, text))
+      if (items.length >= 800) break
+    }
+    items.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method))
+    endpointCache = { at: Date.now(), items }
+    return { items, cached: false }
+  }
+
+  /** Search Everywhere: files, types, members and mapper statements in one list. */
+  async function everywhere({ query, limit = 60 }) {
+    const term = String(query || '').trim()
+    if (term === '') return { items: [] }
+    const split = /^(.*?)(?::::|#|\.)([A-Za-z_$][\w$]*)$/.exec(term)
+    const container = split && !term.includes('/') ? split[1].split(/[.:#]/).filter(Boolean).pop() || '' : ''
+    const nameTerm = split && !term.includes('/') ? split[2] : term
+    const like = '%' + nameTerm + '%'
+    const fullLike = '%' + term + '%'
+    const containerLike = '%' + container + '%'
+    const lower = nameTerm.toLowerCase()
+    const rank = name => (String(name).toLowerCase().startsWith(lower) ? 0 : 1)
+    const items = []
+    for (const row of statements.quickOpen.all(fullLike).slice(0, 20)) {
+      items.push({ kind: 'file', name: basename(row.rel), detail: row.rel, path: row.path, line: 1, col: 1 })
+    }
+    for (const row of statements.typesSearch.all(like, container, containerLike, containerLike).slice(0, 15)) {
+      items.push({ kind: 'type', name: row.name, detail: row.fqn, path: row.path, line: row.line, col: row.col || 1 })
+    }
+    for (const row of statements.membersSearch.all(like, container, containerLike, containerLike).slice(0, 15)) {
+      items.push({ kind: row.kind === 'method' ? 'method' : 'field', name: row.name, detail: (row.fqn || '') + (row.signature ? ' · ' + row.signature : ''), path: row.path, line: row.line, col: row.col || 1 })
+    }
+    for (const row of statements.mapperSearch.all(like).slice(0, 15)) {
+      items.push({ kind: 'mapper', name: row.name, detail: row.kind + ' · ' + row.namespace, path: row.path, line: row.line, col: row.col || 1 })
+    }
+    items.sort((a, b) => rank(a.name) - rank(b.name) || a.name.length - b.name.length)
+    return { items: items.slice(0, Math.max(1, Math.min(200, Number(limit) || 60))) }
+  }
+  function capitalize(name) {
+    return name ? name[0].toUpperCase() + name.slice(1) : name
+  }
+
+  function classifyAccess(term, baseName, lineText, matchIndex) {
+    const rest = lineText.slice(matchIndex + term.length)
+    if (term === 'set' + capitalize(baseName)) return 'write'
+    if (term === 'get' + capitalize(baseName) || term === 'is' + capitalize(baseName)) return 'read'
+    if (/^\s*(\+\+|--)/.test(rest)) return 'write'
+    if (/^\s*[+\-*/%&|^]?=(?!=)/.test(rest)) return 'write'
+    if (/^\s*\(/.test(rest)) return 'call'
+    const escaped = baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (new RegExp('(?:private|public|protected|static|final|volatile|transient)\\s+[\\w<>\\[\\],.?]+\\s+' + escaped + '\\b').test(lineText)) return 'declaration'
+    return 'read'
+  }
+
   async function references({ path, line, column, limit = 800 }) {
     const file = await loadFile(path)
     const index = tokenIndexAt(file.tokens, line, column)
     if (index < 0) return { symbol: '', groups: [], truncated: false }
     const name = file.tokens[index].v
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const probe = new RegExp('\\b' + escaped + '\\b')
+
+    let targetKind = ''
+    try {
+      const definitionResult = await definition({ path, line, column })
+      targetKind = (definitionResult.locations && definitionResult.locations[0] && definitionResult.locations[0].kind) || ''
+    } catch { /* fall back to name-only scanning */ }
+
+    const declarationLine = (file.lines && file.lines[line - 1]) || ''
+    if (targetKind === 'local' && /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:private|public|protected|static|final|volatile|transient)\b/.test(declarationLine)) {
+      targetKind = 'field'
+    }
+
+    const accessor = /^(get|set|is)([A-Z]\w*)$/.exec(name)
+    let baseName = name
+    let names = [name]
+    if (targetKind === 'field') {
+      baseName = name
+      names = [name, 'get' + capitalize(name), 'set' + capitalize(name), 'is' + capitalize(name)]
+    } else if (accessor) {
+      baseName = accessor[2][0].toLowerCase() + accessor[2].slice(1)
+      names = [baseName, 'get' + capitalize(baseName), 'set' + capitalize(baseName), 'is' + capitalize(baseName)]
+    }
+    names = [...new Set(names)]
+
+    const escapedNames = names.map(item => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    const probe = new RegExp('\\b(?:' + escapedNames.join('|') + ')\\b')
     const files = statements.filePaths.all()
     const groups = []
     let total = 0
     let truncated = false
+    const counts = { read: 0, write: 0, call: 0, declaration: 0 }
     const CONCURRENCY = 24
-    const linePattern = new RegExp('\\b' + escaped + '\\b', 'g')
+    const linePattern = new RegExp('\\b(' + escapedNames.join('|') + ')\\b', 'g')
     for (let offset = 0; offset < files.length && total < limit; offset += CONCURRENCY) {
       const batch = files.slice(offset, offset + CONCURRENCY)
       const texts = await Promise.all(batch.map(async row => {
         try {
-          const text = decode(await fs.readFile(row.path))
-          return probe.test(text) ? text : null
+          const content = decode(await fs.readFile(row.path))
+          return probe.test(content) ? content : null
         } catch {
           return null
         }
       }))
       for (let k = 0; k < batch.length; k += 1) {
         if (total >= limit) { truncated = true; break }
-        const text = texts[k]
-        if (!text) continue
-        const textLines = text.split(/\r\n|\r|\n/)
+        const content = texts[k]
+        if (!content) continue
+        const textLines = content.split(/\r\n|\r|\n/)
         const matches = []
         for (let i = 0; i < textLines.length; i += 1) {
           linePattern.lastIndex = 0
           let match
           while ((match = linePattern.exec(textLines[i])) !== null) {
+            const term = match[1]
             const trimmed = textLines[i].trim()
             const comment = trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')
-            matches.push({ line: i + 1, column: match.index + 1, preview: trimmed.slice(0, 200), inComment: comment })
+            const access = comment ? 'comment' : classifyAccess(term, baseName, textLines[i], match.index)
+            if (access in counts) counts[access] += 1
+            matches.push({ line: i + 1, column: match.index + 1, preview: trimmed.slice(0, 200), inComment: comment, access })
             total += 1
             if (total >= limit) { truncated = true; break }
           }
@@ -795,7 +1079,7 @@ export function createQuery({ store, log }) {
         if (matches.length > 0) groups.push({ path: batch[k].path, name: basename(batch[k].path), matches })
       }
     }
-    return { symbol: name, groups, truncated }
+    return { symbol: baseName, kind: targetKind || 'symbol', counts, groups, truncated }
   }
 
   async function quickOpen({ query = '', limit = 50 }) {
@@ -828,5 +1112,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, references, outline, hover, quickOpen, symbols, searchContent, status, loadFile }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, outline, hover, quickOpen, symbols, searchContent, status, loadFile }
 }

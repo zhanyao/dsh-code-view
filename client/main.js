@@ -651,6 +651,9 @@ const STYLES = `
 .cv-ref-line { color: var(--cv-faint); flex:0 0 auto; font-variant-numeric: tabular-nums; }
 .cv-ref-preview { overflow:hidden; text-overflow:ellipsis; opacity:.92; }
 .cv-ref-row.is-comment .cv-ref-preview { opacity:.5; }
+.cv-ref-access { flex:0 0 auto; width:14px; text-align:center; font-size:9px; font-weight:700; border-radius:3px; color: var(--cv-faint); background: var(--cv-panel-2); }
+.cv-ref-access.a-write { color:#f0883e; }
+.cv-ref-access.a-declaration { color:#58a6ff; }
 
 .cv-tree-empty { display:flex; flex-direction:column; align-items:center; gap:10px; padding:44px 16px;
   color: var(--cv-muted); font-size:12px; text-align:center; }
@@ -735,6 +738,13 @@ const STYLES = `
 .cv-search-row:hover { background: var(--cv-hover); }
 .cv-search-line { color: var(--cv-faint); font-size:11px; flex:0 0 auto; }
 .cv-search-preview { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--cv-text); }
+.cv-everywhere { max-height: 64vh; display:flex; flex-direction:column; }
+.cv-api-row { display:flex; align-items:center; gap:8px; padding:5px 8px; border-radius:6px; cursor:pointer; font-size:11.5px; }
+.cv-api-row:hover { background: var(--cv-hover); }
+.cv-api-method { flex:0 0 auto; width:52px; text-align:center; font-size:9.5px; font-weight:700; border-radius:4px; padding:1px 0; background: var(--cv-panel-2); color: var(--cv-muted); }
+.cv-api-method.m-get { color:#3fb950; } .cv-api-method.m-post { color:#58a6ff; } .cv-api-method.m-put { color:#d29922; } .cv-api-method.m-delete { color:#f85149; } .cv-api-method.m-patch { color:#a371f7; }
+.cv-api-path { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:ui-monospace,Consolas,monospace; }
+.cv-api-controller { flex:0 0 auto; max-width:42%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--cv-faint); font-size:10px; }
 
 .cv-edit { display:flex; flex:1 1 auto; min-width:0; min-height:0; height:100%; background: var(--cv-code-bg); }
 .cv-edit-gutter { flex:0 0 auto; overflow:hidden; padding:10px 8px; text-align:right; color: var(--cv-faint); font-family: ui-monospace, Consolas, monospace; font-size:13px; line-height:1.6; background: var(--cv-panel); border-right:1px solid var(--cv-border); user-select:none; }
@@ -1051,9 +1061,33 @@ function StatusBar({ activeTab, cursor, index, toast, sideOpen, onToggleSide, on
   ])
 }
 
-function SidePane({ tab, outline, references, calls, git, onJump, onJumpRef, onSelectTab, onOpenGitFile, onRefreshGit, t }) {
+function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJumpRef, onSelectTab, onOpenGitFile, onRefreshGit, onOpenEndpoint, onRefreshEndpoints, t }) {
   let body
-  if (tab === 'diff') {
+  if (tab === 'api') {
+    const items = (endpoints && endpoints.items) || []
+    body = endpoints && endpoints.loading
+      ? h('div', { className: 'cv-msg' }, t('loading'))
+      : endpoints && endpoints.error
+        ? h('div', { className: 'cv-msg cv-err' }, endpoints.error)
+        : h('div', null, [
+            h('div', { key: 'head', className: 'cv-git-head' }, [
+              h('span', { key: 'count', className: 'cv-git-count' }, items.length + ' 个 Spring 接口'),
+              h('button', { key: 'refresh', className: 'cv-icon-btn', title: t('refresh'), onClick: () => onRefreshEndpoints() }, '↻'),
+            ]),
+            items.length === 0
+              ? h('div', { key: 'none', className: 'cv-msg' }, '未找到 Spring 接口')
+              : items.slice(0, 300).map((item, index) => h('div', {
+                  key: index,
+                  className: 'cv-api-row',
+                  title: item.method + ' ' + item.path,
+                  onClick: () => onOpenEndpoint(item),
+                }, [
+                  h('span', { key: 'm', className: 'cv-api-method m-' + item.method.toLowerCase() }, item.method),
+                  h('span', { key: 'p', className: 'cv-api-path' }, item.path),
+                  h('span', { key: 'c', className: 'cv-api-controller' }, item.controller + '.' + item.name),
+                ])),
+          ])
+  } else if (tab === 'diff') {
     const files = (git && git.files) || []
     body = git && git.loading
       ? h('div', { className: 'cv-msg' }, t('loading'))
@@ -1136,6 +1170,7 @@ function SidePane({ tab, outline, references, calls, git, onJump, onJumpRef, onS
                 onClick: () => onJumpRef(group.path, match.line),
               }, [
                 h('span', { key: 'line', className: 'cv-ref-line' }, 'L' + match.line),
+                match.access && match.access !== 'comment' ? h('span', { key: 'a', className: 'cv-ref-access a-' + match.access }, match.access === 'write' ? 'W' : match.access === 'declaration' ? 'D' : match.access === 'call' ? 'C' : 'R') : null,
                 h('span', { key: 'p', className: 'cv-ref-preview' }, match.preview),
               ])),
             ])))
@@ -1147,6 +1182,7 @@ function SidePane({ tab, outline, references, calls, git, onJump, onJumpRef, onS
       h('span', { key: 'r', className: 'cv-side-tab' + (tab === 'refs' ? ' is-active' : ''), onClick: () => onSelectTab('refs') }, t('references')),
       h('span', { key: 'c', className: 'cv-side-tab' + (tab === 'calls' ? ' is-active' : ''), onClick: () => onSelectTab('calls') }, '调用'),
       h('span', { key: 'd', className: 'cv-side-tab' + (tab === 'diff' ? ' is-active' : ''), onClick: () => onSelectTab('diff') }, '变更'),
+      h('span', { key: 'a', className: 'cv-side-tab' + (tab === 'api' ? ' is-active' : ''), onClick: () => onSelectTab('api') }, '接口'),
     ]),
     h('div', { key: 'body', className: 'cv-side-body' }, body),
   ])
@@ -1306,6 +1342,46 @@ function ProjectSearchModal({ state, onQuery, onClose, onOpen }) {
     ]))
 }
 
+function EverywhereModal({ state, onQuery, onClose, onOpen }) {
+  const items = state.items || []
+  const current = items[Math.min(state.index, Math.max(0, items.length - 1))]
+  const move = delta => {
+    if (!items.length) return
+    onQuery({ index: (state.index + delta + items.length) % items.length })
+  }
+  return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
+    h('div', { className: 'cv-palette cv-everywhere' }, [
+      h('div', { key: 'head', className: 'cv-palette-head' }, [
+        h('span', { key: 'hint', className: 'cv-palette-name' }, '⌕'),
+        h('input', {
+          key: 'input',
+          autoFocus: true,
+          className: 'cv-palette-input',
+          value: state.query,
+          placeholder: 'Search Everywhere：文件 / 类 / 方法 / Mapper XML',
+          onChange: event => onQuery({ query: event.target.value, index: 0 }),
+          onKeyDown: event => {
+            if (event.key === 'Escape') { event.preventDefault(); onClose() }
+            else if (event.key === 'ArrowDown') { event.preventDefault(); move(1) }
+            else if (event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
+            else if (event.key === 'Enter') { event.preventDefault(); onOpen(current) }
+          },
+        }),
+      ]),
+      h('div', { key: 'status', className: 'cv-search-status' }, state.loading ? '搜索中…' : (items.length ? items.length + ' 个结果' : (state.query.trim() ? '没有匹配' : '输入类名、方法名、文件名或 Mapper id'))),
+      h('div', { key: 'list', className: 'cv-palette-list cv-search-list' }, items.map((item, index) => h('div', {
+        key: index,
+        className: 'cv-palette-item' + (index === state.index ? ' is-active' : ''),
+        onMouseEnter: () => onQuery({ index }),
+        onClick: () => onOpen(item),
+      }, [
+        h('span', { key: 'k', className: 'cv-cand-kind' }, item.kind),
+        h('span', { key: 'n', className: 'cv-palette-name' }, item.name),
+        h('span', { key: 'd', className: 'cv-palette-path' }, item.detail || item.path),
+      ]))),
+    ]))
+}
+
 function Page(props) {
   const sessionId = props.sessionId
   const openPreview = props.openPreview
@@ -1345,6 +1421,8 @@ function Page(props) {
   const [tip, setTip] = React.useState(null)
   const [mdPreview, setMdPreview] = React.useState(false)
   const [fileMenu, setFileMenu] = React.useState(null)
+  const [everywhere, setEverywhere] = React.useState({ open: false, query: '', items: [], index: 0, loading: false })
+  const [apiEndpoints, setApiEndpoints] = React.useState({ loading: false, error: '', items: [], cached: false })
   const levelsRef = React.useRef({})
   const [find, setFind] = React.useState({ open: false, query: '', caseSensitive: false, index: 0 })
   const findInputRef = React.useRef(null)
@@ -2005,8 +2083,14 @@ function Page(props) {
   React.useEffect(() => {
     const onKey = event => {
       const meta = event.ctrlKey || event.metaKey
+      if (event.key === 'Escape' && everywhere.open) { event.preventDefault(); setEverywhere(current => ({ ...current, open: false })); return }
       if (event.key === 'Escape' && fileMenu) { event.preventDefault(); setFileMenu(null); return }
-      if (meta && (event.key === 's' || event.key === 'S')) {
+      if (meta && event.shiftKey && (event.key === 's' || event.key === 'S')) {
+        event.preventDefault()
+        setEverywhere(current => ({ ...current, open: true }))
+        return
+      }
+      if (meta && !event.shiftKey && (event.key === 's' || event.key === 'S')) {
         if (activeTab && activeTab.editing) { event.preventDefault(); event.stopPropagation(); void saveDraft() }
         return
       }
@@ -2120,6 +2204,46 @@ function Page(props) {
     }
   }, [jumpFrom])
 
+  const loadEndpoints = React.useCallback(async (refresh = false) => {
+    setApiEndpoints(current => ({ ...current, loading: true, error: '' }))
+    try {
+      const result = await api('/endpoints', { refresh })
+      setApiEndpoints({ loading: false, error: '', items: result.items || [], cached: result.cached === true })
+    } catch (failure) {
+      setApiEndpoints({ loading: false, error: String(failure.message || failure), items: [], cached: false })
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (sideOpen && sideTab === 'api') void loadEndpoints()
+  }, [sideOpen, sideTab, loadEndpoints])
+
+  React.useEffect(() => {
+    if (!everywhere.open) return
+    const term = everywhere.query.trim()
+    if (term === '') {
+      setEverywhere(current => (current.items.length ? { ...current, items: [], loading: false } : current))
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      setEverywhere(current => ({ ...current, loading: true }))
+      try {
+        const result = await api('/everywhere', { query: term, limit: 80 })
+        if (!cancelled) setEverywhere(current => ({ ...current, loading: false, items: result.items || [], index: 0 }))
+      } catch {
+        if (!cancelled) setEverywhere(current => ({ ...current, loading: false, items: [] }))
+      }
+    }, 120)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [everywhere.open, everywhere.query])
+
+  const openEverywhereItem = React.useCallback(item => {
+    if (!item) return
+    setEverywhere(current => ({ ...current, open: false }))
+    openLocation({ path: item.path, line: item.line || 1, col: item.col || 1 }, true)
+  }, [openLocation])
+
   const codePane = activeTab
     ? (activeTab.error || activeTab.binary || activeTab.imageUrl
         ? (activeTab.imageUrl
@@ -2184,6 +2308,7 @@ function Page(props) {
         h(IconRefs, { size: 14 })),
         h('button', { key: 'impl', className: 'cv-icon-btn', title: '转到实现 (Ctrl+Alt+B)', onClick: () => void runImplementations() }, '实现'),
         h('button', { key: 'git', className: 'cv-icon-btn' + (sideVisible && sideTab === 'diff' ? ' is-on' : ''), title: 'Git 变更', onClick: () => { setSideOpen(true); setSideTab('diff'); void loadGit() } }, '变更'),
+        h('button', { key: 'api', className: 'cv-icon-btn' + (sideVisible && sideTab === 'api' ? ' is-on' : ''), title: 'Spring 接口', onClick: () => { setSideOpen(true); setSideTab('api') } }, '接口'),
         activeTab && !activeTab.external && !activeTab.binary && !activeTab.imageUrl && Array.isArray(activeTab.lines) && (!activeTab.totalLines || activeTab.totalLines <= activeTab.lines.length) && !activeTab.editing
           ? h('button', { key: 'edit', className: 'cv-icon-btn', title: '编辑（Ctrl+S 保存）', onClick: toggleEdit }, '编辑')
           : null,
@@ -2215,7 +2340,9 @@ function Page(props) {
         }),
       ]),
       sideVisible ? h(SidePane, {
-        key: 'side', tab: sideTab, outline: activeTab.outline, references, calls, git, t,
+        key: 'side', tab: sideTab, outline: activeTab.outline, references, calls, git, endpoints: apiEndpoints, t,
+        onOpenEndpoint: item => openLocation({ path: item.file, line: item.line || 1, col: 1 }, true),
+        onRefreshEndpoints: () => void loadEndpoints(true),
         onOpenGitFile: file => openLocation({ path: file.path, line: (file.hunks && file.hunks[0] && file.hunks[0].line) || 1 }, true),
         onRefreshGit: () => void loadGit(),
         onSelectTab: setSideTab,
@@ -2229,6 +2356,13 @@ function Page(props) {
       onCopy: (path, kind) => void copyFile(path, kind),
       onCloseTab: path => closeTab(path),
       onCloseOthers: path => closeOtherTabs(path),
+    }) : null,
+    everywhere.open ? h(EverywhereModal, {
+      key: 'everywhere',
+      state: everywhere,
+      onQuery: patch => setEverywhere(current => ({ ...current, ...patch })),
+      onClose: () => setEverywhere(current => ({ ...current, open: false })),
+      onOpen: item => openEverywhereItem(item),
     }) : null,
     quick ? h('div', { key: 'quick', className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) setQuick(null) } },
       h('div', { className: 'cv-palette' }, [

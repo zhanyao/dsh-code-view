@@ -27,9 +27,11 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **Git 变更**：侧栏「变更」页列出工作区改动（M/A/D/U、±行数），点击跳到该文件首个改动行；只执行只读 git 查询。
 - **文件内查找**：Ctrl+F，整文件高亮匹配、计数、Enter / Shift+Enter 上下一个、Aa 区分大小写、Esc 关闭。
 - **全项目搜索**：Ctrl+Shift+F（或顶部 ⌕ 按钮），扫描索引内的 Java 与 Mapper XML，按文件分组显示行号与预览，点击跳到对应行。
+- **Search Everywhere**：Ctrl+Shift+S，统一检索文件、类、方法与 Mapper XML statement，支持 `Class.method` 限定；↑/↓ 选择、回车跳转。
+- **Spring 接口**：侧栏「接口」页扫描 `@RestController` / `@Controller` 的请求映射，合并类级 `@RequestMapping` 前缀，支持字符串常量、`{"/a","/b"}` 数组路径与 `RequestMethod.*`，点击跳到方法。
 - **导航**：
   - Ctrl+Click / F12 定义
-  - Shift+F12 引用（侧栏分组）
+  - Shift+F12 引用（侧栏分组，R/W/D/C 标记读取、写入、声明、调用；字段会连带 Lombok getter/setter/is 访问器）
   - Ctrl+Alt+B 实现/父类型（双向）：接口/类 → 实现/子类；实现类 → 接口/父类；实现方法 → 接口方法
   - 实现方法上 Ctrl+Click/F12 会跳到它覆盖的接口/父类方法（多义时弹候选）
   - Ctrl+Alt+H 调用层次（调用者 / 被调用）
@@ -164,9 +166,11 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Git changes**: the **Changes** panel lists working-tree modifications (`M/A/D/U`, added/removed counts); clicking a file jumps to its first changed line. Only read-only git commands are executed.
 - **Find in file**: `Ctrl+F`, whole-file highlights, match counter, `Enter` / `Shift+Enter` for next/previous, `Aa` for case sensitivity, `Esc` to close.
 - **Search the project**: `Ctrl+Shift+F` (or the `⌕` button) searches indexed Java and mapper XML, groups matches by file with line numbers and previews, and jumps on click.
+- **Search Everywhere**: `Ctrl+Shift+S` searches files, classes, methods and mapper XML statements in one list, supports `Class.method` qualification, and opens the highlighted result with Enter.
+- **Spring endpoints**: the **Endpoints** side panel scans `@RestController` / `@Controller` request mappings, applies the class-level `@RequestMapping` prefix, resolves string constants, `{"/a","/b"}` arrays and `RequestMethod.*`, and jumps to the method on click.
 - **Navigation**:
   - `Ctrl+Click` / `F12`: declaration
-  - `Shift+F12`: references (grouped in the side panel)
+  - `Shift+F12`: references (grouped in the side panel, with R/W/D/C markers for read, write, declaration and call; field usages also include Lombok getter/setter/is accessors)
   - `Ctrl+Alt+B`: implementations and supertypes (both directions)
   - `Ctrl+Click` / `F12` on an overriding method jumps to the overridden interface/superclass method (candidates when ambiguous)
   - `Ctrl+Alt+H`: call hierarchy (callers / callees)

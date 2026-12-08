@@ -452,6 +452,33 @@ export async function createApp({ ctx, config, version, dir }) {
       sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
     }
   })
+  register('/code-view/everywhere', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      active.builder.ensure()
+      const result = await active.query.everywhere({ query: String(body.query || ''), limit: Number(body.limit) || 60 })
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/endpoints', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      active.builder.ensure()
+      const result = await active.query.endpoints({ refresh: body.refresh === true })
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
   register('/code-view/engine', async (req, res) => {
     if (!guard(req, res, 'GET')) return
     try { await javac.ensureCompiled() } catch { /* status carries the error */ }
