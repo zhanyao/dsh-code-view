@@ -41,7 +41,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **两种引擎**（状态栏「名称 / 精确」按钮切换，记忆在 localStorage）：
   - **名称级**：SQLite 索引，快；重载/泛型是近似。
   - **精确**：JDK 21 `javac` Tree API（`engine/CodeEngine.java`，按需编译到 `$DSH_HOME/code-view/index/engine-classes`）；按 Maven 模块启动一个 JVM，自动生成 classpath（`mvn -o dependency:build-classpath`）并用同级模块源码做 `-sourcepath`。首次查询需要分析模块（秒级），失败自动回退名称级。
-- **性能**：全量重建 7,943 个 Java 文件约 **3.4 秒**（worker_threads 并行解析 + 多行批量插入 + `synchronous=OFF`）；增量启动约 1 秒。快速打开改为服务端检索（约 0.2 秒，此前 ~2.2 秒）；引用查找并行读取（约 1.7 秒 → 0.5 秒）；代码行 memo 化，悬停/移动光标只重绘受影响行。
+- **性能**：全量重建 7,943 个 Java 文件约 **3.4 秒**（worker_threads 并行解析 + 多行批量插入 + `synchronous=OFF`）；增量启动约 1 秒。快速打开改为服务端检索（约 0.2 秒，此前 ~2.2 秒）；引用查找并行读取（约 1.7 秒 → 0.5 秒）；代码区按视口虚拟化渲染（只挂载可见行 + 40 行预渲染，8,000 行文件不再一次性创建 8,000 个行节点）；代码行 memo 化，悬停/移动光标只重绘受影响行。
 - **热更新**：`tooling/watch.mjs` 重建 `client.js`；Host 侧模块 resolve hook 让 `host/` 下任意文件改动自动重载。
 
 ### 快捷键
@@ -180,7 +180,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Two engines** (toggle **Name / Precise** in the status bar, remembered in localStorage):
   - **Name-level**: SQLite index, fast; overloads and generics are approximate.
   - **Precise**: JDK 21 `javac` Tree API (`engine/CodeEngine.java`, compiled on demand into `$DSH_HOME/code-view/index/engine-classes`). One JVM per Maven module; the classpath is generated with `mvn -o dependency:build-classpath` and sibling module sources are passed as `-sourcepath`. The first query analyses the module (seconds); failures fall back to the name-level engine.
-- **Performance**: a full rebuild of 7,943 Java files takes about **3.4 s** (worker_threads parsing, multi-row inserts, `synchronous=OFF`); an incremental start is about 1 s. Quick open is a server-side search now (about 0.2 s instead of ~2.2 s); references read files in parallel (~1.7 s → 0.5 s); code lines are memoized so hover and cursor moves only repaint affected rows.
+- **Performance**: a full rebuild of 7,943 Java files takes about **3.4 s** (worker_threads parsing, multi-row inserts, `synchronous=OFF`); an incremental start is about 1 s. Quick open is a server-side search now (about 0.2 s instead of ~2.2 s); references read files in parallel (~1.7 s → 0.5 s); the code area renders virtualized rows (visible lines plus 40 rows of overscan, so an 8,000-line file no longer mounts 8,000 line nodes); code lines are memoized so hover and cursor moves only repaint affected rows.
 - **Hot reload**: `tooling/watch.mjs` rebuilds `client.js`; a Host-side resolve hook reloads any change under `host/`.
 
 ### Shortcuts

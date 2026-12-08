@@ -14,6 +14,25 @@ import { parseJava } from '../java/parser.js'
 
 const CACHE_LIMIT = 40
 const cache = new Map()
+const textCache = new Map()
+const TEXT_CACHE_LIMIT = 3000
+
+async function readTextCached(path) {
+  const stat = await fs.stat(path)
+  const cached = textCache.get(path)
+  if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) {
+    textCache.delete(path)
+    textCache.set(path, cached)
+    return cached.text
+  }
+  const text = decode(await fs.readFile(path))
+  textCache.set(path, { mtime: stat.mtimeMs, size: stat.size, text })
+  if (textCache.size > TEXT_CACHE_LIMIT) {
+    const oldest = textCache.keys().next().value
+    if (oldest !== undefined) textCache.delete(oldest)
+  }
+  return text
+}
 
 function decode(buffer) {
   try {
@@ -125,7 +144,7 @@ export function createQuery({ store, log }) {
     const stat = await fs.stat(path)
     const cached = cache.get(path)
     if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) return cached
-    const text = decode(await fs.readFile(path))
+    const text = await readTextCached(path)
     const parsed = parseJava(text)
     const tokens = lex(text)
     const record = { path, text, parsed, tokens, mtime: stat.mtimeMs, size: stat.size, lines: text.split(/\r\n|\r|\n/) }
@@ -531,7 +550,7 @@ export function createQuery({ store, log }) {
 
   async function outline({ path }) {
     if (/\.(ya?ml|json|md|markdown|sql)$/i.test(path)) {
-      const text = decode(await fs.readFile(path))
+      const text = await readTextCached(path)
       const items = documentOutline(path, text)
       const types = items.length > 0
         ? [{ name: basename(path), fqn: basename(path), kind: 'doc', line: 1, col: 1, container: '', children: items }]
@@ -726,7 +745,7 @@ export function createQuery({ store, log }) {
     const visit = async row => {
       if (total >= cap) { truncated = true; return }
       let content
-      try { content = decode(await fs.readFile(row.path)) } catch { return }
+      try { content = await readTextCached(row.path) } catch { return }
       if (content.includes('\u0000')) return
       scanned += 1
       const lines = content.split(/\r\n|\r|\n/)
@@ -953,7 +972,7 @@ export function createQuery({ store, log }) {
     const items = []
     for (const row of statements.filePaths.all()) {
       let text
-      try { text = decode(await fs.readFile(row.path)) } catch { continue }
+      try { text = await readTextCached(row.path) } catch { continue }
       if (!text.includes('@RestController') && !text.includes('@Controller')) continue
       items.push(...parseEndpoints(row.path, text))
       if (items.length >= 800) break
@@ -1043,13 +1062,13 @@ export function createQuery({ store, log }) {
     let total = 0
     let truncated = false
     const counts = { read: 0, write: 0, call: 0, declaration: 0 }
-    const CONCURRENCY = 24
+    const CONCURRENCY = 32
     const linePattern = new RegExp('\\b(' + escapedNames.join('|') + ')\\b', 'g')
     for (let offset = 0; offset < files.length && total < limit; offset += CONCURRENCY) {
       const batch = files.slice(offset, offset + CONCURRENCY)
       const texts = await Promise.all(batch.map(async row => {
         try {
-          const content = decode(await fs.readFile(row.path))
+          const content = await readTextCached(row.path)
           return probe.test(content) ? content : null
         } catch {
           return null

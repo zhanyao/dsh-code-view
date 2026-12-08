@@ -1434,6 +1434,19 @@ function Page(props) {
   const [viewHeight, setViewHeight] = React.useState(0)
   const [picker, setPicker] = React.useState(null)
   const codeRef = React.useRef(null)
+  const lineCountRef = React.useRef(0)
+  const [lineWindow, setLineWindow] = React.useState({ start: 0, end: 160 })
+  const updateLineWindow = React.useCallback(() => {
+    const container = codeRef.current
+    const total = lineCountRef.current
+    if (!container || total === 0) return
+    const visible = Math.ceil((container.clientHeight || 600) / 20) + 80
+    const start = Math.max(0, Math.floor(container.scrollTop / 20) - 40)
+    const nextStart = Math.max(0, Math.min(start, Math.max(0, total - visible)))
+    const nextEnd = Math.min(total, nextStart + visible)
+    setLineWindow(current => (current.start === nextStart && current.end === nextEnd ? current : { start: nextStart, end: nextEnd }))
+  }, [])
+
   const hoverRef = React.useRef({ line: 0, col: 0 })
   const tipTimer = React.useRef(null)
   const tipSeq = React.useRef(0)
@@ -1493,11 +1506,16 @@ function Page(props) {
   const scrollToLine = React.useCallback(line => {
     const container = codeRef.current
     if (container) {
-      const target = container.querySelector('[data-line="' + line + '"]')
-      if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center' })
+      if (!activeTab || !activeTab.editing) {
+        container.scrollTop = Math.max(0, (line - 1) * 20 + 10 - container.clientHeight / 2)
+        updateLineWindow()
+      } else {
+        const target = container.querySelector('[data-line="' + line + '"]')
+        if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center' })
+      }
     }
     flash(line)
-  }, [flash])
+  }, [flash, activeTab, updateLineWindow])
 
   const loadRoot = React.useCallback(async () => {
     setLoading(true)
@@ -1845,6 +1863,13 @@ function Page(props) {
     const ext = extname(activeTab.path).toLowerCase().replace(/^\./,'')
     return tokenizeByLanguage(text, languageOf(activeTab.path))
   }, [activeTab && activeTab.lines, activeTab && activeTab.path])
+
+  React.useEffect(() => {
+    lineCountRef.current = tokenLines.length
+    setLineWindow({ start: 0, end: Math.min(tokenLines.length, 160) })
+    const container = codeRef.current
+    if (container) container.scrollTop = 0
+  }, [activeTab && activeTab.path, tokenLines.length])
 
   const findHits = React.useMemo(() => {
     if (!find.open || !find.query || !activeTab || !activeTab.lines) return []
@@ -2244,6 +2269,8 @@ function Page(props) {
     openLocation({ path: item.path, line: item.line || 1, col: item.col || 1 }, true)
   }, [openLocation])
 
+  const windowStart = Math.max(0, Math.min(lineWindow.start, tokenLines.length))
+  const windowEnd = Math.max(windowStart, Math.min(lineWindow.end, tokenLines.length))
   const codePane = activeTab
     ? (activeTab.error || activeTab.binary || activeTab.imageUrl
         ? (activeTab.imageUrl
@@ -2271,18 +2298,26 @@ function Page(props) {
                   h('button', { key: 'case', className: 'cv-find-btn' + (find.caseSensitive ? ' is-on' : ''), title: t('caseSensitive'), onClick: () => setFind(current => ({ ...current, caseSensitive: !current.caseSensitive, index: 0 })) }, 'Aa'),
                   h('button', { key: 'close', className: 'cv-find-btn', title: t('close'), onClick: closeFind }, '×'),
                 ]) : null,
-                activeTab.editing ? editorView : h('div', { key: 'code', className: 'cv-code-wrap', ref: codeRef, onContextMenu: event => openFileMenu(event, activeTab.path) },
-                  h('div', { className: 'cv-code' }, tokenLines.map((tokens, index) => h(CodeLine, {
-                    key: index,
-                    tokens,
-                    lineNumber: index + 1,
-                    current: cursor.line === index + 1,
-                    flash: flashLine === index + 1,
-                    hits: findRanges.get(index + 1),
-                    activeCol: currentHit && currentHit.line === index + 1 ? currentHit.col : 0,
-                    onTokenClick: handleTokenClick,
-                    onTokenHover: showTip,
-                  }))))
+                h('div', { key: 'code', className: 'cv-code-wrap', ref: codeRef, onScroll: updateLineWindow, onContextMenu: event => openFileMenu(event, activeTab.path) },
+                  h('div', { className: 'cv-code' }, [
+                    windowStart > 0 ? h('div', { key: 'pad-top', style: { height: windowStart * 20 + 'px' } }) : null,
+                    tokenLines.slice(windowStart, windowEnd).map((tokens, offset) => {
+                      const index = windowStart + offset
+                      return h(CodeLine, {
+                        key: index,
+                        tokens,
+                        lineNumber: index + 1,
+                        current: cursor.line === index + 1,
+                        flash: flashLine === index + 1,
+                        hits: findRanges.get(index + 1),
+                        activeCol: currentHit && currentHit.line === index + 1 ? currentHit.col : 0,
+                        onTokenClick: handleTokenClick,
+                        onTokenHover: showTip,
+                      })
+                    }),
+                    windowEnd < tokenLines.length ? h('div', { key: 'pad-bottom', style: { height: (tokenLines.length - windowEnd) * 20 + 'px' } }) : null,
+                  ])
+                )
               ])))
     : h(EmptyPane, { t })
 
