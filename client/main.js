@@ -1100,6 +1100,175 @@ const STYLES = `
 .cv-root .cv-tree-filter { width: 88px; }
 .cv-root .cv-side-tab { font-size: 10.5px; padding: 4px 8px; }
 .cv-root .cv-status { box-shadow: 0 -1px 0 var(--cv-border-soft); }
+
+/* ============================================================
+   Eye-comfort pass: low chroma, warm neutrals, quiet chrome
+   ============================================================ */
+
+.cv-root.cv-dark {
+  --cv-bg: #16181c;
+  --cv-panel: #1b1e23;
+  --cv-panel-2: #22262c;
+  --cv-code-bg: #16181c;
+  --cv-border: #2a2f36;
+  --cv-border-soft: #21252b;
+  --cv-text: #c6ccd4;
+  --cv-muted: #8f98a2;
+  --cv-faint: #6d7681;
+  --cv-accent: #8ea7c4;
+  --cv-accent-soft: rgba(142, 167, 196, .13);
+  --cv-hover: rgba(255, 255, 255, .035);
+  --cv-active: rgba(142, 167, 196, .10);
+  --cv-cur-line: rgba(255, 255, 255, .022);
+  --cv-kw: #b3a2cd;
+  --cv-typ: #c4ab80;
+  --cv-str: #9fbb98;
+  --cv-num: #c39480;
+  --cv-cmt: #7e8894;
+  --cv-ann: #9fb2c6;
+  --cv-op: #a9b4c0;
+  --cv-ident: #c6ccd4;
+  --cv-shadow: 0 16px 40px rgba(0, 0, 0, .38);
+}
+
+.cv-root.cv-light {
+  --cv-bg: #f6f4ef;
+  --cv-panel: #fbf9f4;
+  --cv-panel-2: #f0ece3;
+  --cv-code-bg: #fbf9f4;
+  --cv-border: #e3ded3;
+  --cv-border-soft: #ece7dd;
+  --cv-text: #30343a;
+  --cv-muted: #646c76;
+  --cv-faint: #8d949d;
+  --cv-accent: #526f93;
+  --cv-accent-soft: rgba(82, 111, 147, .09);
+  --cv-active: rgba(82, 111, 147, .08);
+  --cv-hover: rgba(40, 45, 52, .04);
+  --cv-cur-line: rgba(82, 111, 147, .045);
+  --cv-kw: #6d5892;
+  --cv-typ: #875c26;
+  --cv-str: #436c48;
+  --cv-num: #8a4f38;
+  --cv-cmt: #6d737b;
+  --cv-ann: #4c6b8a;
+  --cv-op: #5f6873;
+  --cv-ident: #30343a;
+  --cv-shadow: 0 16px 40px rgba(30, 35, 42, .12);
+}
+
+/* warm eye mode (default): lower blue, paper-like warmth */
+.cv-root.cv-dark.cv-eye {
+  --cv-bg: #191713;
+  --cv-panel: #1e1b16;
+  --cv-panel-2: #27231d;
+  --cv-code-bg: #191713;
+  --cv-border: #302a22;
+  --cv-border-soft: #262119;
+  --cv-text: #cac3b7;
+  --cv-muted: #968e80;
+  --cv-faint: #6f685c;
+  --cv-accent: #a98f6c;
+  --cv-accent-soft: rgba(169, 143, 108, .14);
+  --cv-hover: rgba(255, 245, 225, .04);
+  --cv-active: rgba(169, 143, 108, .11);
+  --cv-cur-line: rgba(255, 240, 210, .028);
+  --cv-kw: #b09ac0;
+  --cv-typ: #c3a87a;
+  --cv-str: #9db58f;
+  --cv-num: #c08f78;
+  --cv-cmt: #7f786c;
+  --cv-ann: #9fb0c3;
+  --cv-op: #a9a294;
+  --cv-ident: #cac3b7;
+}
+
+.cv-root.cv-light.cv-eye {
+  --cv-bg: #f4f0e6;
+  --cv-panel: #faf7ef;
+  --cv-panel-2: #efe9dc;
+  --cv-code-bg: #fbf8f0;
+  --cv-border: #e2dbcc;
+  --cv-border-soft: #ebe5d9;
+  --cv-text: #34312b;
+  --cv-muted: #6b6457;
+  --cv-faint: #918a7d;
+  --cv-accent: #7a6a4f;
+  --cv-accent-soft: rgba(122, 106, 79, .10);
+  --cv-active: rgba(122, 106, 79, .08);
+  --cv-hover: rgba(60, 52, 38, .04);
+  --cv-cur-line: rgba(122, 106, 79, .04);
+  --cv-kw: #6f5a8a;
+  --cv-typ: #8a5f2a;
+  --cv-str: #466b45;
+  --cv-num: #8a4f38;
+  --cv-cmt: #6f695d;
+  --cv-ann: #4f6a86;
+  --cv-op: #6a6358;
+  --cv-ident: #34312b;
+}
+
+/* quieter chrome: no gradients, no blur, fewer shadows */
+.cv-root .cv-head {
+  height: 46px;
+  background: var(--cv-panel);
+  backdrop-filter: none;
+  border-bottom: 1px solid var(--cv-border-soft);
+}
+.cv-root .cv-brand-icon {
+  background: var(--cv-accent-soft);
+  color: var(--cv-accent);
+  box-shadow: none;
+}
+.cv-root .cv-icon-btn:hover { background: var(--cv-hover); }
+.cv-root .cv-icon-btn.is-on { background: var(--cv-accent-soft); color: var(--cv-accent); }
+
+.cv-root .cv-tabs { height: 38px; border-bottom: 1px solid var(--cv-border-soft); }
+.cv-root .cv-tab { height: 29px; margin-bottom: 4px; border-radius: 8px 8px 0 0; }
+.cv-root .cv-tab.is-active {
+  background: var(--cv-code-bg);
+  border-color: var(--cv-border-soft);
+  border-bottom-color: var(--cv-code-bg);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+.cv-root .cv-row { height: 27px; }
+.cv-root .cv-row.is-active {
+  background: var(--cv-panel-2);
+  box-shadow: inset 2px 0 0 var(--cv-accent);
+}
+.cv-root .cv-tree-head { color: var(--cv-faint); }
+
+.cv-root .cv-code-wrap { font-size: 13px; line-height: 20px; letter-spacing: .11px; }
+.cv-root .cv-ln { border-right: 1px solid var(--cv-border-soft); opacity: .72; }
+.cv-root .cv-line.is-current { box-shadow: none; }
+.cv-root .cv-line.is-current .cv-ln { color: var(--cv-muted); opacity: .9; }
+
+.cv-root .cv-side { border-left: 1px solid var(--cv-border-soft); }
+.cv-root .cv-side-tab.is-active { background: var(--cv-panel-2); font-weight: 500; }
+.cv-root .cv-status { color: var(--cv-faint); }
+
+.cv-root .cv-mask { background: rgba(10, 10, 10, .42); backdrop-filter: none; }
+.cv-root .cv-palette {
+  box-shadow: var(--cv-shadow);
+  border-color: var(--cv-border);
+  background: var(--cv-panel);
+}
+.cv-root .cv-palette-item.is-active {
+  background: var(--cv-panel-2);
+  box-shadow: inset 2px 0 0 var(--cv-accent);
+}
+.cv-root .cv-find { box-shadow: 0 4px 16px rgba(0, 0, 0, .10); }
+.cv-root .cv-toast {
+  background: var(--cv-panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+}
+
+/* selection should be visible without glare */
+.cv-root .cv-hit { background: rgba(169, 143, 108, .20) !important; }
+.cv-root .cv-hit-active { background: rgba(169, 143, 108, .34) !important; }
+
 `
 
 /* ── icons ──────────────────────────────────────────────────────────────── */
@@ -1987,6 +2156,10 @@ function Page(props) {
   const openPreview = props.openPreview
   const t = props && typeof props.t === 'function' ? props.t : localT()
   const theme = useTheme()
+  const [eye, setEye] = React.useState(() => {
+    try { return localStorage.getItem('dsh.code-view.eye') !== '0' } catch { return true }
+  })
+  React.useEffect(() => { try { localStorage.setItem('dsh.code-view.eye', eye ? '1' : '0') } catch { /* ignore */ } }, [eye])
   const [root, setRoot] = React.useState(null)
   const [levels, setLevels] = React.useState({})
   const [expanded, setExpanded] = React.useState(() => new Set())
@@ -3099,7 +3272,7 @@ function Page(props) {
     : h(EmptyPane, { t })
 
   return h('div', {
-    className: 'cv-root cv-' + theme,
+    className: 'cv-root cv-' + theme + (eye ? ' cv-eye' : ''),
     ref: rootRef,
     style: viewHeight ? { height: viewHeight + 'px', maxHeight: viewHeight + 'px' } : undefined,
   }, [
@@ -3130,6 +3303,7 @@ function Page(props) {
         h('button', { key: 'find', className: 'cv-icon-btn', title: '全项目搜索 (Ctrl+Shift+F)', onClick: () => setProjectSearch(current => ({ ...current, open: true })) }, '⌕'),
         h('button', { key: 'calls', className: 'cv-icon-btn' + (sideVisible && sideTab === 'calls' ? ' is-on' : ''), title: '调用层次 (Ctrl+Alt+H)', onClick: () => void runCalls() },
           h(IconOutline, { size: 14 })),
+      h('button', { key: 'eye', className: 'cv-icon-btn' + (eye ? ' is-on' : ''), title: '护眼模式', onClick: () => setEye(value => !value) }, '护眼'),
       h('button', { key: 'refresh', className: 'cv-icon-btn', title: t('refresh'), onClick: () => { setExpanded(new Set()); setLevels({}); levelsRef.current = {}; void loadRoot() } },
         h(IconRefresh, { size: 14 })),
     ]),
