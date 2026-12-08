@@ -497,6 +497,48 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const subject = String(args.subject || '').trim()
       if (!subject) fail('subject is required')
 
+      // `config:app.timeout` — where the value is defined and where code reads it.
+      const configPrefix = /^config:(.+)$/i.exec(subject)
+      if (configPrefix) {
+        const report = await active.query.configImpact({ key: configPrefix[1].trim() })
+        const lines = [`impact of config ${report.key}`]
+        if (report.definitions.length > 0) {
+          lines.push(`defined in ${report.definitions.length} place(s)`)
+          for (const item of report.definitions.slice(0, 12)) {
+            const value = String(item.value || '').slice(0, 60)
+            lines.push(`  ${relativeTo(base, item.path)}:${item.line}  = ${value}`)
+          }
+          if (report.definitions.length > 12) lines.push(`  … ${report.definitions.length - 12} more`)
+        }
+        if (report.usages.length > 0) {
+          lines.push('', `read in ${report.usages.length} place(s)`)
+          for (const item of report.usages.slice(0, 12)) {
+            lines.push(`  ${relativeTo(base, item.path)}:${item.line}  ${item.source}${item.detail ? ' (default ' + item.detail + ')' : ''}`)
+          }
+          if (report.usages.length > 12) lines.push(`  … ${report.usages.length - 12} more`)
+        }
+        if (report.prefixes.length > 0) {
+          lines.push('', 'bound by @ConfigurationProperties')
+          for (const item of report.prefixes.slice(0, 8)) {
+            lines.push(`  ${relativeTo(base, item.path)}:${item.line}  prefix ${item.key}`)
+          }
+        }
+        if (report.related.definitions.length > 0 || report.related.usages.length > 0) {
+          lines.push('', `related keys under ${report.key}.`)
+          for (const item of report.related.definitions.slice(0, 10)) {
+            lines.push(`  ${item.key}  ${relativeTo(base, item.path)}:${item.line}  = ${String(item.value || '').slice(0, 50)}`)
+          }
+          for (const item of report.related.usages.slice(0, 6)) {
+            lines.push(`  ${item.key}  ${relativeTo(base, item.path)}:${item.line}  ${item.source}`)
+          }
+        }
+        if (lines.length === 1) {
+          lines.push('No definition or usage found in the index.')
+          if (report.suggestions.length > 0) lines.push('similar keys: ' + report.suggestions.slice(0, 10).join(', '))
+        }
+        return { ok: true, kind: 'config', ...report, text: lines.join('\n') }
+      }
+
       // `table:orders` (or a plain snake_case name that exists) switches to the
       // SQL side of the graph: mapper statements plus their Java callers.
       const tablePrefix = /^table:(.+)$/i.exec(subject)

@@ -181,6 +181,13 @@ export function createQuery({ store, log }) {
     ownerId: db.prepare('SELECT id FROM owners WHERE fqn = ?'),
     tableRefsByName: db.prepare('SELECT * FROM table_refs WHERE table_name = ? ORDER BY path, line LIMIT 600'),
     tableNames: db.prepare('SELECT DISTINCT table_name FROM table_refs WHERE table_name LIKE ? ORDER BY table_name LIMIT 100'),
+    configRefsByKey: db.prepare("SELECT * FROM config_refs WHERE key = ? AND kind <> 'file' ORDER BY path, line LIMIT 300"),
+    configDefsByKey: db.prepare("SELECT * FROM config_refs WHERE key = ? AND kind = 'file' ORDER BY path, line LIMIT 200"),
+    configDefsUnder: db.prepare("SELECT * FROM config_refs WHERE kind = 'file' AND key LIKE ? ORDER BY key, path LIMIT 300"),
+    configRefsUnder: db.prepare("SELECT * FROM config_refs WHERE kind <> 'file' AND key LIKE ? ORDER BY key, path LIMIT 300"),
+    configKeysLike: db.prepare('SELECT DISTINCT key FROM config_refs WHERE key LIKE ? ORDER BY key LIMIT 100'),
+    configKeyCount: db.prepare('SELECT COUNT(*) AS n FROM config_refs'),
+    configPrefixes: db.prepare("SELECT * FROM config_refs WHERE kind = 'prefix' LIMIT 5000"),
     memberOfType: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.col AS col, m.arity AS arity,
       m.signature AS signature, f.path AS path FROM members m JOIN files f ON f.id = m.file_id
       JOIN types t ON t.id = m.type_id WHERE t.fqn = ? AND m.name = ? LIMIT 20`),
@@ -1585,6 +1592,51 @@ export function createQuery({ store, log }) {
     return { table: name, refs: refs.slice(0, max), mappers: [...mappers.values()], callers, suggestions: [] }
   }
 
+  /**
+   * Config key impact: where the value is defined (application*.yml/properties,
+   * all profiles) and where the code reads it (`@Value`,
+   * `@ConfigurationProperties`, `@ConditionalOnProperty`). When the key is a
+   * prefix rather than a leaf, the definitions/usages below it are returned.
+   */
+  async function configImpact({ key, limit = 200 }) {
+    const name = String(key || '').trim()
+    const max = Math.max(1, Math.min(400, Number(limit) || 200))
+    if (!name) return { key: '', definitions: [], usages: [], prefixes: [], related: { definitions: [], usages: [] }, suggestions: [] }
+    const definitions = statements.configDefsByKey.all(name).slice(0, max).map(row => ({
+      path: row.path, line: row.line || 1, value: row.detail || '', source: row.source || '',
+    }))
+    const usages = statements.configRefsByKey.all(name).slice(0, max).map(row => ({
+      path: row.path, line: row.line || 1, kind: row.kind, source: row.source || '', detail: row.detail || '',
+    }))
+    let related = { definitions: [], usages: [] }
+    if (definitions.length === 0) {
+      related = {
+        definitions: statements.configDefsUnder.all(name + '.%').slice(0, max)
+          .map(row => ({ key: row.key, path: row.path, line: row.line || 1, value: row.detail || '' })),
+        usages: statements.configRefsUnder.all(name + '.%').slice(0, max)
+          .map(row => ({ key: row.key, path: row.path, line: row.line || 1, kind: row.kind, source: row.source || '' })),
+      }
+    }
+    const prefixes = []
+    for (const row of statements.configPrefixes.all()) {
+      if (row.key === name || name.startsWith(row.key + '.')) {
+        prefixes.push({ key: row.key, path: row.path, line: row.line || 1, source: row.source || '' })
+      }
+    }
+    const empty = definitions.length === 0 && usages.length === 0
+      && related.definitions.length === 0 && related.usages.length === 0
+    let suggestions = []
+    if (empty) {
+      suggestions = statements.configKeysLike.all('%' + name + '%').map(row => row.key)
+      if (suggestions.length === 0) {
+        // A typo in one segment still shares the leading namespace.
+        const head = name.split('.')[0]
+        suggestions = statements.configKeysLike.all(head + '.%').map(row => row.key).slice(0, 40)
+      }
+    }
+    return { key: name, definitions, usages, prefixes, related, suggestions }
+  }
+
   function findTypeRow(text) {
     const clean = String(text || '').trim()
     if (!clean) return null
@@ -1687,5 +1739,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact }
 }

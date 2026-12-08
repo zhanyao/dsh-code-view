@@ -188,7 +188,7 @@ function findMatching(tokens, index, open, close) {
  */
 export function parseJava(text) {
   const tokens = lex(text)
-  const result = { package: '', imports: [], types: [], members: [], calls: [] }
+  const result = { package: '', imports: [], types: [], members: [], calls: [], configRefs: [] }
   const typeStack = []
   let i = 0
   let depth = 0
@@ -247,12 +247,17 @@ export function parseJava(text) {
         i += 2
         continue
       }
+      const nameParts = []
       let j = i + 1
-      while (j < tokens.length && (tokens[j].t === 'id' || tokens[j].v === '.')) j += 1
+      while (j < tokens.length && (tokens[j].t === 'id' || tokens[j].v === '.')) { nameParts.push(tokens[j].v); j += 1 }
+      let argsEnd = j
       if (tokens[j] && tokens[j].v === '(') {
         const end = findMatching(tokens, j, '(', ')')
+        argsEnd = end >= 0 ? end : j
         j = end >= 0 ? end + 1 : j + 1
       }
+      const annotation = nameParts.join('.')
+      if (annotation) captureConfigRefs(tokens, i, argsEnd, annotation, result)
       i = j
       continue
     }
@@ -447,6 +452,43 @@ function resolveCalls(result) {
     call.toSimple = call.hint ? simpleTypeText(call.hint) : (toType ? toType.split('.').pop() : '')
     delete call.receiver
     delete call.hint
+  }
+}
+
+/**
+ * Config keys referenced from annotations: `${a.b:default}` placeholders in any
+ * annotation argument, `@ConfigurationProperties("a.b")` prefixes and
+ * `@ConditionalOnProperty(name = "a.b")` switches.
+ */
+function captureConfigRefs(tokens, start, end, annotation, result) {
+  const strings = []
+  for (let k = start; k < end; k += 1) {
+    if (tokens[k].t === 'str') strings.push(tokens[k])
+  }
+  if (strings.length === 0) return
+  const at = tokens[start]
+  const push = (key, kind, detail) => {
+    const text = String(key || '').trim()
+    if (!text || text.length > 200) return
+    result.configRefs.push({ key: text, kind, source: annotation, detail: detail || '', line: at.line, col: at.col })
+  }
+  if (annotation.endsWith('ConfigurationProperties')) {
+    push(strings[0].v, 'prefix', '')
+    return
+  }
+  if (annotation.endsWith('ConditionalOnProperty')) {
+    for (const token of strings) {
+      if (/^[A-Za-z][\w.-]*\.[\w.-]+$/.test(token.v)) { push(token.v, 'condition', ''); break }
+    }
+    return
+  }
+  // Config keys only: `${a.b:default}`. Javadoc-style `{@link Foo}` inside a
+  // string must not look like a key, hence the restricted character set.
+  const pattern = /\$\{([A-Za-z0-9_][\w.\-[\]]*)(?::([^}]*))?\}/g
+  for (const token of strings) {
+    pattern.lastIndex = 0
+    let match
+    while ((match = pattern.exec(token.v)) !== null) push(match[1], 'value', match[2] || '')
   }
 }
 

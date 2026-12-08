@@ -65,6 +65,17 @@ check('table impact should find a Java caller', table.callers.some(row => row.me
 const missing = await query.tableImpact({ table: 'order_ite' })
 check('a unknown table should suggest close names', missing.suggestions.includes('order_item'))
 
+const config = await query.configImpact({ key: 'app.timeout' })
+check('config should be defined in application.yml, got ' + config.definitions.length, config.definitions.length >= 1)
+check('config should be read through @Value, got ' + config.usages.length, config.usages.some(row => row.kind === 'value'))
+check('config should find the @ConfigurationProperties prefix', config.prefixes.some(row => row.key === 'app'))
+
+const prefix = await query.configImpact({ key: 'app' })
+check('prefix impact should list keys under it, got ' + prefix.related.definitions.length, prefix.related.definitions.some(row => row.key === 'app.timeout'))
+
+const missingConfig = await query.configImpact({ key: 'app.timeot' })
+check('a unknown config key should suggest close names', missingConfig.suggestions.includes('app.timeout'))
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

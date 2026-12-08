@@ -101,6 +101,7 @@ async function main() {
     JOIN owners fo ON fo.id = c.from_owner
     JOIN owners too ON too.id = c.to_owner
     WHERE c.kind = 'call' AND c.from_member <> ''
+      AND c.from_member GLOB '[a-z]*'
       AND c.name GLOB '[a-z]*'
       AND EXISTS (SELECT 1 FROM types t JOIN members m ON m.type_id = t.id WHERE t.fqn = too.fqn AND m.name = c.name)
     LIMIT 1
@@ -115,7 +116,7 @@ async function main() {
   const called = db.prepare(`
     SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
     FROM members m JOIN types t ON t.id = m.type_id JOIN files f ON f.id = m.file_id
-    WHERE m.kind = 'method' AND t.fqn <> '' AND m.name <> ''
+    WHERE m.kind = 'method' AND t.fqn <> '' AND m.name GLOB '[a-z]*'
       AND EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.to_owner = o.id WHERE o.fqn = t.fqn AND c.name = m.name)
     LIMIT 1
   `).get()
@@ -132,7 +133,7 @@ async function main() {
   const caller = db.prepare(`
     SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
     FROM members m JOIN types t ON t.id = m.type_id JOIN files f ON f.id = m.file_id
-    WHERE m.kind = 'method' AND t.fqn <> '' AND m.name <> ''
+    WHERE m.kind = 'method' AND t.fqn <> '' AND m.name GLOB '[a-z]*'
       AND EXISTS (
         SELECT 1 FROM types t2
         JOIN members m2 ON m2.type_id = t2.id
@@ -158,6 +159,17 @@ async function main() {
     if (!impact.ok) throw new Error('table impact failed: ' + impact.text)
     if (impact.kind !== 'table') throw new Error('table impact did not use table mode')
     if (!impact.mappers.length) throw new Error('table impact found no mapper statements for ' + table.table_name)
+  }
+
+  // Config impact joins application*.yml keys with annotation placeholders.
+  const configKey = db.prepare(`
+    SELECT key FROM config_refs WHERE kind = 'file' GROUP BY key ORDER BY COUNT(*) DESC LIMIT 1
+  `).get()
+  if (configKey) {
+    const impact = await call('code_impact', { subject: 'config:' + configKey.key })
+    if (!impact.ok) throw new Error('config impact failed: ' + impact.text)
+    if (impact.kind !== 'config') throw new Error('config impact did not use config mode')
+    if (!impact.definitions.length) throw new Error('config impact found no definitions for ' + configKey.key)
   }
 
   const diff = await call('code_diff', {})

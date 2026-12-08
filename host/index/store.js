@@ -4,11 +4,11 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, openSync, readSync, closeSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-const SCHEMA_VERSION = '4'
+const SCHEMA_VERSION = '5'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -113,6 +113,19 @@ CREATE TABLE IF NOT EXISTS table_refs (
   col INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_table_refs_name ON table_refs(table_name);
+-- Config keys: definitions in application*.yml/properties and references from
+-- annotations (Value, ConfigurationProperties, ConditionalOnProperty).
+CREATE TABLE IF NOT EXISTS config_refs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL,
+  path TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  source TEXT,
+  detail TEXT,
+  line INTEGER,
+  col INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_config_refs_key ON config_refs(key);
 `
 
 export function rootFingerprint(roots) {
@@ -137,6 +150,7 @@ export function openStore(indexDir, roots) {
     // XML state is versioned with the same schema: keep it in step with the
     // Java side, otherwise mapper files look "unchanged" and never re-parse.
     db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
+    db.exec('DELETE FROM config_refs;')
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
 
@@ -178,6 +192,10 @@ export function openStore(indexDir, roots) {
     insertTableRef: db.prepare('INSERT INTO table_refs (table_name, path, namespace, statement, kind, line, col) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     tableRefsByName: db.prepare('SELECT * FROM table_refs WHERE table_name = ? ORDER BY path, line LIMIT 600'),
     tableNames: db.prepare('SELECT DISTINCT table_name FROM table_refs WHERE table_name LIKE ? ORDER BY table_name LIMIT 100'),
+    insertConfigRef: db.prepare('INSERT INTO config_refs (key, path, kind, source, detail, line, col) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    deleteConfigRefsByPath: db.prepare('DELETE FROM config_refs WHERE path = ?'),
+    deleteConfigFileRefs: db.prepare("DELETE FROM config_refs WHERE kind = 'file'"),
+    countConfigRefs: db.prepare('SELECT COUNT(*) AS n FROM config_refs'),
     countTableRefs: db.prepare('SELECT COUNT(*) AS n FROM table_refs'),
     mapperStatements: db.prepare('SELECT * FROM mapper_statements WHERE namespace = ? AND name = ? LIMIT 10'),
     mapperRoot: db.prepare('SELECT * FROM mappers WHERE namespace = ? LIMIT 3'),
@@ -264,6 +282,7 @@ export function openStore(indexDir, roots) {
         statements.deleteMembersByFile.run(fileId)
         statements.deleteTypesByFile.run(fileId)
         statements.deleteCallsByFile.run(fileId)
+        statements.deleteConfigRefsByPath.run(filePath)
       }
       const typeIds = new Map()
       for (const type of parsed.types) {
@@ -295,6 +314,10 @@ export function openStore(indexDir, roots) {
         }
         insertCalls(callRows)
       }
+      for (const ref of parsed.configRefs || []) {
+        if (!ref.key) continue
+        statements.insertConfigRef.run(ref.key, filePath, ref.kind || 'value', ref.source || '', ref.detail || '', ref.line || 1, ref.col || 1)
+      }
     }
     if (inTransaction) write()
     else transaction(write)
@@ -305,6 +328,20 @@ export function openStore(indexDir, roots) {
     statements.deleteTypesByFile.run(fileId)
     statements.deleteCallsByFile.run(fileId)
     statements.deleteFile.run(fileId)
+  }
+
+  /**
+   * Config files are few and cheap to parse, so every build replaces them
+   * wholesale instead of tracking size/mtime per file.
+   */
+  function writeConfigFiles(rows) {
+    transaction(() => {
+      statements.deleteConfigFileRefs.run()
+      for (const row of rows) {
+        if (!row.key) continue
+        statements.insertConfigRef.run(row.key, row.path, 'file', row.source || row.kind || 'yaml', row.value || '', row.line || 1, 1)
+      }
+    })
   }
 
 
@@ -351,6 +388,7 @@ export function openStore(indexDir, roots) {
     },
     writeFile,
     removeFile,
+    writeConfigFiles,
     writeXmlFile,
     removeXmlFile,
     statements,
@@ -361,10 +399,37 @@ export function openStore(indexDir, roots) {
         members: statements.countMembers.get().n,
         calls: statements.countCalls.get().n,
         tableRefs: statements.countTableRefs.get().n,
+        configRefs: statements.countConfigRefs.get().n,
       }
     },
     close() {
       try { db.close() } catch { /* already closed */ }
+    },
+    /**
+     * Read the database file once so the OS page cache holds it. On Windows a
+     * freshly written 60 MB index answers the first queries from disk at
+     * ~1 ms/page; a single sequential read costs ~100 ms.
+     */
+    warm() {
+      try {
+        const size = statSync(file).size
+        if (!size) return 0
+        const fd = openSync(file, 'r')
+        const chunk = Buffer.allocUnsafe(4 * 1024 * 1024)
+        let read = 0
+        try {
+          while (read < size) {
+            const bytes = readSync(fd, chunk, 0, chunk.length, read)
+            if (bytes <= 0) break
+            read += bytes
+          }
+        } finally {
+          closeSync(fd)
+        }
+        return read
+      } catch {
+        return 0
+      }
     },
   }
 }

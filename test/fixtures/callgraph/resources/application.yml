@@ -1,0 +1,8 @@
+app:
+  timeout: 30
+  features:
+    export: true
+
+spring:
+  datasource:
+    url: jdbc:mysql://localhost/app

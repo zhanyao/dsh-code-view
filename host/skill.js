@@ -37,7 +37,7 @@ non-indexed ranges, non-Java files, and regex over many files.
    chain that reaches a type. Accepts \`Type.method\` or \`File.java:line\`.
 8. \`code_impact { subject, depth }\` — reverse call graph: transitive callers,
    affected HTTP endpoints and tests. Run it before changing a method. Pass
-   \`table:<name>\` to list the mapper SQL and Java code that touch a table.
+   \`table:<name>\` for mapper SQL or \`config:<key>\` for a setting.
 9. \`code_diff\` — changed files or a unified diff before reading changed code.
 
 ## Rules

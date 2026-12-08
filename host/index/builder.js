@@ -11,6 +11,7 @@ import { promises as fs } from 'node:fs'
 import { cpus } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { Worker } from 'node:worker_threads'
+import { parseConfigFile, isConfigFile } from '../config-files.js'
 import { parseMapperXml } from '../java/mapper-xml.js'
 import { parseJava } from '../java/parser.js'
 
@@ -92,6 +93,31 @@ async function collectXmlFiles(roots, exclude) {
   }
   return found
 }
+async function collectConfigFiles(roots, exclude) {
+  const paths = []
+  const walk = async dir => {
+    let entries
+    try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      if (exclude.has(entry.name)) continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) { await walk(full); continue }
+      if (entry.isSymbolicLink()) continue
+      if (!isConfigFile(entry.name)) continue
+      paths.push(full)
+    }
+  }
+  for (const root of roots) await walk(root)
+  const found = []
+  for (const path of paths) {
+    try {
+      const stat = await fs.stat(path)
+      if (stat.isFile() && stat.size <= 2 * 1024 * 1024) found.push({ path, size: stat.size, mtime: Math.floor(stat.mtimeMs) })
+    } catch { /* vanished */ }
+  }
+  return found
+}
+
 export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   const progress = {
     state: 'idle',
@@ -161,6 +187,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       workers.add(worker)
       const finish = () => {
         workers.delete(worker)
+        // A worker keeps its message listener (and the process) alive after it
+        // has delivered everything; terminate it once its chunk is done.
+        try { void worker.terminate() } catch { /* already gone */ }
         resolvePromise()
       }
       worker.on('message', message => {
@@ -245,12 +274,18 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     }
 
     await indexXml()
+    await indexConfigFiles()
 
     store.setMeta('indexedAt', String(Date.now()))
     store.setMeta('scanAt', String(Date.now()))
     store.setMeta('roots', roots.join('|'))
     progress.state = 'ready'
     progress.finishedAt = Date.now()
+    // First queries after a rebuild would otherwise read the fresh pages from
+    // disk one by one; a sequential pass is far cheaper.
+    if (typeof store.warm === 'function') {
+      try { progress.warmupBytes = store.warm() } catch { /* optional */ }
+    }
   }
 
   async function indexXml() {
@@ -280,6 +315,21 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       if (!seen.has(path)) store.removeXmlFile(row.id, path)
     }
   }
+  async function indexConfigFiles() {
+    const rows = []
+    for (const entry of await collectConfigFiles(roots, exclude)) {
+      if (stopped) break
+      try {
+        const text = decode(await fs.readFile(entry.path))
+        for (const row of parseConfigFile(entry.path, text)) rows.push({ ...row, path: entry.path })
+        progress.configFiles = (progress.configFiles || 0) + 1
+      } catch (error) {
+        log('config file failed', entry.path, error?.message)
+      }
+    }
+    store.writeConfigFiles(rows)
+  }
+
   async function run(options = {}) {
     if (running) return running
     running = (async () => {
@@ -288,6 +338,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       if (options.full) {
         store.db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners; DELETE FROM table_refs;')
         store.db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
+        store.db.exec('DELETE FROM config_refs;')
       }
       try {
         const files = await collectJavaFiles(roots, exclude)
