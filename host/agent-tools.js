@@ -679,6 +679,115 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
     },
   })
 
+  register('code_verify', {
+    name: 'code_verify',
+    description: 'Compile the affected Maven module(s) with javac and report errors and warnings for the given Java files (or for the working-tree changes). Use it after editing Java to catch broken references before finishing. It never writes into the workspace and never runs tests.',
+    parameters: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', items: { type: 'string' }, description: 'Java files to verify; defaults to working-tree changes' },
+        limit: { type: 'integer', description: 'Max diagnostics, 1-200; defaults to 60' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const base = sessionCwd(exec) || root()
+      if (!base) fail('no project root is selected', 'no-root')
+      if (!javac || typeof javac.verify !== 'function' || typeof findModuleRoot !== 'function') {
+        return { ok: false, reason: 'engine-unavailable', text: 'javac verification is unavailable in this session.' }
+      }
+      const limit = Math.max(1, Math.min(200, Number(args.limit) || 60))
+
+      let files = []
+      if (Array.isArray(args.paths) && args.paths.length > 0) {
+        files = args.paths.map(item => withinRoot(base, String(item))).filter(file => /\.java$/i.test(file))
+      } else {
+        const status = await gitStatus(base)
+        if (!status.available) return { ok: false, reason: 'not-a-repository', text: 'The project is not a Git repository; pass paths explicitly.' }
+        const changed = (status.files || []).filter(file => file.status !== 'D' && /\.java$/i.test(file.rel))
+        files = changed.map(file => join(status.repo || base, file.rel))
+      }
+      if (files.length === 0) return { ok: true, checked: 0, items: [], text: 'Nothing to verify: no changed Java files.' }
+
+      const byModule = new Map()
+      for (const file of files) {
+        const moduleRoot = (await findModuleRoot(file)) || ''
+        const bucket = byModule.get(moduleRoot) || []
+        bucket.push(file)
+        byModule.set(moduleRoot, bucket)
+      }
+      if ([...byModule.keys()].every(key => !key)) {
+        return { ok: false, reason: 'no-module', files: files.map(file => relativeTo(base, file)), text: 'No pom.xml above the given files; javac verification needs a Maven module to resolve the classpath.' }
+      }
+
+      const modules = []
+      const items = []
+      for (const [moduleRoot, moduleFiles] of [...byModule.entries()].slice(0, 3)) {
+        if (!moduleRoot) continue
+        try {
+          const result = await javac.verify(moduleRoot, moduleFiles)
+          const wanted = new Set(moduleFiles.map(file => resolve(file).toLowerCase()))
+          for (const item of result.items) {
+            const absolute = isAbsolute(item.path) ? resolve(item.path) : resolve(join(moduleRoot, item.path))
+            items.push({
+              path: absolute,
+              rel: relativeTo(base, absolute),
+              line: item.line || 1,
+              severity: item.severity,
+              message: clip(item.message, 400),
+              target: wanted.has(absolute.toLowerCase()),
+            })
+          }
+          modules.push({ root: relativeTo(base, moduleRoot), files: moduleFiles.length, errors: result.items.filter(i => i.severity === 'error').length, code: result.code })
+        } catch (error) {
+          modules.push({ root: relativeTo(base, moduleRoot), files: moduleFiles.length, error: String(error?.message || error) })
+        }
+      }
+
+      const target = items.filter(item => item.target)
+      const others = items.filter(item => !item.target)
+      const targetErrors = target.filter(item => item.severity === 'error').length
+      const targetWarnings = target.filter(item => item.severity === 'warning').length
+      const otherErrors = others.filter(item => item.severity === 'error').length
+      const failedModules = modules.filter(module => module.error)
+      const shown = [...target, ...others].slice(0, limit)
+      const lines = []
+      if (failedModules.length > 0) {
+        for (const module of failedModules) lines.push(`could not verify ${module.root || '.'}: ${module.error}`)
+      }
+      if (shown.length === 0) {
+        if (failedModules.length === 0) lines.push(`No diagnostics: ${modules.map(module => module.files + ' file(s) in ' + (module.root || '.')).join(', ')} compile cleanly.`)
+      } else {
+        lines.push(`${targetErrors} error(s), ${targetWarnings} warning(s) in the requested file(s)` +
+          (otherErrors > 0 ? `; ${otherErrors} more in related files` : ''))
+        let currentFile = ''
+        for (const item of shown) {
+          if (item.rel !== currentFile) {
+            currentFile = item.rel
+            lines.push('')
+            lines.push(currentFile)
+          }
+          lines.push(`  ${item.line.toString().padStart(5)}  ${item.severity.padEnd(7)} ${item.message}${item.target ? '' : '  (other file)'}`)
+        }
+        if (target.length + others.length > shown.length) lines.push(`… ${target.length + others.length - shown.length} more`)
+        if (targetErrors === 0 && otherErrors > 0) {
+          lines.push('', 'Note: diagnostics in related files often come from annotation processing (Lombok) on implicitly compiled sources, not from your edit.')
+        }
+      }
+      return {
+        ok: targetErrors === 0 && failedModules.length === 0,
+        checked: files.length,
+        modules,
+        errors: targetErrors,
+        warnings: targetWarnings,
+        otherErrors,
+        items: shown.map(item => ({ rel: item.rel, line: item.line, severity: item.severity, message: item.message, target: item.target })),
+        text: lines.join('\n'),
+      }
+    },
+  })
+
   register('code_diff', {
     name: 'code_diff',
     description: 'Read working-tree changes: changed file list or a unified diff for one file. Use it before reading changed code when reviewing or explaining edits.',

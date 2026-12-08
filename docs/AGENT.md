@@ -20,6 +20,7 @@
 | `code_path` | 两个方法之间的最短调用链 | 逐跳的方法位置与调用点 |
 | `code_impact` | 反向调用图：谁会被影响（`table:表名` 查 SQL、`config:键名` 查配置） | 分层调用者、接口与测试、Mapper 语句、配置定义与读取点 |
 | `code_diff` | 查看工作区改动 | 变更文件列表或统一 diff |
+| `code_verify` | 用 javac 编译受影响的 Maven 模块 | 目标文件的错误/警告（含相关文件） |
 | `code_context` | 组装带预算的上下文包 | 目标方法体、类型头、imports、Mapper、测试 |
 
 所有工具只读。工具优先使用会话工作区（含 `pom.xml` / `build.gradle`）作为项目根；没有构建文件时回退到页面手动选择的根。
@@ -31,6 +32,7 @@
 - **读一个方法** → 先 `code_outline`，再 `code_read`；默认不要读整个 Java 文件。
 - **解释调用流程** → `code_context`（可配合 `code_nav` 的 callers/callees），或直接用 `code_path` 拿整条链。
 - **审查改动** → 先 `code_diff`，再对变更符号 `code_read`。
+- **改完验证** → `code_verify`（默认验证工作区改动的 Java 文件）：用 javac 编译所在 Maven 模块，返回错误/警告；只看请求文件里的诊断，相关文件的报错多来自 Lombok 对隐式编译源文件的限制。
 - **非 Java 文件、任意精确行区间、跨文件正则** → 仍用 `read` / `grep`。
 
 ### 工作流
@@ -71,6 +73,7 @@ code_impact { subject: "config:app.timeout" }
 ```text
 code_diff {}
 code_diff { path: ".../OrderService.java" }
+code_verify { paths: [".../OrderService.java"] }
 ```
 
 ### 索引文档
@@ -170,6 +173,7 @@ navigation, while keeping exact line reads available.
 | `code_path` | Shortest call chain between two methods | Hop-by-hop locations and call sites |
 | `code_impact` | Reverse call graph: what a change affects (`table:<name>` for SQL, `config:<key>` for settings) | Callers by level, endpoints and tests, mapper statements, config definitions and readers |
 | `code_diff` | Review working-tree changes | Changed files or unified diff |
+| `code_verify` | Compile the affected Maven module with javac | Errors and warnings for the requested files (plus related files) |
 | `code_context` | Assemble a budgeted context pack | Target body, type header, imports, mapper, tests |
 
 All tools are read-only. They prefer the session workspace (when it contains a `pom.xml` or `build.gradle`) as the project root and fall back to the manually selected root otherwise.
@@ -181,6 +185,7 @@ All tools are read-only. They prefer the session workspace (when it contains a `
 - **Read a method** → `code_outline` first, then `code_read`; do not read a whole Java file by default.
 - **Explain a call flow** → `code_context` (optionally with `code_nav` callers/callees), or `code_path` for the whole chain in one call.
 - **Review edits** → `code_diff` first, then `code_read` on the changed symbols.
+- **Verify an edit** → `code_verify` (defaults to working-tree Java files): javac compiles the owning Maven module and reports errors/warnings; trust diagnostics in the files you passed, related-file ones can come from Lombok on implicitly compiled sources.
 - **Non-Java files, exact arbitrary ranges, or regex over many files** → `read` / `grep`.
 
 ### Workflows
@@ -221,6 +226,7 @@ Review changes:
 ```text
 code_diff {}
 code_diff { path: ".../OrderService.java" }
+code_verify { paths: [".../OrderService.java"] }
 ```
 
 ### Index documents

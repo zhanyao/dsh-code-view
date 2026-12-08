@@ -12,12 +12,35 @@
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, promises as fs } from 'node:fs'
+import { existsSync, readdirSync, statSync, promises as fs } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 const READY_TIMEOUT_MS = 240_000
 const QUERY_TIMEOUT_MS = 150_000
 const CLASSPATH_TIMEOUT_MS = 120_000
+
+/** `path:line: error: message` lines, plus their indented continuation lines. */
+function parseDiagnostics(text) {
+  const items = []
+  const severityOf = (word) => {
+    const lower = word.toLowerCase()
+    if (lower === 'error' || word === '错误') return 'error'
+    if (lower === 'warning' || word === '警告') return 'warning'
+    return 'note'
+  }
+  for (const raw of String(text || '').split(/\r\n|\r|\n/)) {
+    const match = /^(.*\.java):(\d+):\s*([^:]+):\s*(.*)$/.exec(raw.trim())
+    if (match) {
+      items.push({ path: match[1], line: Number(match[2]), severity: severityOf(match[3].trim()), message: match[4].trim() })
+      continue
+    }
+    if (items.length > 0 && /^\s{2,}\S/.test(raw)) {
+      const last = items[items.length - 1]
+      if (last.message.length < 400) last.message += ' ' + raw.trim()
+    }
+  }
+  return items
+}
 
 function pickJdkBin() {
   const candidates = []
@@ -47,13 +70,18 @@ function pickJdkBin() {
   return null
 }
 
+function isFile(path) {
+  try { return statSync(path).isFile() } catch { return false }
+}
+
 function pickMvn() {
   const configured = [process.env.DSH_CODE_VIEW_MVN, process.env.MAVEN_HOME, process.env.M2_HOME]
   for (const value of configured) {
     if (!value) continue
+    // MAVEN_HOME is a directory; only accept executables here.
     const candidates = [value, join(value, 'bin', 'mvn.cmd'), join(value, 'bin', 'mvn')]
     for (const candidate of candidates) {
-      try { if (existsSync(candidate)) return candidate } catch { /* ignore */ }
+      if (isFile(candidate)) return candidate
     }
   }
   if (process.platform === 'win32') {
@@ -130,7 +158,7 @@ export function createJavacService({ dir, indexDir, log }) {
 
   function report(message) {
     status.lastError = String(message || '')
-    log('javac engine: %s', status.lastError)
+    log('javac engine: ' + status.lastError)
   }
 
   async function ensureCompiled() {
@@ -341,6 +369,56 @@ export function createJavacService({ dir, indexDir, log }) {
     if (listed.code !== 0) throw new Error('javap 失败：' + (listed.stderr || listed.stdout).slice(0, 300))
     return { kind: 'javap', jar, title: fqn.split('.').pop() + ' (bytecode)', text: listed.stdout }
   }
+  /**
+   * Compile a handful of files with javac against the module's own classpath.
+   * Always fresh (unlike the long-lived analysis engine, which caches its
+   * attribution), and scoped to the module so sibling sources resolve through
+   * `-sourcepath`.
+   */
+  async function verify(moduleRoot, files, { timeoutMs = 240_000, classpath: explicitClasspath } = {}) {
+    const jdk = pickJdkBin()
+    if (!jdk) throw new Error('no JDK (java/javac) found; set JAVA_HOME or DSH_CODE_VIEW_JAVA_HOME')
+    status.java = jdk.java
+    if (!Array.isArray(files) || files.length === 0) return { code: 0, items: [], raw: '' }
+    const classpath = explicitClasspath === undefined ? await classpathFor(moduleRoot) : explicitClasspath
+    const sourcePath = await sourcePathFor(moduleRoot)
+    if (!classpath && explicitClasspath === undefined) {
+      // Without dependencies javac reports every third-party import as missing,
+      // which is worse than no answer at all.
+      throw new Error('module classpath is unavailable; run `mvn -o dependency:build-classpath` once for ' + moduleRoot + ' or set DSH_CODE_VIEW_MVN')
+    }
+    await fs.mkdir(indexDir, { recursive: true })
+    const outDir = await fs.mkdtemp(join(indexDir, 'verify-'))
+    try {
+      // A Windows command line tops out near 32k characters and a backend
+      // classpath easily passes that, so everything goes through an @argfile.
+      const quote = value => '"' + String(value).replace(/\\/g, '/').replace(/"/g, '') + '"'
+      const argFile = join(outDir, 'javac.args')
+      const argLines = [
+        // Annotation processing stays on: Lombok (and friends) generate members
+        // that the sources reference, and disabling it reports them as missing.
+        '-nowarn', '-encoding', 'UTF-8', '-implicit:class', '-Xmaxerrs', '200',
+        '-d', quote(outDir),
+      ]
+      if (classpath) argLines.push('-classpath', quote(classpath))
+      if (sourcePath) argLines.push('-sourcepath', quote(sourcePath))
+      for (const file of files) argLines.push(quote(file))
+      await fs.writeFile(argFile, argLines.join('\n') + '\n', 'utf8')
+      const args = [
+        // English, UTF-8 diagnostics: the launcher localizes messages otherwise,
+        // and a Chinese console code page turns them into mojibake.
+        '-J-Duser.language=en', '-J-Duser.country=US',
+        '-J-Dstdout.encoding=UTF-8', '-J-Dstderr.encoding=UTF-8',
+        '@' + argFile.replace(/\\/g, '/'),
+      ]
+      const result = await run(jdk.javac, args, { timeoutMs, windowsHide: true })
+      const raw = (result.stderr || '') + '\n' + (result.stdout || '')
+      return { code: result.code, items: parseDiagnostics(raw), raw: raw.slice(0, 6000), moduleRoot }
+    } finally {
+      await fs.rm(outDir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
   function dispose() {
     for (const engine of engines.values()) {
       try { engine.child?.kill() } catch { /* already gone */ }
@@ -352,5 +430,5 @@ export function createJavacService({ dir, indexDir, log }) {
     return { ...status, engines: engines.size }
   }
 
-  return { query, dispose, ensureCompiled, readExternal, status: statusSnapshot }
+  return { query, dispose, ensureCompiled, readExternal, verify, status: statusSnapshot }
 }

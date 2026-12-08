@@ -41,6 +41,9 @@ non-indexed ranges, non-Java files, and regex over many files.
    affected HTTP endpoints and tests. Run it before changing a method. Pass
    \`table:<name>\` for mapper SQL or \`config:<key>\` for a setting.
 9. \`code_diff\` — changed files or a unified diff before reading changed code.
+10. \`code_verify { paths? }\` — compile the affected Maven module with javac and
+    report errors for the files you touched (defaults to working-tree changes).
+    Run it after editing; it never writes into the workspace.
 
 ## Rules
 
@@ -53,6 +56,9 @@ non-indexed ranges, non-Java files, and regex over many files.
   before grepping through intermediate classes.
 - \`code_impact\` answers "what breaks if I change this"; check it before editing
   a shared method.
+- \`code_verify\` answers "did my edit compile"; run it after editing Java and
+  trust only diagnostics in the files you passed (related-file ones can come
+  from Lombok on implicitly compiled sources).
 - Every result reports \`truncated\` and often \`next\`; continue only if needed.
 - All tools are read-only and root-scoped.
 `
