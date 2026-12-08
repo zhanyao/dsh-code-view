@@ -82,7 +82,7 @@ SQLite 是主数据源；文本导出是可选的（默认关闭）。用 `expor
 - `code_read`：默认 120 行，最多 400。
 - `code_context`：默认约 14,000 字符，最多 40,000；传 `include: ['precise']`
   可改用 javac 引擎解析 callers。
-- `code_context` 默认自动装配 callees/callers（索引）；可用 `include` 选择段落。
+- `code_context` 默认自动装配 callees/callers（索引）；首次 callers 会触发一次引用扫描（约 20–70 ms），只需 callees 时传 `include: ['callees']`。
 - 所有截断结果都会标记 `truncated`，并在适用时给出 `next`。
 - 索引仍在构建时，工具返回 `reason: "index-not-ready"`，稍后重试。
 
@@ -209,7 +209,7 @@ A user-edited copy without the managed marker is never overwritten.
 - `code_context`: default ~14,000 characters, max 40,000; add `include: ['precise']`
   to resolve callers with the javac engine instead of the index.
 - `code_context` adds callees/callers from the index by default (pass `include` to
-  choose sections).
+  choose sections; `include: ['callees']` skips the first-call reference scan).
 - Every truncated result sets `truncated` and provides `next` where applicable.
 - If the index is still building, tools return `reason: "index-not-ready"`; retry.
 

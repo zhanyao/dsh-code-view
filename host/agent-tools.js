@@ -122,6 +122,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
 
   const disposers = []
   const names = []
+  const contextCache = new Map()
   const root = () => (getRoots ? getRoots()[0] : '') || ''
   const session = () => (getSession ? getSession() : null)
   const ready = () => {
@@ -242,7 +243,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       const gate = indexGate(active)
       if (gate) return gate
       const file = withinRoot(root(), args.path)
-      const outline = await active.query.outline({ path: file })
+      const outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : await active.query.outline({ path: file })
       const includeFields = args.includeFields !== false
       const rows = []
       for (const type of outline.types || []) {
@@ -281,11 +282,11 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       let start = Number(args.line) || 0
       let outline = null
       if (args.symbol || !start) {
-        outline = await active.query.outline({ path: file })
+        outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : await active.query.outline({ path: file })
         if (!start) start = symbolLine(outline, args.symbol)
       }
       if (!start) fail('line or a matching symbol is required', 'not-found')
-      const { lines } = await readFileLines(file)
+      const lines = active.query && active.query.readLines ? await active.query.readLines(file) : (await readFileLines(file)).lines
       const end = Math.min(lines.length, start - 1 + maxLines)
       const slice = []
       for (let i = start - 1; i < end; i += 1) slice.push([i + 1, lines[i]])
@@ -424,13 +425,18 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
       const gate = indexGate(active)
       if (gate) return gate
       const file = withinRoot(root(), args.path)
-      const outline = await active.query.outline({ path: file })
+      const outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : await active.query.outline({ path: file })
       let line = Number(args.line) || symbolLine(outline, args.symbol) || (outline.types[0] && outline.types[0].line) || 1
       const { lines } = await readFileLines(file)
       const { type, member } = findMember(outline, line)
       if (!type) fail('no type found at this position', 'not-found')
       const budget = Math.max(2000, Math.min(40000, Number(args.budget) || DEFAULT_CONTEXT_CHARS))
       const include = new Set(Array.isArray(args.include) ? args.include : ['endpoint', 'tests', 'mapper', 'callees', 'callers'])
+      let indexedAt = ''
+      try { indexedAt = String(active.store && active.store.getMeta ? active.store.getMeta('indexedAt') || '' : '') } catch { /* optional */ }
+      const contextKey = [file, line, budget, [...include].sort().join(','), indexedAt].join('|')
+      const cachedContext = contextCache.get(contextKey)
+      if (cachedContext && Date.now() - cachedContext.at < 15000) return cachedContext.result
       const sections = []
       let used = 0
       const push = (title, from, to, reason) => {
@@ -445,7 +451,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
         sections.push({ title, reason, startLine: start, endLine: end, lines: content, text })
       }
       const imports = []
-      for (let i = 0; i < lines.length; i += 1) {
+      for (let i = 0; i < Math.min(lines.length, 1000); i += 1) {
         if (/^\s*import\s/.test(lines[i])) imports.push([i + 1, lines[i]])
       }
       if (imports.length) {
@@ -538,7 +544,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
           }
         } catch { /* precise engine unavailable: keep the index callers if present */ }
       }
-      try {
+      if (include.has('mapper') && /(mapper|dao)/i.test(file)) try {
         const mapper = await active.query.mapperAt({ path: file, line: member ? member.line : type.line, column: 1 })
         if (mapper && (mapper.path || mapper.statement)) {
           sections.push({ title: 'mapper', reason: 'MyBatis mapping', text: asText(mapper) })
@@ -571,7 +577,7 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
         } catch { /* endpoint scan is optional */ }
       }
       const text = sections.map(section => `## ${section.title}\n${section.text}`).join('\n\n')
-      return {
+      const result = {
         ok: true,
         path: file,
         rel: relativeTo(root(), file),
@@ -582,6 +588,12 @@ export function registerAgentTools({ ctx, getSession, getRoots, javac, findModul
         truncated: used >= budget,
         text: text || 'No context could be assembled.',
       }
+      contextCache.set(contextKey, { at: Date.now(), result })
+      if (contextCache.size > 40) {
+        const oldest = contextCache.keys().next().value
+        if (oldest !== undefined) contextCache.delete(oldest)
+      }
+      return result
     },
   })
 

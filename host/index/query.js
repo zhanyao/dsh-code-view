@@ -15,6 +15,7 @@ import { parseJava } from '../java/parser.js'
 const CACHE_LIMIT = 40
 const cache = new Map()
 const textCache = new Map()
+const lineCache = new Map()
 const TEXT_CACHE_LIMIT = 3000
 const TEXT_CACHE_FRESH_MS = 3000
 
@@ -39,6 +40,23 @@ async function readTextCached(path) {
     if (oldest !== undefined) textCache.delete(oldest)
   }
   return text
+}
+
+async function readLinesCached(path) {
+  const text = await readTextCached(path)
+  const cached = lineCache.get(path)
+  if (cached && cached.text === text) {
+    lineCache.delete(path)
+    lineCache.set(path, cached)
+    return cached.lines
+  }
+  const lines = text.split(/\r\n|\r|\n/)
+  lineCache.set(path, { text, lines })
+  if (lineCache.size > 200) {
+    const oldest = lineCache.keys().next().value
+    if (oldest !== undefined) lineCache.delete(oldest)
+  }
+  return lines
 }
 
 function decode(buffer) {
@@ -122,6 +140,7 @@ function countArgs(tokens, index) {
 export function createQuery({ store, log }) {
   const db = store.db
   const refCache = new Map()
+  const outlineCache = new Map()
   const REF_CACHE_TTL = 15000
   const statements = {
     typeByFqn: db.prepare('SELECT t.*, f.path AS path FROM types t JOIN files f ON f.id = t.file_id WHERE t.fqn = ? LIMIT 5'),
@@ -557,14 +576,46 @@ export function createQuery({ store, log }) {
     return items
   }
 
+  async function fileSymbols(path) {
+    try {
+      const fileRow = db.prepare('SELECT id FROM files WHERE path = ? LIMIT 1').get(path)
+      if (!fileRow) return { types: [] }
+      const typeRows = db.prepare('SELECT id, name, fqn, kind, line, col, container FROM types WHERE file_id = ?').all(fileRow.id)
+      if (typeRows.length === 0) return { types: [] }
+      const placeholders = typeRows.map(() => '?').join(',')
+      const memberRows = db.prepare(`SELECT type_id AS typeId, name, kind, line, col, signature FROM members WHERE type_id IN (${placeholders})`).all(...typeRows.map(type => type.id))
+      const byType = new Map()
+      for (const member of memberRows) {
+        const bucket = byType.get(member.typeId) || []
+        bucket.push({ name: member.name, kind: member.kind, line: member.line, col: member.col, signature: member.signature })
+        byType.set(member.typeId, bucket)
+      }
+      return {
+        types: typeRows.map(type => ({
+          name: type.name,
+          fqn: type.fqn,
+          kind: type.kind,
+          line: type.line,
+          col: type.col,
+          container: type.container,
+          children: byType.get(type.id) || [],
+        })),
+      }
+    } catch { return { types: [] } }
+  }
+
   async function outline({ path }) {
+    const cachedOutline = outlineCache.get(path)
+    if (cachedOutline && Date.now() - cachedOutline.at < 15000) return cachedOutline.value
     if (/\.(ya?ml|json|md|markdown|sql)$/i.test(path)) {
       const text = await readTextCached(path)
       const items = documentOutline(path, text)
       const types = items.length > 0
         ? [{ name: basename(path), fqn: basename(path), kind: 'doc', line: 1, col: 1, container: '', children: items }]
         : []
-      return { package: '', types, imports: [] }
+      const value = { package: '', types, imports: [] }
+      outlineCache.set(path, { at: Date.now(), value })
+      return value
     }
     const file = await loadFile(path)
     const types = file.parsed.types.map(type => ({
@@ -578,7 +629,13 @@ export function createQuery({ store, log }) {
         .filter(member => member.owner === type.fqn)
         .map(member => ({ name: member.name, kind: member.kind, line: member.line, col: member.col, signature: member.signature })),
     }))
-    return { package: file.parsed.package, types, imports: file.parsed.imports }
+    const value = { package: file.parsed.package, types, imports: file.parsed.imports }
+    outlineCache.set(path, { at: Date.now(), value })
+    if (outlineCache.size > 80) {
+      const oldest = outlineCache.keys().next().value
+      if (oldest !== undefined) outlineCache.delete(oldest)
+    }
+    return value
   }
 
   async function hover({ path, line, column }) {
@@ -1235,5 +1292,5 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, outline, hover, quickOpen, symbols, searchContent, status, loadFile }
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile }
 }

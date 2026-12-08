@@ -76,7 +76,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 | 上下文包（已知位置） | 10 ms | 1 ms | 0.1x |
 | 上下文包（端到端，含定位） | 37 ms | 207 ms | 5.6x |
 
-单文件 `read` 本身只要 1–2 ms，但必须先 `grep` 定位；工具把定位 + 读取合并成一次查询，同时返回的 token 少 1–2 个数量级。
+单文件 `read` 本身只要 1–2 ms，但必须先 `grep` 定位；工具把定位 + 读取合并成一次查询，同时返回的 token 少 1–2 个数量级。`code_context` 默认自动装配 callers，首次会做一次引用扫描（约 20–70 ms）；只需 callees 时传 `include: ['callees']` 可跳过。
 
 同一台机器、索引就绪时的工具耗时：
 
@@ -266,6 +266,8 @@ Query speed (same machine, warm index):
 
 A single-file `read` costs 1–2 ms, but needs a preceding `grep`; the tools combine
 locate + read into one query and return 1–2 orders of magnitude fewer tokens.
+`code_context` assembles callers by default, so its first call includes a reference
+scan (about 20–70 ms); pass `include: ['callees']` to skip it.
 
 Tool latency with a warm index: locate **27 ms**, read **4 ms**, references **391 ms**, context **15 ms**. This round: context 273 → 15 ms (batched callee lookup) and references 451 → 391 ms (result cache + short-TTL text cache).
 
