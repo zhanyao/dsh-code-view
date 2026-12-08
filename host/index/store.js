@@ -4,8 +4,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdirSync, openSync, readSync, closeSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, closeSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 
@@ -158,9 +158,34 @@ export function rootFingerprint(roots) {
   return createHash('sha1').update(roots.join('|')).digest('hex').slice(0, 12)
 }
 
+/**
+ * Rename the single foreign `java-*.db` in the index directory to the name this
+ * root set expects. Only an unambiguous candidate is adopted.
+ */
+function adoptForeignDatabase(indexDir, expected) {
+  try {
+    if (existsSync(expected)) return false
+    const names = readdirSync(indexDir).filter(name => /^java-[0-9a-f]+\.db$/.test(name))
+    if (names.length !== 1) return false
+    const source = join(indexDir, names[0])
+    renameSync(source, expected)
+    for (const suffix of ['-wal', '-shm']) {
+      try {
+        if (existsSync(source + suffix)) renameSync(source + suffix, expected + suffix)
+      } catch { /* a locked sidecar is fine */ }
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function openStore(indexDir, roots) {
   mkdirSync(indexDir, { recursive: true })
   const file = join(indexDir, `java-${rootFingerprint(roots)}.db`)
+  // A CI-built (or copied) index carries a database named after the path it was
+  // built under. Adopt it instead of silently rebuilding from scratch.
+  adoptForeignDatabase(indexDir, file)
   const db = new DatabaseSync(file)
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA synchronous = NORMAL')
@@ -184,6 +209,40 @@ export function openStore(indexDir, roots) {
     db.exec('DELETE FROM annotations;')
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
+
+  /**
+   * Re-point the stored absolute paths when the project moved — the case that
+   * makes a CI-built index reusable: it was written under the CI workspace path
+   * and is opened under the developer's checkout path. Only the prefix changes;
+   * `rel`, ids and every join stay valid.
+   */
+  function adoptRoots(currentRoots) {
+    let previous = null
+    try { previous = getMeta('roots') } catch { return 0 }
+    if (!previous) return 0
+    const oldRoots = String(previous).split('|').filter(Boolean)
+    const nextRoots = (currentRoots || []).map(root => resolve(root))
+    if (oldRoots.length === 0 || nextRoots.length !== oldRoots.length) return 0
+    if (oldRoots.every((root, index) => resolve(root) === nextRoots[index])) return 0
+    const tables = ['files', 'xml_files', 'mappers', 'mapper_statements', 'table_refs', 'config_refs']
+    let updated = 0
+    for (let index = 0; index < oldRoots.length; index += 1) {
+      const oldRoot = resolve(oldRoots[index])
+      const nextRoot = nextRoots[index]
+      if (oldRoot === nextRoot) continue
+      for (const table of tables) {
+        try {
+          const result = db.prepare(`UPDATE ${table} SET path = ? || substr(path, ?) WHERE path LIKE ?`)
+            .run(nextRoot, oldRoot.length + 1, oldRoot + '%')
+          updated += Number(result.changes || 0)
+        } catch { /* table without a path column */ }
+      }
+    }
+    setMeta('roots', nextRoots.join('|'))
+    return updated
+  }
+
+  adoptRoots(roots)
 
   const statements = {
     upsertFile: db.prepare(`

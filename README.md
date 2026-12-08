@@ -95,7 +95,20 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - `.dsh-code-view/manifest.json` 记录 `compatSchema` 和插件主版本；任一不匹配会自动清理生成物并重建索引。
 - SQLite 内部 `schemaVersion` 不匹配时也会清空表并重建。
 - 文本导出是可选的；重建时旧文档会被删除，避免读到过期内容。
-- 回归测试：`compat-smoke`、`agent-tools-smoke`、`client-smoke`、`parse-smoke`、`calls-smoke`、`callgraph-smoke`、`callgraph-fixture`、`verify-smoke`、`review-smoke`、`merge-smoke`、`incremental-smoke`。
+- 回归测试：`compat-smoke`、`agent-tools-smoke`、`client-smoke`、`parse-smoke`、`calls-smoke`、`callgraph-smoke`、`callgraph-fixture`、`verify-smoke`、`review-smoke`、`merge-smoke`、`incremental-smoke`、`adopt-smoke`。
+
+### CI 预热索引
+
+索引可以脱离 DSH 生成并在另一台机器/另一条路径复用：
+
+```powershell
+node tooling/index.mjs --root . --json
+# 归档 .dsh-code-view/index
+```
+
+检出到新路径后首次打开时，插件会把 CI 生成的数据库改名为当前根对应的文件名，并把里面记录的绝对路径前缀改写到新根（符号、调用图、表/配置/注解引用都保留，`rel` 本来就是相对路径）。没有旧索引时才重建。
+
+映射规则很保守：只有当索引目录里恰好存在一个 `java-*.db`、且当前根不存在同名数据库时才接管；根列表长度不一致则不动。
 
 ## 快捷键
 
@@ -297,7 +310,20 @@ Tool latency with a warm index: locate **26 ms**, read **1–4 ms**, references 
 - `.dsh-code-view/manifest.json` records `compatSchema` and the plugin major; a mismatch clears generated state and rebuilds automatically.
 - The SQLite `schemaVersion` mismatch also clears tables and rebuilds.
 - The text export is optional; regeneration removes stale documents.
-- Regression tests: `compat-smoke`, `agent-tools-smoke`, `client-smoke`, `parse-smoke`, `calls-smoke`, `callgraph-smoke`, `callgraph-fixture`, `verify-smoke`, `review-smoke`, `merge-smoke`, `incremental-smoke`.
+- Regression tests: `compat-smoke`, `agent-tools-smoke`, `client-smoke`, `parse-smoke`, `calls-smoke`, `callgraph-smoke`, `callgraph-fixture`, `verify-smoke`, `review-smoke`, `merge-smoke`, `incremental-smoke`, `adopt-smoke`.
+
+### CI pre-warmed index
+
+The index can be built without DSH and reused at another path:
+
+```powershell
+node tooling/index.mjs --root . --json
+# archive .dsh-code-view/index
+```
+
+On the first open at a new checkout the plugin renames the CI database to the name the current root expects and re-points the absolute path prefixes inside it (symbols, call graph, table/config/annotation references all survive; `rel` was relative to begin with). It only rebuilds when there is no usable index.
+
+Adoption is deliberately conservative: it requires exactly one foreign `java-*.db`, no database under the current name, and the same number of roots.
 
 ## Shortcuts
 
