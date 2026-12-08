@@ -1,0 +1,15 @@
+/**
+ * Short system-prompt contribution that teaches routing without a skill load.
+ * Kept small: it is present in every model step of every session.
+ */
+export const CODE_VIEW_PROMPT = `## Code reading (dsh-code-view)
+
+This workspace is indexed by the dsh-code-view plugin. Follow this routing:
+
+- At the start of any Java task, call \`code_status\` once. If it reports no root or the index is building, continue with normal tools.
+- For Java symbols, use \`code_search\` → \`code_outline\` → \`code_read\` instead of starting with grep/rg.
+- For a method's context or call chain, use \`code_context\`; for definitions, references, implementations and callers, use \`code_nav\`.
+- For changed Java files, use \`code_diff\` before reading code.
+- Keep using \`read\` / \`grep\` for non-Java files (SQL, JSON, YAML, TypeScript, Markdown), exact arbitrary line ranges, and regex across mixed file types.
+- Tool roots follow the session workspace automatically; do not ask the user to pick a directory.
+`

@@ -19,6 +19,8 @@
           - .dsh-code-view
         # Refuse files larger than this (bytes).
         maxFileBytes: 8388608
+        # Inject a short Java/non-Java routing section into the system prompt.
+        agentInstructions: true
         # Optional portable index documents for agents that cannot query SQLite.
         exportDocs: false
         # jsonl | tsv | json

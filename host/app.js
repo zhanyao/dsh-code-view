@@ -19,6 +19,7 @@ import { createJavacService, findModuleRoot } from './javac/engine.js'
 import { exportIndexDocuments } from './index/export.js'
 import { prepareStateDirectory } from './index/compat.js'
 import { installAgentSkill } from './skill.js'
+import { CODE_VIEW_PROMPT } from './instructions.js'
 import { registerAgentTools } from './agent-tools.js'
 
 /** Bumped on every behaviour change; surfaced by /code-view/ping. */
@@ -380,6 +381,14 @@ export async function createApp({ ctx, config, version, dir }) {
       try { oldest[1].session.dispose() } catch { /* best effort */ }
     }
     return created
+  }
+
+  if (config?.agentInstructions !== false && ctx.systemPrompt && typeof ctx.systemPrompt.section === 'function') {
+    try {
+      disposers.push(ctx.systemPrompt.section({ name: 'dsh-code-view:routing', order: 900, text: CODE_VIEW_PROMPT }))
+    } catch (error) {
+      log('system prompt section failed: %s', error?.message)
+    }
   }
 
   if (ctx.tools && typeof ctx.tools.register === 'function') {

@@ -72,6 +72,11 @@ SQLite 是主数据源；文本导出是可选的（默认关闭）。用 `expor
 
 ### Agent skill
 
+The plugin also registers a short system-prompt section (`dsh-code-view:routing`,
+`order: 900`) telling the model to call `code_status` once and to route Java to
+`code_*` while keeping `read`/`grep` for non-Java files. Disable it with
+`agentInstructions: false`.
+
 插件激活时会安装 `$DSH_HOME/skills/dsh-code-view/SKILL.md`（用户级 skill），
 提示模型何时优先使用 `code_*` 而不是 `read`/`grep`。用户改过、没有 managed
 标记的副本不会被覆盖。
