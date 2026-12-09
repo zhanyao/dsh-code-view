@@ -45,6 +45,7 @@ const DICT = {
     caseSensitive: '区分大小写', searching: '搜索中…', searchHint: '输入至少 2 个字符',
     noCursor: '先把光标放在标识符上（或 Ctrl+Click 一次）',
     noRoot: '还没有选择项目目录', openFolder: '打开项目目录', pickerTitle: '选择项目目录',
+    hostDown: '插件宿主未就绪：到「插件管理」里禁用再启用 dsh-code-view，或刷新页面后重试',
     choose: '打开此目录', cancel: '取消', up: '上一级',
   },
   en: {
@@ -62,6 +63,7 @@ const DICT = {
     caseSensitive: 'Match case', searching: 'Searching…', searchHint: 'Type at least 2 characters',
     noCursor: 'Put the cursor on an identifier first',
     noRoot: 'No project folder selected', openFolder: 'Open project folder', pickerTitle: 'Choose project folder',
+    hostDown: 'Plugin host is not ready: disable and re-enable dsh-code-view in the plugin manager, then retry',
     choose: 'Open this folder', cancel: 'Cancel', up: 'Up',
   },
 }
@@ -88,7 +90,14 @@ async function api(path, body) {
     // A non-JSON body is reported by status below.
   }
   if (!response.ok || (payload && payload.ok === false)) {
-    const message = payload && payload.error && payload.error.message ? payload.error.message : 'HTTP ' + response.status
+    // 404/405 with no JSON body means the host routes are not registered at all
+    // (a failed hot reload), not that this particular call was wrong.
+    const routesDown = !payload && (response.status === 404 || response.status === 405)
+    const dict = DICT[detectLanguage()] || DICT.en
+    const hint = routesDown && dict.hostDown ? ' · ' + dict.hostDown : ''
+    const message = payload && payload.error && payload.error.message
+      ? payload.error.message
+      : 'HTTP ' + response.status + hint
     throw new Error(message)
   }
   return payload

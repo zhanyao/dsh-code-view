@@ -10,7 +10,9 @@
  */
 
 import { watch } from 'node:fs'
+import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { registerHooks } from 'node:module'
+import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -21,6 +23,24 @@ export const inject = ['webServer', 'connection', 'tools', 'systemPrompt']
 
 const here = dirname(fileURLToPath(import.meta.url))
 const hostBase = pathToFileURL(join(here, 'host') + sep).href
+
+/**
+ * Hot reload cannot be debugged from the page: a failed load means every route
+ * is gone, including the one that would report the error. Keep a small file log
+ * so a broken generation is diagnosable (and so "routes down" is visible).
+ */
+function logLine(message) {
+  try {
+    const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+    const dir = join(home, 'code-view')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'host.log')
+    try { if (statSync(file).size > 256 * 1024) renameSync(file, file + '.1') } catch { /* no file yet */ }
+    appendFileSync(file, JSON.stringify({ time: new Date().toISOString(), message: String(message) }) + '\n')
+  } catch {
+    // Logging must never break activation.
+  }
+}
 
 let generation = 0
 let generationTag = 0
@@ -55,29 +75,56 @@ export function apply(ctx, config) {
   let current = null
   let timer = null
   let disposed = false
+  let loading = false
+  let pendingReason = null
 
-  async function load(reason) {
+  async function load(reason, attempt = 1) {
     if (disposed) return
-    generation += 1
-    generationTag = generation
-    // Dispose first: the new generation registers the same exact paths, and a
-    // duplicate registration would be refused.
-    if (current) {
-      try {
-        await current.dispose()
-      } catch (error) {
-        log('previous generation dispose failed', error)
-      }
-      current = null
+    // Overlapping reloads would import twice, register the same exact paths and
+    // fail the second one; queue instead of running in parallel.
+    if (loading) {
+      pendingReason = reason
+      return
     }
+    loading = true
     try {
-      const url = new URL(`./host/app.js?gen=${generation}&t=${Date.now()}`, import.meta.url).href
-      const module = await import(url)
-      const app = await module.createApp({ ctx, config: config ?? {}, version: `${generation}`, dir: here })
-      current = app
-      log(`host active (generation ${generation}, ${reason})`)
-    } catch (error) {
-      log('host load failed — routes stay down until the next edit', error)
+      generation += 1
+      generationTag = generation
+      // Dispose first: the new generation registers the same exact paths, and a
+      // duplicate registration would be refused.
+      if (current) {
+        try {
+          await current.dispose()
+        } catch (error) {
+          log('previous generation dispose failed', error)
+          logLine('dispose failed: ' + (error?.stack || error))
+        }
+        current = null
+      }
+      try {
+        const url = new URL(`./host/app.js?gen=${generation}&t=${Date.now()}`, import.meta.url).href
+        const module = await import(url)
+        const app = await module.createApp({ ctx, config: config ?? {}, version: `${generation}`, dir: here })
+        current = app
+        log(`host active (generation ${generation}, ${reason})`)
+        logLine(`active generation=${generation} reason=${reason}`)
+      } catch (error) {
+        // A half-saved file during an edit burst can fail one generation; retry
+        // a few times instead of leaving every route down until the next edit.
+        log('host load failed — routes stay down until the next edit', error)
+        logLine(`load failed generation=${generation} reason=${reason} attempt=${attempt}: ${error?.stack || error}`)
+        if (attempt < 3 && !disposed) {
+          const retry = attempt + 1
+          setTimeout(() => { void load('retry-' + retry, retry) }, 1000)
+        }
+      }
+    } finally {
+      loading = false
+      if (pendingReason && !disposed) {
+        const next = pendingReason
+        pendingReason = null
+        void load(next)
+      }
     }
   }
 
@@ -90,7 +137,7 @@ export function apply(ctx, config) {
         clearTimeout(timer)
         timer = setTimeout(() => {
           void load('host-change')
-        }, 250)
+        }, 400)
       })
     } catch (error) {
       log('host watcher unavailable; restart the plugin after editing host code', error)
