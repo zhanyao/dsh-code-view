@@ -223,18 +223,21 @@ async function main() {
   if (!Array.isArray(audit.rules) || audit.rules.length === 0) throw new Error('audit returned no rules')
   if (typeof audit.total !== 'number') throw new Error('audit returned no total')
 
-  // A flow from a real method that calls something should reach a callee.
-  const controller = db.prepare(`
-    SELECT t.fqn AS fqn, m.name AS name FROM members m JOIN types t ON t.id = m.type_id
+  // A flow from a real method that calls something should reach a callee. The
+  // first method with calls can be a config @Bean whose calls are all noise, so
+  // try a few candidates and require that at least one expands.
+  const candidates = db.prepare(`
+    SELECT DISTINCT t.fqn AS fqn, m.name AS name FROM members m JOIN types t ON t.id = m.type_id
     WHERE m.kind = 'method' AND m.name GLOB '[a-z]*' AND EXISTS (
       SELECT 1 FROM owners o JOIN calls c ON c.from_owner = o.id WHERE o.fqn = t.fqn AND c.from_member = m.name
-    ) LIMIT 1
-  `).get()
-  if (controller) {
+    ) LIMIT 40
+  `).all()
+  let expanded = null
+  for (const controller of candidates) {
     const flow = await call('code_flow', { entry: controller.fqn + '#' + controller.name, depth: 3, breadth: 2 })
-    if (!flow.ok) throw new Error('flow failed: ' + flow.text)
-    if (!flow.nodes || flow.nodes < 2) throw new Error('flow returned no callees')
+    if (flow.ok && flow.nodes >= 2) { expanded = flow; break }
   }
+  if (candidates.length > 0 && !expanded) throw new Error('no method produced a flow with callees')
 
   const diff = await call('code_diff', {})
   if (!diff.text) throw new Error('diff returned nothing')

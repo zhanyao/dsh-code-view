@@ -99,11 +99,65 @@ function callGraph() {
   const implemented = interfaces.filter(row => implementedNames.has(row.name))
 
   // Mapper calls without a table: load the reference set once, then filter.
+  // BaseMapper<Entity> gives a table too (entity @TableName or snake_case).
   const tableRefs = new Set(db.prepare('SELECT namespace, statement FROM table_refs').all().map(row => row.namespace + '#' + row.statement))
+  const typeTables = new Map(db.prepare('SELECT type_fqn, table_name FROM type_tables').all().map(row => [row.type_fqn, row.table_name]))
+  const typeNames = new Map()
+  for (const row of db.prepare('SELECT fqn, name FROM types').all()) {
+    const list = typeNames.get(row.name) || []
+    list.push(row.fqn)
+    typeNames.set(row.name, list)
+  }
+  const baseMapperEntities = new Map()
+  {
+    const supersByType = new Map()
+    for (const row of db.prepare('SELECT type_fqn, raw FROM type_supers').all()) {
+      const list = supersByType.get(row.type_fqn) || []
+      list.push(String(row.raw || ''))
+      supersByType.set(row.type_fqn, list)
+    }
+    const baseCache = new Map()
+    const isMapperBase = (fqn, depth = 0) => {
+      if (!fqn || depth > 3) return false
+      if (baseCache.has(fqn)) return baseCache.get(fqn)
+      baseCache.set(fqn, false)
+      let result = false
+      for (const raw of supersByType.get(fqn) || []) {
+        const simple = raw.split('<')[0].trim().split('.').pop()
+        if (/BaseMapper$/.test(simple)) { result = true; break }
+        const candidate = (typeNames.get(simple) || [])[0]
+        if (candidate && isMapperBase(candidate, depth + 1)) { result = true; break }
+      }
+      baseCache.set(fqn, result)
+      return result
+    }
+    for (const [typeFqn, raws] of supersByType) {
+      for (const raw of raws) {
+        const match = /^([A-Za-z0-9_.$]+)\s*<\s*([A-Za-z0-9_.$]+)/.exec(raw)
+        if (!match || match[2].length <= 1) continue
+        const baseSimple = match[1].split('.').pop()
+        const baseFqn = (typeNames.get(baseSimple) || [])[0]
+        if (!/BaseMapper$/.test(baseSimple) && !(baseFqn && isMapperBase(baseFqn))) continue
+        const entity = (typeNames.get(match[2]) || [])[0]
+        if (entity) { baseMapperEntities.set(typeFqn, entity); break }
+      }
+    }
+  }
+  const mapperTables = new Set()
+  for (const [mapper, entity] of baseMapperEntities) {
+    const table = typeTables.get(entity) || String(entity.split('.').pop()).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+    mapperTables.add(table)
+  }
+  const baseMapperFqns = [...baseMapperEntities.keys()]
   const mapperRows = db.prepare(`SELECT o.fqn AS fqn, c.name AS name, f.path AS path FROM calls c
     JOIN owners o ON o.id = c.to_owner JOIN files f ON f.id = c.file_id
     WHERE o.fqn IN (SELECT namespace FROM mappers)`).all()
-  const mapperCalls = mapperRows.filter(row => !tableRefs.has(row.fqn + '#' + row.name))
+  const baseMapperRows = baseMapperFqns.length > 0
+    ? db.prepare(`SELECT o.fqn AS fqn, c.name AS name, f.path AS path FROM calls c
+        JOIN owners o ON o.id = c.to_owner JOIN files f ON f.id = c.file_id
+        WHERE o.fqn IN (${baseMapperFqns.map(() => '?').join(',')})`).all(...baseMapperFqns)
+    : []
+  const mapperCalls = [...mapperRows, ...baseMapperRows].filter(row => !tableRefs.has(row.fqn + '#' + row.name) && !baseMapperEntities.has(row.fqn))
   const tableNameAnnotations = Number(db.prepare("SELECT COUNT(*) AS n FROM annotations WHERE name = 'TableName'").get().n)
   let xmlFiles = 0
   let xmlWithDynamicTable = 0
@@ -118,7 +172,7 @@ function callGraph() {
     calls, unresolved,
     lombok: { types: lombokTypes, targets: lombokTargets.size, calls: lombokResolved.length, dangling: danglingAccessors, samples: [...lombokTargets.values()].slice(0, 5) },
     interfaces: { total: interfaces.length, implemented: implemented.length, calls: interfaceCalls },
-    mapper: { callsWithoutTable: mapperCalls.length, samples: mapperCalls.slice(0, 5), tableNameAnnotations, xmlFiles, xmlWithDynamicTable },
+    mapper: { callsWithoutTable: mapperCalls.length, samples: mapperCalls.slice(0, 5), tableNameAnnotations, xmlFiles, xmlWithDynamicTable, resolvedMappers: baseMapperEntities.size, resolvedTables: mapperTables.size, baseMapperFqns: [...baseMapperEntities.keys()].slice(0, 800) },
   }
 }
 
@@ -199,13 +253,12 @@ function fixPreview(callGraph) {
   for (const row of db.prepare("SELECT DISTINCT owner_type FROM annotations WHERE name = 'TableName'").all()) {
     annotatedEntities.set(String(row.owner_type).split('.').pop(), row.owner_type)
   }
-  const baseMappers = db.prepare("SELECT fqn, extends FROM types WHERE extends LIKE '%BaseMapper%'").all()
-  const baseMapperFqns = baseMappers.map(mapper => mapper.fqn)
-  const baseMapperCalls = baseMapperFqns.length > 0
+  const baseMappers = callGraph.mapper.baseMapperFqns || []
+  const baseMapperCalls = baseMappers.length > 0
     ? Number(db.prepare(`SELECT COUNT(*) AS n FROM calls c JOIN owners o ON o.id = c.to_owner
-        WHERE o.fqn IN (${baseMapperFqns.map(() => '?').join(',')})`).get(...baseMapperFqns).n)
+        WHERE o.fqn IN (${baseMappers.map(() => '?').join(',')})`).get(...baseMappers).n)
     : 0
-  const genericArgsStored = baseMappers.filter(mapper => /BaseMapper\s*</.test(String(mapper.extends || ''))).length
+  const genericArgsStored = baseMappers.length
 
   return {
     lombokEdges: callGraph.lombok.calls,
@@ -348,7 +401,7 @@ if (json) {
   out.push('## 4. fix preview (estimated from this index, no reindex)')
   out.push(`- Lombok accessors resolve to the field: ${report.preview.lombokEdges} call site(s) over ${report.callGraph.lombok.targets} target(s), ${report.preview.lombokShareOfUnresolved}% of the previously unresolved call sites`)
   out.push(`- interface -> implementation expansion would cover ${report.preview.interfaceCallsWithImpl} of ${g.interfaces.calls} interface calls (${report.preview.interfaceShare}%)`)
-  out.push(`- BaseMapper mappers: ${report.preview.baseMappers} with ${report.preview.baseMapperCalls} call(s); generic arguments stored by the parser: ${report.preview.genericArgsStored} (entity -> @TableName entities: ${report.preview.tableNameEntities}), so entity/table mapping needs a parser change first`)
+  out.push(`- BaseMapper mappers: ${report.preview.baseMappers} with ${report.preview.baseMapperCalls} call(s); ${g.mapper.resolvedMappers} mapper(s) resolve to ${g.mapper.resolvedTables} table(s) through @TableName/snake_case`)
   out.push(`- test selection: ${report.preview.testClasses} test classes, ${report.preview.matchedTests} match a production class by name (X -> XTest)`)
   if (report.flowSample) {
     const sample = report.flowSample

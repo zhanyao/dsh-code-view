@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 
-const SCHEMA_VERSION = '9'
+const SCHEMA_VERSION = '10'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -152,6 +152,21 @@ CREATE TABLE IF NOT EXISTS annotations (
 );
 CREATE INDEX IF NOT EXISTS idx_annotations_name ON annotations(name);
 CREATE INDEX IF NOT EXISTS idx_annotations_type ON annotations(owner_type);
+-- Raw supertype declarations keep generic arguments (BaseMapper<Order>), which
+-- the Java-side extends/implements lists intentionally strip.
+CREATE TABLE IF NOT EXISTS type_supers (
+  type_fqn TEXT NOT NULL,
+  keyword TEXT,
+  raw TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_type_supers_type ON type_supers(type_fqn);
+-- MyBatis-Plus entity -> table mapping: @TableName value, or the default snake
+-- case of the class name when the annotation has no value.
+CREATE TABLE IF NOT EXISTS type_tables (
+  type_fqn TEXT PRIMARY KEY,
+  table_name TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_type_tables_name ON type_tables(table_name);
 `
 
 export function rootFingerprint(roots) {
@@ -207,6 +222,8 @@ export function openStore(indexDir, roots) {
     db.exec('DELETE FROM config_refs;')
     db.exec('DELETE FROM docs;')
     db.exec('DELETE FROM annotations;')
+    db.exec('DELETE FROM type_supers;')
+    db.exec('DELETE FROM type_tables;')
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
 
@@ -291,6 +308,14 @@ export function openStore(indexDir, roots) {
     countDocs: db.prepare('SELECT COUNT(*) AS n FROM docs'),
     deleteAnnotationsByFile: db.prepare('DELETE FROM annotations WHERE file_id = ?'),
     insertAnnotation: db.prepare('INSERT INTO annotations (file_id, owner_type, owner_member, member_kind, name, line) VALUES (?, ?, ?, ?, ?, ?)'),
+    insertSuper: db.prepare('INSERT INTO type_supers (type_fqn, keyword, raw) VALUES (?, ?, ?)'),
+    deleteSupersByFile: db.prepare('DELETE FROM type_supers WHERE type_fqn IN (SELECT fqn FROM types WHERE file_id = ?)'),
+    insertTypeTable: db.prepare('INSERT OR REPLACE INTO type_tables (type_fqn, table_name) VALUES (?, ?)'),
+    deleteTypeTablesByFile: db.prepare('DELETE FROM type_tables WHERE type_fqn IN (SELECT fqn FROM types WHERE file_id = ?)'),
+    supersOfType: db.prepare('SELECT keyword, raw FROM type_supers WHERE type_fqn = ? LIMIT 20'),
+    allBaseMapperSupers: db.prepare("SELECT type_fqn, raw FROM type_supers WHERE raw LIKE '%BaseMapper%'"),
+    tableOfType: db.prepare('SELECT table_name FROM type_tables WHERE type_fqn = ? LIMIT 1'),
+    typesByTable: db.prepare('SELECT type_fqn FROM type_tables WHERE table_name = ? LIMIT 50'),
     countAnnotations: db.prepare('SELECT COUNT(*) AS n FROM annotations'),
     countTableRefs: db.prepare('SELECT COUNT(*) AS n FROM table_refs'),
     mapperStatements: db.prepare('SELECT * FROM mapper_statements WHERE namespace = ? AND name = ? LIMIT 10'),
@@ -376,6 +401,8 @@ export function openStore(indexDir, roots) {
       const fileId = Number(inserted.id)
       if (existed) {
         statements.deleteMembersByFile.run(fileId)
+        statements.deleteSupersByFile.run(fileId)
+        statements.deleteTypeTablesByFile.run(fileId)
         statements.deleteTypesByFile.run(fileId)
         statements.deleteCallsByFile.run(fileId)
         statements.deleteConfigRefsByPath.run(filePath)
@@ -387,6 +414,10 @@ export function openStore(indexDir, roots) {
         const typeRow = statements.insertType.run(fileId, type.fqn, type.name, type.kind, type.line, type.col,
           type.container || '', (type.extends || []).join(','), (type.implements || []).join(','), type.doc || '')
         typeIds.set(type.fqn, Number(typeRow.lastInsertRowid))
+        for (const superType of type.superRaw || []) {
+          if (superType && superType.raw) statements.insertSuper.run(type.fqn, superType.keyword || '', superType.raw)
+        }
+        if (type.tableName) statements.insertTypeTable.run(type.fqn, type.tableName)
       }
       const memberRows = []
       for (const member of parsed.members) {

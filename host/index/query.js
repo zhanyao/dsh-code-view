@@ -182,6 +182,9 @@ export function createQuery({ store, log }) {
       WHERE c.to_owner = ? LIMIT 1200`),
     ownerId: db.prepare('SELECT id FROM owners WHERE fqn = ?'),
     tableRefsByName: db.prepare('SELECT * FROM table_refs WHERE table_name = ? ORDER BY path, line LIMIT 600'),
+    supersOfType: db.prepare('SELECT keyword, raw FROM type_supers WHERE type_fqn = ? LIMIT 20'),
+    allBaseMapperSupers: db.prepare("SELECT type_fqn, raw FROM type_supers WHERE raw LIKE '%BaseMapper%'"),
+    tableOfType: db.prepare('SELECT table_name FROM type_tables WHERE type_fqn = ? LIMIT 1'),
     tableNames: db.prepare('SELECT DISTINCT table_name FROM table_refs WHERE table_name LIKE ? ORDER BY table_name LIMIT 100'),
     configRefsByKey: db.prepare("SELECT * FROM config_refs WHERE key = ? AND kind <> 'file' ORDER BY path, line LIMIT 300"),
     configDefsByKey: db.prepare("SELECT * FROM config_refs WHERE key = ? AND kind = 'file' ORDER BY path, line LIMIT 200"),
@@ -1617,6 +1620,97 @@ export function createQuery({ store, log }) {
     return rows.concat(extra)
   }
 
+  // MyBatis-Plus: BaseMapper<Entity> + @TableName (or the snake_case default)
+  // gives mapper CRUD calls a real table, without any XML statement.
+  const mapperTableCache = new Map()
+  const mapperTableListCache = new Map()
+
+  function snakeCase(name) {
+    return String(name || '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+  }
+
+  function bestTypeByName(simple, nearFqn) {
+    const candidates = statements.typesByName.all(simple)
+    if (candidates.length <= 1) return candidates[0] || null
+    const nearPkg = String(nearFqn || '').slice(0, Math.max(0, String(nearFqn || '').lastIndexOf('.')))
+    const score = row => {
+      const pkg = String(row.fqn).slice(0, Math.max(0, String(row.fqn).lastIndexOf('.')))
+      let shared = 0
+      while (shared < pkg.length && shared < nearPkg.length && pkg[shared] === nearPkg[shared]) shared += 1
+      return shared
+    }
+    return candidates.slice().sort((a, b) => score(b) - score(a))[0]
+  }
+
+  const mapperBaseCache = new Map()
+
+  /**
+   * True when a type is a MyBatis-Plus mapper base: MyBatis-Plus `BaseMapper`
+   * itself, or a project wrapper such as `KelpBaseMapper<T> extends BaseMapper<T>`.
+   */
+  function isMapperBase(fqn, depth = 0) {
+    if (!fqn || depth > 3) return false
+    const cached = mapperBaseCache.get(fqn)
+    if (cached !== undefined) return cached
+    mapperBaseCache.set(fqn, false) // cycle guard while resolving
+    let result = false
+    for (const row of statements.supersOfType.all(fqn)) {
+      const base = String(row.raw || '').split('<')[0].trim()
+      const simple = base.split('.').pop()
+      if (/BaseMapper$/.test(simple)) { result = true; break }
+      const candidate = bestTypeByName(simple, fqn)
+      if (candidate && isMapperBase(candidate.fqn, depth + 1)) { result = true; break }
+    }
+    mapperBaseCache.set(fqn, result)
+    return result
+  }
+
+  function entityOfMapper(mapperFqn) {
+    for (const row of statements.supersOfType.all(mapperFqn)) {
+      const match = /^([A-Za-z0-9_.$]+)\s*<\s*([A-Za-z0-9_.$]+)/.exec(String(row.raw || ''))
+      if (!match) continue
+      // Skip a raw generic parameter (`BaseMapper<T>` on the base itself).
+      if (match[2].length <= 1) continue
+      const baseSimple = match[1].split('.').pop()
+      const baseCandidate = bestTypeByName(baseSimple, mapperFqn)
+      const isBase = /BaseMapper$/.test(baseSimple) || (baseCandidate && isMapperBase(baseCandidate.fqn))
+      if (!isBase) continue
+      const candidate = bestTypeByName(match[2], mapperFqn)
+      if (candidate) return candidate
+    }
+    return null
+  }
+
+  function tableOfMapper(mapperFqn) {
+    const cached = mapperTableCache.get(mapperFqn)
+    if (cached && Date.now() - cached.at < 60_000) return cached.value
+    let value = ''
+    const entity = entityOfMapper(mapperFqn)
+    if (entity) {
+      const row = statements.tableOfType.all(entity.fqn)[0]
+      value = row ? row.table_name : snakeCase(entity.name)
+    }
+    if (mapperTableCache.size > 3000) mapperTableCache.clear()
+    mapperTableCache.set(mapperFqn, { at: Date.now(), value })
+    return value
+  }
+
+  /** Mapper namespaces that reach a table through BaseMapper<Entity>. */
+  function mappersForTable(table) {
+    const wanted = String(table || '').trim().toLowerCase()
+    if (!wanted) return []
+    const cached = mapperTableListCache.get(wanted)
+    if (cached && Date.now() - cached.at < 60_000) return cached.value
+    const result = []
+    for (const row of statements.allBaseMapperSupers.all()) {
+      if (result.length >= 40) break
+      if (tableOfMapper(row.type_fqn) === wanted) result.push(row.type_fqn)
+    }
+    if (mapperTableListCache.size > 500) mapperTableListCache.clear()
+    mapperTableListCache.set(wanted, { at: Date.now(), value: result })
+    return result
+  }
+
   function callTargets(call) {
     const cacheKey = String(call.to_type || '') + '|' + String(call.to_simple || '') + '|' + call.name
     if (CALL_CACHE.has(cacheKey)) return CALL_CACHE.get(cacheKey)
@@ -1662,6 +1756,14 @@ export function createQuery({ store, log }) {
         }
       }
     }
+    const mapperTarget = fqn => {
+      const table = tableOfMapper(fqn)
+      results.push({
+        type: fqn, member: call.name, path: '', line: 0, arity: call.arity ?? null, mapper: true,
+        ...(table ? { tables: [table] } : {}),
+      })
+    }
+    const isBaseMapper = fqn => isMapperBase(fqn)
     if (results.length === 0 && call.name && call.to_type) {
       // MyBatis-Plus `BaseMapper.insert(...)` (and any XML-only statement) has no
       // Java declaration; the mapper XML gives us the target location instead,
@@ -1669,18 +1771,21 @@ export function createQuery({ store, log }) {
       const statement = statements.mapperStatementByName.all(call.to_type, call.name)[0]
       if (statement) {
         results.push({ type: call.to_type, member: call.name, path: statement.path, line: statement.line, arity: call.arity ?? null, mapper: true })
-      } else if (statements.mapperRoot.all(call.to_type).length > 0) {
-        // No XML statement either: still a mapper call (BaseMapper CRUD).
-        results.push({ type: call.to_type, member: call.name, path: '', line: 0, arity: call.arity ?? null, mapper: true })
+      } else if (statements.mapperRoot.all(call.to_type).length > 0 || isBaseMapper(call.to_type)) {
+        // No XML statement: a BaseMapper CRUD call; the entity behind
+        // BaseMapper<Entity> gives the table.
+        mapperTarget(call.to_type)
       }
     }
     if (results.length === 0 && call.to_simple) {
       const candidates = statements.typesByName.all(call.to_simple)
+      const baseMapper = candidates.find(row => isBaseMapper(row.fqn))
       if (candidates.length === 1) collect(candidates[0].fqn)
       else {
         const withMember = candidates.filter(row => memberRowsOf(row.fqn, call.name).length > 0)
         if (withMember.length === 1) collect(withMember[0].fqn)
       }
+      if (results.length === 0 && baseMapper) mapperTarget(baseMapper.fqn)
     }
     if (CALL_CACHE.size > 4000) CALL_CACHE.clear()
     CALL_CACHE.set(cacheKey, results)
@@ -1909,7 +2014,8 @@ export function createQuery({ store, log }) {
     const name = String(table || '').trim().toLowerCase()
     if (!name) return { table: '', refs: [], mappers: [], callers: [], suggestions: [] }
     const refs = statements.tableRefsByName.all(name)
-    if (refs.length === 0) {
+    const baseMappers = mappersForTable(name)
+    if (refs.length === 0 && baseMappers.length === 0) {
       const suggestions = statements.tableNames.all('%' + name + '%').map(row => row.table_name)
       return { table: name, refs: [], mappers: [], callers: [], suggestions }
     }
@@ -1917,6 +2023,19 @@ export function createQuery({ store, log }) {
     const mappers = new Map()
     const callers = []
     const seen = new Set()
+    const pushCaller = row => {
+      const callerKey = row.from_type + '#' + row.from_member
+      if (seen.has(callerKey)) return
+      seen.add(callerKey)
+      if (callers.length >= max) return
+      const declaration = statements.memberOfType.all(row.from_type, row.from_member)[0]
+      callers.push({
+        type: row.from_type, member: row.from_member,
+        path: declaration ? declaration.path : row.path,
+        line: declaration ? declaration.line : row.line,
+        via: { path: row.path, line: row.line },
+      })
+    }
     for (const ref of refs) {
       const key = String(ref.namespace || '') + '#' + String(ref.statement || '')
       if (!mappers.has(key)) {
@@ -1926,19 +2045,14 @@ export function createQuery({ store, log }) {
         })
       }
       if (!ref.namespace || !ref.statement) continue
-      for (const row of statements.callsTo.all(ownerIdOf(ref.namespace), ref.statement)) {
-        const callerKey = row.from_type + '#' + row.from_member
-        if (seen.has(callerKey)) continue
-        seen.add(callerKey)
-        if (callers.length >= max) continue
-        const declaration = statements.memberOfType.all(row.from_type, row.from_member)[0]
-        callers.push({
-          type: row.from_type, member: row.from_member,
-          path: declaration ? declaration.path : row.path,
-          line: declaration ? declaration.line : row.line,
-          via: { path: row.path, line: row.line },
-        })
-      }
+      for (const row of statements.callsTo.all(ownerIdOf(ref.namespace), ref.statement)) pushCaller(row)
+    }
+    // MyBatis-Plus mapper CRUD has no XML statement: the table comes from
+    // BaseMapper<Entity> (+ @TableName), so the namespace still reaches it.
+    for (const namespace of baseMappers) {
+      const key = namespace + '#*'
+      if (!mappers.has(key)) mappers.set(key, { namespace, statement: '*', kind: 'basemapper', path: '', line: 0 })
+      for (const row of statements.callsToType.all(ownerIdOf(namespace))) pushCaller(row)
     }
     return { table: name, refs: refs.slice(0, max), mappers: [...mappers.values()], callers, suggestions: [] }
   }
@@ -2104,6 +2218,10 @@ export function createQuery({ store, log }) {
           child.mapper = true
         } else if (target.mapper) {
           child.mapper = true
+          if (target.tables && target.tables.length > 0) {
+            child.tables = target.tables
+            for (const table of target.tables) tables.add(table)
+          }
         }
         node.children.push(child)
         count += 1

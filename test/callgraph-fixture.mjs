@@ -155,6 +155,23 @@ if (amountField && callerMethod) {
   check('field callers should mark the accessor, got ' + JSON.stringify(fieldCallers.locations), fieldCallers.locations.some(row => row.viaAccessor === 'getAmount' || row.viaAccessor === 'setAmount' || row.viaAccessor === 'isActive'))
 }
 
+// MyBatis-Plus BaseMapper<Entity>: no XML, the table comes from @TableName or
+// the snake_case class name, and the reverse table impact still finds callers.
+const orderTable = await query.tableImpact({ table: 't_order' })
+check('table t_order should be reached from BaseMapper, got ' + JSON.stringify(orderTable.mappers.map(m => m.namespace)), orderTable.mappers.some(row => row.namespace === 'com.example.mapper.OrderCrudMapper' && row.kind === 'basemapper'))
+check('table t_order callers should include loadOrder, got ' + JSON.stringify(orderTable.callers.map(c => c.member)), orderTable.callers.some(c => c.member === 'loadOrder'))
+
+const userTable = await query.tableImpact({ table: 'customer_user' })
+check('a table without @TableName should use the snake_case name, got ' + JSON.stringify(userTable.mappers.map(m => m.namespace)), userTable.mappers.some(row => row.namespace === 'com.example.mapper.CustomerUserMapper'))
+check('table customer_user callers should include loadUser, got ' + JSON.stringify(userTable.callers.map(c => c.member)), userTable.callers.some(c => c.member === 'loadUser'))
+
+const crudFlow = await query.flowOf({ type: 'com.example.service.BaseMapperService', member: 'loadOrder', depth: 3, breadth: 3 })
+const crudNodes = []
+const collectCrud = node => { for (const child of node.children || []) { crudNodes.push(child); collectCrud(child) } }
+collectCrud(crudFlow.root)
+check('flow should reach the BaseMapper target, got ' + JSON.stringify(crudNodes.map(n => n.type)), crudNodes.some(node => node.type === 'com.example.mapper.OrderCrudMapper'))
+check('the BaseMapper flow node should carry t_order, got ' + JSON.stringify(crudFlow.tables), (crudFlow.tables || []).includes('t_order'))
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 
