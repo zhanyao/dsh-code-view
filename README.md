@@ -95,7 +95,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 ## 稳定性与兼容性
 
 - `.dsh-code-view/manifest.json` 记录 `compatSchema` 和插件主版本；任一不匹配会自动清理生成物并重建索引。
-- SQLite 内部 `schemaVersion` 不匹配时也会清空表并重建。
+- SQLite `schemaVersion` 不匹配时**先重建、后删除**：旧行保留可查，构建器逐文件重解析并覆盖该文件的行，整轮结束后才移除已删除文件的行——升级期间不会出现“没有索引”的窗口。仅适用于增量型 schema 变更（新增表/列）；破坏性变更请设 `DSH_CODE_VIEW_SCHEMA_RESET=1` 先清空。
 - 文本导出是可选的；重建时旧文档会被删除，避免读到过期内容。
 - **宿主热重载失败**：改 `host/` 代码时如果某一代加载失败，路由会整体消失（页面表现为任意操作 404/405）。宿主现在把失败原因追加写入 `$DSH_HOME/code-view/host.log`，并自动重试 3 次；页面在收到无 JSON 的 404/405 时会提示「插件宿主未就绪，重新加载插件」。并发重载会被串行化，避免重复注册路由。
 - 回归测试：`compat-smoke`、`agent-tools-smoke`、`client-smoke`、`parse-smoke`、`calls-smoke`、`callgraph-smoke`、`callgraph-fixture`、`verify-smoke`、`review-smoke`、`merge-smoke`、`incremental-smoke`、`adopt-smoke`、`sync-smoke`。
@@ -161,6 +161,8 @@ node tooling/index.mjs --root . --json
 2. **定时刷新**：每 `indexRefreshMinutes` 分钟后台跑一次增量扫描（默认 5 分钟，`0` 关闭定时器，只保留手动刷新）；正在重建时跳过
 3. **手动/精确**：Agent 用 `code_sync {}`（按 `git status` 只重解析改动文件；**非 git 项目自动退化为一次整树增量扫描**）、`code_sync { paths: [...] }`（指定文件，不需要 git）或 `code_sync { scan: true }`（整根增量扫描）；页面「更多操作 → 刷新索引」、`code_status { refresh: true }`、`node tooling/index.mjs --root .` 等价
 4. 索引尚未就绪时，索引类接口返回 `409 index-starting`，页面会在下次轮询/操作时自动恢复
+
+全量刷新（`full`）同样是**先重建、后删除**：旧行在重建期间保持可查，逐文件覆盖，整轮结束后才移除已删除文件的行——升级或强制刷新都不会出现“索引为空”的窗口。
 
 重建时每 150 个文件提交一次事务并让出事件循环（worker 模式每 80 个结果一次），避免长时间占用主线程造成页面卡顿。
 
@@ -325,7 +327,7 @@ Tool latency with a warm index: locate **26 ms**, read **1–4 ms**, references 
 ## Stability and compatibility
 
 - `.dsh-code-view/manifest.json` records `compatSchema` and the plugin major; a mismatch clears generated state and rebuilds automatically.
-- The SQLite `schemaVersion` mismatch also clears tables and rebuilds.
+- A SQLite `schemaVersion` mismatch now rebuilds **before** deleting: the old rows stay readable, the builder re-parses every file and overwrites that file's rows, and rows for deleted files are dropped only at the end — so an upgrade never leaves a window without an index. This assumes an additive schema change (new tables/columns); set `DSH_CODE_VIEW_SCHEMA_RESET=1` for a destructive one.
 - The text export is optional; regeneration removes stale documents.
 - **Failed host hot reload**: if one generation of a `host/` edit fails to load, every route disappears and the page shows 404/405 for any action. The host now appends the failure to `$DSH_HOME/code-view/host.log`, retries three times, and the page turns a bodiless 404/405 into "plugin host is not ready — reload the plugin". Concurrent reloads are serialized so routes are never registered twice.
 - Regression tests: `compat-smoke`, `agent-tools-smoke`, `client-smoke`, `parse-smoke`, `calls-smoke`, `callgraph-smoke`, `callgraph-fixture`, `verify-smoke`, `review-smoke`, `merge-smoke`, `incremental-smoke`, `adopt-smoke`, `sync-smoke`.

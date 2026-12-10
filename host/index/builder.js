@@ -246,13 +246,15 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     knownPaths = new Set(known.keys())
     const seen = new Set()
     const pending = []
+    // A schema bump asks for a full re-parse while the old rows stay readable.
+    const forced = typeof store.getMeta === 'function' && store.getMeta('needsFullReparse') === '1'
     for (const entry of rootFiles) {
       seen.add(entry.path)
       const previous = known.get(entry.path)
-      if (!previous || previous.size !== entry.size || previous.mtime !== entry.mtime) pending.push(entry)
+      if (forced || !previous || previous.size !== entry.size || previous.mtime !== entry.mtime) pending.push(entry)
     }
     progress.total = rootFiles.length
-    progress.done = rootFiles.length - pending.length
+    progress.done = forced ? 0 : rootFiles.length - pending.length
     progress.parsed = 0
     progress.removed = 0
     progress.state = 'building'
@@ -286,6 +288,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       try { progress.docsFts = store.rebuildDocs() } catch { progress.docsFts = false }
     }
 
+    // The whole tree has been re-parsed, so the next run can skip unchanged files.
+    if (forced && !stopped) store.setMeta('needsFullReparse', '0')
+
     store.setMeta('indexedAt', String(Date.now()))
     store.setMeta('scanAt', String(Date.now()))
     store.setMeta('roots', roots.join('|'))
@@ -303,10 +308,11 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     for (const row of store.statements.allXmlFiles.all()) known.set(row.path, row)
     const seen = new Set()
     const pending = []
+    const forced = typeof store.getMeta === 'function' && store.getMeta('needsFullReparse') === '1'
     for (const entry of await collectXmlFiles(roots, exclude)) {
       seen.add(entry.path)
       const previous = known.get(entry.path)
-      if (!previous || previous.size !== entry.size || previous.mtime !== entry.mtime) pending.push(entry)
+      if (forced || !previous || previous.size !== entry.size || previous.mtime !== entry.mtime) pending.push(entry)
     }
     progress.xmlTotal = seen.size
     progress.xmlParsed = 0
@@ -386,9 +392,10 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       progress.generation += 1
       try { store.db.exec('PRAGMA synchronous = OFF') } catch { /* optional */ }
       if (options.full) {
-        store.db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners; DELETE FROM table_refs;')
-        store.db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
-        store.db.exec('DELETE FROM config_refs; DELETE FROM docs; DELETE FROM annotations;')
+        // Rebuild in place instead of deleting first: the previous rows stay
+        // readable while every file is re-parsed and overwritten, so a full
+        // refresh has no "no index" window either.
+        store.setMeta('needsFullReparse', '1')
       }
       try {
         const files = await collectJavaFiles(roots, exclude)

@@ -215,15 +215,25 @@ export function openStore(indexDir, roots) {
 
   const version = getMeta('schemaVersion')
   if (version !== SCHEMA_VERSION) {
-    db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners; DELETE FROM table_refs;')
-    // XML state is versioned with the same schema: keep it in step with the
-    // Java side, otherwise mapper files look "unchanged" and never re-parse.
-    db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
-    db.exec('DELETE FROM config_refs;')
-    db.exec('DELETE FROM docs;')
-    db.exec('DELETE FROM annotations;')
-    db.exec('DELETE FROM type_supers;')
-    db.exec('DELETE FROM type_tables;')
+    // Rebuild without a window where the index is empty: the old rows stay in
+    // place and the builder re-parses every file (one transaction per file,
+    // overwriting that file's rows) before the next generation is complete.
+    // Queries keep answering from the previous data meanwhile; rows for files
+    // that no longer exist are removed at the end of the pass.
+    // This only works for additive schema changes (new tables/columns). For a
+    // destructive change set DSH_CODE_VIEW_SCHEMA_RESET=1 to wipe first.
+    if (process.env.DSH_CODE_VIEW_SCHEMA_RESET === '1') {
+      db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners; DELETE FROM table_refs;')
+      // XML state is versioned with the same schema: keep it in step with the
+      // Java side, otherwise mapper files look "unchanged" and never re-parse.
+      db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
+      db.exec('DELETE FROM config_refs;')
+      db.exec('DELETE FROM docs;')
+      db.exec('DELETE FROM annotations;')
+      db.exec('DELETE FROM type_supers;')
+      db.exec('DELETE FROM type_tables;')
+    }
+    if (version) setMeta('needsFullReparse', '1')
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
 
