@@ -29,3 +29,6 @@
         docFormat: jsonl
         # Split modules with more symbols than this into per-package files.
         docSplitThreshold: 2000
+        # Background index refresh interval in minutes (incremental, never on the
+        # request path). 0 keeps it manual only.
+        indexRefreshMinutes: 5

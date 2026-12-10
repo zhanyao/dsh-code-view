@@ -145,10 +145,22 @@ node tooling/index.mjs --root . --json
     exportDocs: false
     docFormat: jsonl
     docSplitThreshold: 2000   # 超过该行数的模块按包拆分
+    indexRefreshMinutes: 5    # 后台增量刷新间隔；0 表示只手动刷新
 ```
 
 需要固定 JDK/Maven 时：`JAVA_HOME`、`DSH_CODE_VIEW_JAVA_HOME`、`DSH_CODE_VIEW_MVN`。
 `DSH_CODE_VIEW_WORKERS=0` 可关闭 worker 并行解析。
+
+### 索引怎么更新
+
+索引只在后台重建，任何前端操作（目录树、打开文件、编辑、Git diff）都不等索引：
+
+1. **打开项目**：立即返回，索引在后台打开并做一次增量扫描（只重解析 size/mtime 变化的文件）
+2. **定时刷新**：每 `indexRefreshMinutes` 分钟后台跑一次增量扫描（默认 5 分钟，`0` 关闭定时器，只保留手动刷新）；正在重建时跳过
+3. **手动/精确**：Agent 用 `code_sync {}`（按 `git status` 只重解析改动文件）、`code_sync { paths: [...] }`（指定文件）或 `code_sync { scan: true }`（整根增量扫描）；页面「更多操作 → 刷新索引」、`code_status { refresh: true }`、`node tooling/index.mjs --root .` 等价
+4. 索引尚未就绪时，索引类接口返回 `409 index-starting`，页面会在下次轮询/操作时自动恢复
+
+重建时每 150 个文件提交一次事务并让出事件循环（worker 模式每 80 个结果一次），避免长时间占用主线程造成页面卡顿。
 
 ### 开发
 

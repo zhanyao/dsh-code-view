@@ -375,15 +375,16 @@ export async function createApp({ ctx, config, version, dir }) {
   const javac = createJavacService({ dir, indexDir: indexDirectory(config, state.roots), log })
   // Background freshness: an incremental scan on a timer, never on the request
   // path. Files whose size/mtime did not change are skipped, and a build that is
-  // already running is left alone.
-  const refreshMinutes = Math.max(1, Math.min(120, Number(config?.indexRefreshMinutes) || 5))
-  const refreshTimer = setInterval(() => {
+  // already running is left alone. 0 disables the timer (manual refresh only).
+  const rawRefresh = Number(config?.indexRefreshMinutes)
+  const refreshMinutes = Number.isFinite(rawRefresh) ? Math.max(0, Math.min(120, rawRefresh)) : 5
+  const refreshTimer = refreshMinutes > 0 ? setInterval(() => {
     if (!session || !session.builder || typeof session.builder.run !== 'function') return
     const state = session.builder.status()
     if (state && state.state === 'building') return
     void Promise.resolve(session.builder.run({})).catch(error => log('scheduled refresh failed: %s', error?.message))
-  }, refreshMinutes * 60_000)
-  if (typeof refreshTimer.unref === 'function') refreshTimer.unref()
+  }, refreshMinutes * 60_000) : null
+  if (refreshTimer && typeof refreshTimer.unref === 'function') refreshTimer.unref()
   const exportDocs = async () => {
     if (!session || !session.store || !state.roots[0]) return
     try {
@@ -398,7 +399,11 @@ export async function createApp({ ctx, config, version, dir }) {
     let key
     try { key = resolve(String(requested || '')) } catch { return null }
     if (!key) return null
-    if (state.roots[0] && key.toLowerCase() === state.roots[0].toLowerCase()) return session
+    if (state.roots[0] && key.toLowerCase() === state.roots[0].toLowerCase()) {
+      // Tools may wait for the background open; the page never does.
+      if (!session && sessionOpening) await sessionOpening
+      return session
+    }
     const cached = rootSessions.get(key)
     if (cached) {
       cached.at = Date.now()
@@ -958,7 +963,7 @@ export async function createApp({ ctx, config, version, dir }) {
     version,
     roots: state.roots,
     async dispose() {
-      clearInterval(refreshTimer)
+      if (refreshTimer) clearInterval(refreshTimer)
       while (disposers.length > 0) {
         const disposer = disposers.pop()
         try {
