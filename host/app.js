@@ -8,7 +8,7 @@
  * picks a directory from the page, and the choice persists under DSH_HOME.
  */
 
-import { promises as fs, readFileSync } from 'node:fs'
+import { promises as fs, readFileSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { createBuilder } from './index/builder.js'
@@ -310,13 +310,22 @@ function pluginVersionOf(dir) {
 async function createSession({ roots, exclude, indexDir, log, onIndexFinish, pluginVersion }) {
   if (roots.length === 0) return null
   await prepareStateDirectory({ root: roots[0], stateDir: dirname(indexDir), pluginVersion, log })
-  const store = openStore(indexDir, roots)
-  const builder = createBuilder({ roots, exclude, store, log, onIndexFinish })
+  let store = openStore(indexDir, roots)
+  let builder = createBuilder({ roots, exclude, store, log, onIndexFinish })
   let query = null
   try {
     query = createQuery({ store, log })
   } catch (error) {
-    log('query init failed', error)
+    // A pre-calls index (or a half-written database) makes the query layer
+    // throw at prepare time. Move it aside and start a clean one instead of
+    // keeping a session that can never answer: the builder then fills it.
+    log('query init failed; replacing the index database', error)
+    const broken = store.file
+    try { store.close() } catch { /* verbose */ }
+    try { renameSync(broken, broken + '.broken-' + Date.now()) } catch { /* verbose */ }
+    store = openStore(indexDir, roots)
+    builder = createBuilder({ roots, exclude, store, log, onIndexFinish })
+    query = createQuery({ store, log })
   }
   const timer = setTimeout(() => builder.autoStart(), 2500)
   return {
@@ -349,14 +358,31 @@ export async function createApp({ ctx, config, version, dir }) {
   const pluginVersion = pluginVersionOf(dir)
   let session = null
   let sessionOpening = null
+  let openAttempts = 0
   // The index is opened in the background: the page can list and read files
   // immediately, and the index-backed features show "starting" until ready.
   const openSession = roots => {
     const targets = [...roots]
+    openAttempts += 1
     sessionOpening = (async () => {
       if (targets.length === 0) { session = null; return null }
+      const attempt = openAttempts
+      let timer = null
       try {
-        const created = await createSession({ roots: targets, exclude, indexDir: indexDirectory(config, targets), log, pluginVersion, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
+        // A wedged open (locked database, slow disk) must not leave the session
+        // pending forever; the request path waits at most 8 s on this promise.
+        const created = await Promise.race([
+          createSession({ roots: targets, exclude, indexDir: indexDirectory(config, targets), log, pluginVersion, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined }),
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), 20000) }),
+        ]).finally(() => { if (timer) clearTimeout(timer) })
+        if (!created) {
+          log('session open timed out after 20 s')
+          // One delayed retry: a transient lock usually clears by then.
+          if (attempt === openAttempts) {
+            setTimeout(() => { if (!session && openAttempts === attempt) void openSession(state.roots) }, 5000)
+          }
+          return null
+        }
         // Roots changed while opening: drop the stale session instead of showing it.
         if (state.roots.join('|') !== targets.join('|')) {
           try { created?.dispose() } catch { /* already gone */ }
@@ -579,7 +605,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/git', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -594,7 +620,7 @@ export async function createApp({ ctx, config, version, dir }) {
   })
   register('/code-view/type-hierarchy', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -607,7 +633,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/git-diff', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -621,7 +647,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/everywhere', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -635,7 +661,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/endpoints', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -654,7 +680,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/export-docs', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const metadata = await exportIndexDocuments({ db: active.store.db, root: state.roots[0], log, format: config?.docFormat, splitThreshold: config?.docSplitThreshold })
@@ -724,9 +750,25 @@ export async function createApp({ ctx, config, version, dir }) {
     }
   })
 
-  const needSession = res => {
+  /** Resolve after `promise` settles or `ms` passes, without leaving a timer behind. */
+  const waitFor = (promise, ms) => new Promise(resolve => {
+    let settled = false
+    const timer = setTimeout(() => { if (!settled) { settled = true; resolve(false) } }, ms)
+    const done = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value) } }
+    promise.then(() => done(true), () => done(false))
+  })
+
+  const needSession = async res => {
     if (session && session.query) return session
+    // Opening the database is quick; wait for it rather than failing the click
+    // that happened right after the project was opened.
     if (sessionOpening) {
+      await waitFor(sessionOpening, 8000)
+      if (session && session.query) return session
+      if (session) {
+        sendError(res, 500, 'index-init-failed', 'the code index could not be opened; reload the dsh-code-view plugin')
+        return null
+      }
       sendError(res, 409, 'index-starting', 'the code index is starting; retry in a moment')
       return null
     }
@@ -752,7 +794,7 @@ export async function createApp({ ctx, config, version, dir }) {
   const queryRoute = (name, handler) => {
     register('/code-view/' + name, async (req, res) => {
       if (!guard(req, res, 'POST')) return
-      const active = needSession(res)
+        const active = await needSession(res)
       if (!active) return
       try {
         const body = await readJson(req)
@@ -803,7 +845,7 @@ export async function createApp({ ctx, config, version, dir }) {
   const preciseRoute = (name, op) => {
     register('/code-view/' + name, async (req, res) => {
       if (!guard(req, res, 'POST')) return
-      const active = needSession(res)
+        const active = await needSession(res)
       if (!active) return
       try {
         const body = await readJson(req)
@@ -825,7 +867,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/raw', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -844,7 +886,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/external-class', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -861,7 +903,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/search', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -878,7 +920,7 @@ export async function createApp({ ctx, config, version, dir }) {
   })
   register('/code-view/mapper-at', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -894,7 +936,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/implementations-at', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -922,7 +964,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/quick-open', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)
@@ -935,7 +977,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/files', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       await readJson(req)
@@ -948,7 +990,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/symbols', async (req, res) => {
     if (!guard(req, res, 'POST')) return
-    const active = needSession(res)
+      const active = await needSession(res)
     if (!active) return
     try {
       const body = await readJson(req)

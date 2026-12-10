@@ -55,6 +55,11 @@ try {
   check('a full refresh should keep the rows during and after the run, got ' + storeB.stats().files, storeB.stats().files === fullBefore)
   check('a full refresh should clear the flag, got ' + storeB.getMeta('needsFullReparse'), storeB.getMeta('needsFullReparse') === '0')
   check('a full refresh should re-parse the file, got parsed=' + builderB.status().parsed, builderB.status().parsed >= 1)
+  const finalStatus = builderB.status()
+  check('status should report the phase, got ' + finalStatus.phase, finalStatus.phase === 'ready')
+  check('status should report the full flag, got ' + finalStatus.full, finalStatus.full === true)
+  check('status should report elapsed time, got ' + finalStatus.elapsedMs, finalStatus.elapsedMs > 0)
+  check('status should report the pending flag as cleared, got ' + finalStatus.needsFullReparse, finalStatus.needsFullReparse === false)
   storeB.close()
 } catch (error) {
   failures.push('threw: ' + (error && error.message ? error.message : error))

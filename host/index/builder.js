@@ -121,6 +121,8 @@ async function collectConfigFiles(roots, exclude) {
 export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   const progress = {
     state: 'idle',
+    phase: 'idle',
+    full: false,
     done: 0,
     total: 0,
     parsed: 0,
@@ -257,6 +259,8 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     progress.done = forced ? 0 : rootFiles.length - pending.length
     progress.parsed = 0
     progress.removed = 0
+    progress.full = forced
+    progress.phase = 'java'
     progress.state = 'building'
     progress.startedAt = Date.now()
     progress.error = null
@@ -294,6 +298,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     store.setMeta('indexedAt', String(Date.now()))
     store.setMeta('scanAt', String(Date.now()))
     store.setMeta('roots', roots.join('|'))
+    progress.phase = 'ready'
     progress.state = 'ready'
     progress.finishedAt = Date.now()
     // First queries after a rebuild would otherwise read the fresh pages from
@@ -304,6 +309,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   }
 
   async function indexXml() {
+    progress.phase = 'xml'
     const known = new Map()
     for (const row of store.statements.allXmlFiles.all()) known.set(row.path, row)
     const seen = new Set()
@@ -332,6 +338,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     }
   }
   async function indexConfigFiles() {
+    progress.phase = 'config'
     const rows = []
     for (const entry of await collectConfigFiles(roots, exclude)) {
       if (stopped) break
@@ -402,6 +409,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         await index(files)
       } catch (error) {
         progress.state = 'error'
+        progress.phase = 'error'
         progress.error = String(error?.message || error)
         log('index build failed', error)
       } finally {
@@ -440,7 +448,10 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       workers.clear()
     },
     status() {
-      return { ...progress, stats: store.stats() }
+      let needsFullReparse = false
+      try { needsFullReparse = store.getMeta('needsFullReparse') === '1' } catch { /* optional */ }
+      const elapsedMs = progress.startedAt ? (progress.finishedAt || Date.now()) - progress.startedAt : 0
+      return { ...progress, needsFullReparse, elapsedMs, stats: store.stats() }
     },
   }
 }

@@ -39,6 +39,7 @@ const DICT = {
     searchPlaceholder: '按文件名搜索…', noResult: '没有匹配的文件', quickOpen: '快速打开',
     outline: '大纲', references: '引用', candidates: '选择声明', noDefinition: '这里没有可跳转的定义',
     noReferences: '没有找到引用', indexBuilding: '索引中', indexReady: '索引就绪',
+    indexIdle: '索引未开始', indexFull: '全量', indexPhaseXml: 'XML', indexPhaseConfig: '配置', indexPendingFull: '待全量重建',
     failed: '加载失败', symbols: '个符号', files: '个文件',
     openedPreview: '已在右侧预览打开',
     findPlaceholder: '在当前文件中查找', findPrev: '上一个', findNext: '下一个',
@@ -57,6 +58,7 @@ const DICT = {
     searchPlaceholder: 'Search by file name…', noResult: 'No matching files', quickOpen: 'Quick open',
     outline: 'Outline', references: 'References', candidates: 'Choose declaration', noDefinition: 'No definition here',
     noReferences: 'No references found', indexBuilding: 'Indexing', indexReady: 'Index ready',
+    indexIdle: 'Index idle', indexFull: 'full', indexPhaseXml: 'XML', indexPhaseConfig: 'config', indexPendingFull: 'full rebuild pending',
     failed: 'Failed to load', symbols: 'symbols', files: 'files',
     openedPreview: 'Opened in the right preview',
     findPlaceholder: 'Find in file', findPrev: 'Previous', findNext: 'Next',
@@ -78,7 +80,7 @@ function localT() {
   return key => (dict[key] !== undefined ? dict[key] : key)
 }
 
-async function api(path, body) {
+async function api(path, body, attempt = 0) {
   const init = body === undefined
     ? { method: 'GET', headers: { 'x-dsh-code-view': '1' } }
     : { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-code-view': '1' }, body: JSON.stringify(body) }
@@ -90,6 +92,13 @@ async function api(path, body) {
     // A non-JSON body is reported by status below.
   }
   if (!response.ok || (payload && payload.ok === false)) {
+    const code = payload && payload.error ? payload.error.code : ''
+    // The host opens the index in the background; a click during that window
+    // retries instead of surfacing "the index is starting" as an error.
+    if (code === 'index-starting' && attempt < 2) {
+      await new Promise(resolve => setTimeout(resolve, 600))
+      return api(path, body, attempt + 1)
+    }
     // 404/405 with no JSON body means the host routes are not registered at all
     // (a failed hot reload), not that this particular call was wrong.
     const routesDown = !payload && (response.status === 404 || response.status === 405)
@@ -1686,11 +1695,20 @@ function EmptyPane({ t }) {
 
 function StatusBar({ activeTab, cursor, index, toast, sideOpen, onToggleSide, onRefresh, hasRoot, engine, onToggleEngine, t }) {
   const ready = index && index.state === 'ready'
+  const building = index && index.state === 'building'
+  const percent = index && index.total > 0 ? Math.min(99, Math.round((index.done / index.total) * 100)) : 0
+  const phase = index && index.phase === 'xml' ? t('indexPhaseXml') : index && index.phase === 'config' ? t('indexPhaseConfig') : ''
+  const elapsed = index && index.elapsedMs ? (index.elapsedMs / 1000).toFixed(1) + 's' : ''
   const indexText = !hasRoot
     ? ''
     : (index
-        ? (ready ? t('indexReady') + ' \u00b7 ' + (index.stats ? index.stats.types : 0) + ' ' + t('symbols')
-            : t('indexBuilding') + ' ' + index.done + '/' + index.total)
+        ? (ready
+            ? t('indexReady') + ' \u00b7 ' + (index.stats ? index.stats.types : 0) + ' ' + t('symbols')
+              + (index.needsFullReparse ? ' \u00b7 ' + t('indexPendingFull') : '')
+            : building
+              ? t('indexBuilding') + (index.full ? ' (' + t('indexFull') + ')' : '') + ' ' + index.done + '/' + index.total
+                + ' \u00b7 ' + percent + '%' + (phase ? ' \u00b7 ' + phase : '') + (elapsed ? ' \u00b7 ' + elapsed : '')
+              : t('indexIdle'))
         : '')
   return h('div', { className: 'cv-status' }, [
     h('span', { key: 'path', className: 'cv-status-item cv-status-path', title: activeTab ? activeTab.path : '' },
@@ -1821,23 +1839,25 @@ function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJ
       ? h('div', null, [section('调用者', calls.callers, 'callers'), section('被调用', calls.callees, 'callees')])
       : h('div', { className: 'cv-msg' }, t('loading'))
   } else if (tab === 'outline') {
-    body = outline
-      ? outline.types.map(type => h('div', { key: type.fqn }, [
-          h('div', { key: 't', className: 'cv-out-row', onClick: () => onJump(type.line) }, [
-            h('span', { key: 'k', className: 'cv-kind k-' + type.kind }, type.kind.slice(0, 4)),
-            h('span', { key: 'n' }, type.name),
-          ]),
-          (type.children || []).map(member => h('div', {
-            key: member.name + ':' + member.line,
-            className: 'cv-out-row',
-            style: { paddingLeft: 26 },
-            onClick: () => onJump(member.line),
-          }, [
-            h('span', { key: 'k', className: 'cv-kind k-' + member.kind }, member.kind.slice(0, 4)),
-            h('span', { key: 'n' }, member.name),
-          ])),
-        ]))
-      : h('div', { className: 'cv-msg' }, t('loading'))
+    body = outline && outline.error
+      ? h('div', { className: 'cv-msg cv-err' }, t('failed'))
+      : outline
+        ? outline.types.map(type => h('div', { key: type.fqn }, [
+            h('div', { key: 't', className: 'cv-out-row', onClick: () => onJump(type.line) }, [
+              h('span', { key: 'k', className: 'cv-kind k-' + type.kind }, type.kind.slice(0, 4)),
+              h('span', { key: 'n' }, type.name),
+            ]),
+            (type.children || []).map(member => h('div', {
+              key: member.name + ':' + member.line,
+              className: 'cv-out-row',
+              style: { paddingLeft: 26 },
+              onClick: () => onJump(member.line),
+            }, [
+              h('span', { key: 'k', className: 'cv-kind k-' + member.kind }, member.kind.slice(0, 4)),
+              h('span', { key: 'n' }, member.name),
+            ])),
+          ]))
+        : h('div', { className: 'cv-msg' }, t('loading'))
   } else {
     body = references
       ? (refGroups.length === 0
@@ -2699,7 +2719,7 @@ function Page(props) {
       }
       const page = await api('/read', { path, offset: 1, limit: 8000 })
       let outline = null
-      try { outline = await api('/outline', { path }) } catch { outline = null }
+      try { outline = await api('/outline', { path }) } catch { outline = { types: [], error: true } }
       setTabs(previous => previous.map(tab => (tab.path === path
         ? { ...tab, loading: false, lines: page.lines, encoding: page.encoding, totalLines: page.totalLines, bytes: page.bytes, mtime: page.mtime, binary: page.binary === true, outline }
         : tab)))

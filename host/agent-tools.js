@@ -256,8 +256,12 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const text = [
         'root: ' + root(),
         'workspace: ' + (sessionCwd(exec) || ''),
-        'index: ' + (index.state || 'unknown') + ' ' + (index.done || 0) + '/' + (index.total || 0),
-        'files: ' + (stats.files || 0) + '  types: ' + (stats.types || 0) + '  members: ' + (stats.members || 0),
+        'index: ' + (index.state || 'unknown') + ' ' + (index.done || 0) + '/' + (index.total || 0)
+          + (index.full ? ' (full rebuild)' : '')
+          + (index.phase && index.phase !== 'ready' && index.phase !== 'idle' ? ' · ' + index.phase : '')
+          + (index.elapsedMs ? ' · ' + (index.elapsedMs / 1000).toFixed(1) + 's' : ''),
+        index.needsFullReparse ? 'pending: full re-parse on the next refresh' : '',
+        'files: ' + (stats.files || 0) + '  types: ' + (stats.types || 0) + '  members: ' + (stats.members || 0) + '  calls: ' + (stats.calls || 0),
         'metrics: ' + metrics.calls + ' calls, ' + metrics.errors + ' errors, ' + Math.round(metrics.ms / Math.max(1, metrics.calls)) + ' ms avg',
         scannedAt ? 'last scan: ' + new Date(scannedAt).toISOString() : '',
         refreshed ? 'refreshed: yes (incremental)' : '',
