@@ -725,7 +725,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
           const edge = edges[index - 1] || {}
           lines.push(`  ↓ called at ${edge.path ? relativeTo(base, edge.path) : '?'}:${edge.line || 1}`)
         }
-        lines.push(`${node.type}.${node.member}  ${node.path ? relativeTo(base, node.path) : ''}:${node.line || 1}`)
+        lines.push(`${node.type}.${node.member}${node.arity != null ? '/' + node.arity : ''}  ${node.path ? relativeTo(base, node.path) : ''}:${node.line || 1}`)
       })
       const text = result.ok
         ? lines.join('\n')
@@ -909,7 +909,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       if (!resolved) {
         return { ok: false, reason: 'unknown-subject', text: `Could not resolve "${subject}" in the index. Use Type.method or File.java:line.` }
       }
-      const result = await active.query.impactOf({ type: resolved.type, member: resolved.member, depth: args.depth })
+      const result = await active.query.impactOf({ type: resolved.type, member: resolved.member, arity: resolved.arity, depth: args.depth })
       noteFile({ path: resolved.path, tool: 'code_impact', root: base, line: resolved.line })
 
       const byController = new Map()
@@ -958,7 +958,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
           const tags = []
           if (routes.length > 0) tags.push(routes.slice(0, 2).join(' / '))
           if (isTest(node.path)) tags.push('test')
-          lines.push(`  ${node.type.split('.').pop()}.${node.member}  ${node.path ? relativeTo(base, node.path) : ''}:${node.line}` +
+          lines.push(`  ${node.type.split('.').pop()}.${node.member}${node.arity != null ? '/' + node.arity : ''}  ${node.path ? relativeTo(base, node.path) : ''}:${node.line}` +
             (node.site ? `  ← call at :${node.site.line}` : '') + (tags.length ? '  [' + tags.join('; ') + ']' : ''))
         }
         if (level.length > SHOWN) lines.push(`  … ${level.length - SHOWN} more in this level`)
@@ -1263,7 +1263,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         if (node.tables && node.tables.length) tags.push('SQL: ' + node.tables.join(', '))
         else if (node.mapper) tags.push('mapper')
         const suffix = tags.length ? '  [' + tags.join(' · ') + ']' : ''
-        lines.push('  '.repeat(indent) + `${node.type.split('.').pop()}.${node.member}  ${location}${suffix}`)
+        lines.push('  '.repeat(indent) + `${node.type.split('.').pop()}.${node.member}${node.arity != null ? '/' + node.arity : ''}  ${location}${suffix}`)
         for (const child of node.children) {
           if (lines.join('\n').length > budget) return
           walk(child, indent + 1)

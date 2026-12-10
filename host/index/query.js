@@ -1792,8 +1792,11 @@ export function createQuery({ store, log }) {
     return results
   }
 
-  function nodeKey(type, member) {
-    return String(type || '') + '#' + String(member || '')
+  function nodeKey(type, member, arity = null) {
+    const base = String(type || '') + '#' + String(member || '')
+    // Two overloads are two different call-graph nodes; the argument count is
+    // part of the identity when it is known.
+    return arity === null || arity === undefined || arity === '' ? base : base + '/' + arity
   }
 
   function bareNode(node) {
@@ -1811,11 +1814,14 @@ export function createQuery({ store, log }) {
     if (!start || !goal) return { ok: false, reason: 'unresolved', nodes: [], edges: [] }
 
     const sameNode = start.member && goal.member && start.type === goal.type && start.member === goal.member
+      && (start.arity == null || goal.arity == null || Number(start.arity) === Number(goal.arity))
     if (sameNode) {
       return { ok: true, hops: 0, nodes: [bareNode({ ...start, member: start.member })], edges: [] }
     }
 
-    const isGoal = node => node.type === goal.type && (!goal.member || node.member === goal.member)
+    const isGoal = node => node.type === goal.type
+      && (!goal.member || node.member === goal.member)
+      && (goal.arity == null || node.arity == null || Number(node.arity) === Number(goal.arity))
     const startNodes = start.member
       ? [{ type: start.type, member: start.member, path: start.path, line: start.line, arity: start.arity ?? null }]
       : statements.membersOfTypeAll.all(start.type).slice(0, 40)
@@ -1826,7 +1832,7 @@ export function createQuery({ store, log }) {
     const nodeLimit = Math.max(20, Math.min(2000, Number(maxNodes) || 400))
     const fanout = Math.max(2, Math.min(40, Number(maxFanout) || 12))
     const queue = startNodes.map(node => [node])
-    const visited = new Set(startNodes.map(node => nodeKey(node.type, node.member)))
+    const visited = new Set(startNodes.map(node => nodeKey(node.type, node.member, node.arity)))
     let expansions = 0
     while (queue.length > 0 && expansions < nodeLimit) {
       const path = queue.shift()
@@ -1851,6 +1857,7 @@ export function createQuery({ store, log }) {
           if (call.name !== goal.member) continue
           for (const target of callTargets(call)) {
             if (target.type !== goal.type) continue
+            if (goal.arity != null && target.arity != null && Number(target.arity) !== Number(goal.arity)) continue
             const hit = [...path, { ...target, via: { path: call.path, line: call.line, col: call.col } }]
             return { ok: true, hops: hit.length - 1, nodes: hit.map(bareNode), edges: hit.slice(1).map(node => node.via), truncated: false }
           }
@@ -1860,7 +1867,7 @@ export function createQuery({ store, log }) {
       for (const call of calls) {
         if (pushed >= fanout) break
         for (const target of callTargets(call)) {
-          const key = nodeKey(target.type, target.member)
+          const key = nodeKey(target.type, target.member, target.arity)
           if (visited.has(key) || queued.has(key)) continue
           queued.add(key)
           visited.add(key)
@@ -1951,24 +1958,30 @@ export function createQuery({ store, log }) {
    * by distance (1 = direct callers). Endpoint and test markers are attached so
    * an agent can tell a risky change from a safe one without reading callers.
    */
-  async function impactOf({ type, member, depth = 3, maxNodes = 250 }) {
+  async function impactOf({ type, member, arity = null, depth = 3, maxNodes = 250 }) {
     const depthLimit = Math.max(1, Math.min(6, Number(depth) || 3))
     const nodeLimit = Math.max(10, Math.min(1000, Number(maxNodes) || 250))
+    const rootArity = arity === null || arity === undefined || arity === '' ? null : Number(arity)
     const levels = []
-    const seen = new Set([nodeKey(type, member || '')])
-    let frontier = [{ type, member: member || '', path: '', line: 1 }]
+    const seen = new Set([nodeKey(type, member || '', rootArity)])
+    let frontier = [{ type, member: member || '', arity: rootArity, path: '', line: 1 }]
     let total = 0
     let truncated = false
     for (let level = 0; level < depthLimit && frontier.length > 0; level += 1) {
       const next = []
       for (const node of frontier) {
         let rows = callSitesOf(node.type, node.member)
+        // Only call sites with the same argument count reach a specific overload.
+        if (node.arity !== null && node.arity !== undefined) {
+          rows = rows.filter(row => row.arity == null || Number(row.arity) === Number(node.arity))
+        }
         // A change to an implementation method also affects whoever calls it
         // through the interface.
         if (node.member) {
           const aliasRows = []
           for (const alias of interfaceAliases(node.type, node.member)) {
             for (const row of statements.callsTo.all(ownerIdOf(alias), node.member)) {
+              if (row.arity != null && node.arity != null && Number(row.arity) !== Number(node.arity)) continue
               aliasRows.push({ ...row, viaInterface: alias })
             }
           }
@@ -1976,16 +1989,18 @@ export function createQuery({ store, log }) {
         }
         const local = new Set()
         for (const row of rows) {
-          const key = nodeKey(row.from_type, row.from_member)
+          const declaration = statements.memberOfType.all(row.from_type, row.from_member)[0]
+          const callerArity = declaration && declaration.arity != null ? Number(declaration.arity) : null
+          const key = nodeKey(row.from_type, row.from_member, callerArity)
           if (seen.has(key) || local.has(key)) continue
           local.add(key)
           seen.add(key)
           total += 1
           if (total > nodeLimit) { truncated = true; break }
-          const declaration = statements.memberOfType.all(row.from_type, row.from_member)[0]
           next.push({
             type: row.from_type,
             member: row.from_member,
+            arity: callerArity,
             path: declaration ? declaration.path : row.path,
             line: declaration ? declaration.line : row.line,
             site: { path: row.path, line: row.line, col: row.col },
@@ -2001,7 +2016,7 @@ export function createQuery({ store, log }) {
       if (truncated) break
       frontier = next
     }
-    return { root: { type, member: member || '' }, levels, total, truncated }
+    return { root: { type, member: member || '', arity: rootArity }, levels, total, truncated }
   }
 
   /**
@@ -2190,7 +2205,7 @@ export function createQuery({ store, log }) {
       for (const call of statements.callsFrom.all(ownerIdOf(node.type), node.member)) {
         for (const target of callTargets(call)) {
           if (flowNoise(call, target)) continue
-          const key = nodeKey(target.type, target.member)
+          const key = nodeKey(target.type, target.member, target.arity)
           if (local.has(key)) continue
           local.add(key)
           const refs = statements.tableRefsByStatement.all(target.type, target.member)
@@ -2215,6 +2230,7 @@ export function createQuery({ store, log }) {
         const child = {
           type: target.type,
           member: target.member,
+          arity: target.arity ?? null,
           path: target.path,
           line: target.line,
           level: level + 1,
@@ -2234,7 +2250,7 @@ export function createQuery({ store, log }) {
         }
         node.children.push(child)
         count += 1
-        const key = nodeKey(target.type, target.member)
+        const key = nodeKey(target.type, target.member, target.arity)
         if (visited.has(key)) { child.dup = true; continue }
         visited.add(key)
         await visit(child, level + 1)
@@ -2563,17 +2579,22 @@ export function createQuery({ store, log }) {
       } catch { /* unresolved */ }
       return null
     }
-    const dotted = /^([\w.$]+)[.#]([A-Za-z_$][\w$]*)$/.exec(text)
+    const dotted = /^([\w.$]+)[.#]([A-Za-z_$][\w$]*)(?:\/(\d+))?$/.exec(text)
     if (dotted && /^[a-z]/.test(dotted[2])) {
       const row = findTypeRow(dotted[1])
       if (!row) return null
       const members = statements.memberOfType.all(row.fqn, dotted[2])
+      const wantedArity = dotted[3] === undefined ? null : Number(dotted[3])
+      const member = wantedArity === null
+        ? members[0]
+        : (members.find(candidate => candidate.arity != null && Number(candidate.arity) === wantedArity) || members[0])
       return {
         type: row.fqn,
         member: dotted[2],
-        path: members[0] ? members[0].path : row.path,
-        line: members[0] ? members[0].line : row.line,
-        kind: members[0] ? members[0].kind : 'method',
+        arity: wantedArity === null ? (member && member.arity != null ? Number(member.arity) : null) : wantedArity,
+        path: member ? member.path : row.path,
+        line: member ? member.line : row.line,
+        kind: member ? member.kind : 'method',
         ref: text,
       }
     }

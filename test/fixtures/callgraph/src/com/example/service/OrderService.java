@@ -10,4 +10,9 @@ public class OrderService {
   public Order find(long id) {
     return orderMapper.selectById(id);
   }
+
+  /** Same name, different argument count: a separate call-graph node. */
+  public Order find(long id, String code) {
+    return orderMapper.selectById(id);
+  }
 }

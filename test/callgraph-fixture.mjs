@@ -193,6 +193,34 @@ check('testsFor should find OrderServiceTest, got ' + JSON.stringify(selectedTes
 check('the selected test should live under src/test, got ' + JSON.stringify(orderServiceTest), Boolean(orderServiceTest && /[\\/]src[\\/]test[\\/]/.test(orderServiceTest.path)))
 check('the selected test should explain the match, got ' + JSON.stringify(orderServiceTest), Boolean(orderServiceTest && orderServiceTest.via === 'call'))
 
+// Overloads are distinct call-graph nodes: the argument count is part of the
+// key, and a symbol ref can name one overload explicitly (Type#method/2).
+const findOne = await query.resolveSymbolRef('com.example.service.OrderService#find/1')
+const findTwo = await query.resolveSymbolRef('com.example.service.OrderService#find/2')
+check('resolveSymbolRef should pin the 1-arg overload, got ' + JSON.stringify(findOne), Boolean(findOne && Number(findOne.arity) === 1))
+check('resolveSymbolRef should pin the 2-arg overload, got ' + JSON.stringify(findTwo), Boolean(findTwo && Number(findTwo.arity) === 2))
+check('the two overloads should have different lines, got ' + JSON.stringify([findOne && findOne.line, findTwo && findTwo.line]), Boolean(findOne && findTwo && findOne.line !== findTwo.line))
+
+const byId = await query.resolveSymbolRef('com.example.service.OverloadClient#byId')
+const byIdAndCode = await query.resolveSymbolRef('com.example.service.OverloadClient#byIdAndCode')
+if (byId && byIdAndCode && findOne && findTwo) {
+  const pathOne = await query.callPath({ from: byId, to: findOne, maxDepth: 4 })
+  check('code_path should reach the 1-arg overload, got ' + JSON.stringify(pathOne.nodes.map(n => n.member)), pathOne.ok === true)
+  check('the path should end at arity 1, got ' + JSON.stringify(pathOne.nodes.map(n => n.arity)), pathOne.nodes.length > 0 && Number(pathOne.nodes[pathOne.nodes.length - 1].arity) === 1)
+  const pathTwo = await query.callPath({ from: byIdAndCode, to: findTwo, maxDepth: 4 })
+  check('code_path should reach the 2-arg overload, got ' + pathTwo.text, pathTwo.ok === true)
+  check('the path should end at arity 2, got ' + JSON.stringify(pathTwo.nodes.map(n => n.arity)), pathTwo.nodes.length > 0 && Number(pathTwo.nodes[pathTwo.nodes.length - 1].arity) === 2)
+
+  const impactOne = await query.impactOf({ type: 'com.example.service.OrderService', member: 'find', arity: 1, depth: 2 })
+  const callersOne = impactOne.levels.flat().map(node => node.member)
+  check('arity-1 impact should include byId, got ' + JSON.stringify(callersOne), callersOne.includes('byId'))
+  check('arity-1 impact should not include byIdAndCode, got ' + JSON.stringify(callersOne), !callersOne.includes('byIdAndCode'))
+  const impactTwo = await query.impactOf({ type: 'com.example.service.OrderService', member: 'find', arity: 2, depth: 2 })
+  const callersTwo = impactTwo.levels.flat().map(node => node.member)
+  check('arity-2 impact should include byIdAndCode, got ' + JSON.stringify(callersTwo), callersTwo.includes('byIdAndCode'))
+  check('arity-2 impact should not include byId, got ' + JSON.stringify(callersTwo), !callersTwo.includes('byId'))
+}
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

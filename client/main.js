@@ -2377,7 +2377,7 @@ function FlowTreeView({ node, onOpen }) {
   const rows = []
   const walk = (current, depth) => {
     if (!current) return
-    const label = ((current.type || '').split('.').pop() || '?') + (current.member ? '.' + current.member : '')
+    const label = ((current.type || '').split('.').pop() || '?') + (current.member ? '.' + current.member + (current.arity != null ? '/' + current.arity : '') : '')
     rows.push(h('div', {
       key: 'r' + rows.length,
       className: 'cv-flow-row',
@@ -2437,7 +2437,7 @@ function ImpactTableView({ data, onOpen }) {
     ]))
     for (const node of level.slice(0, 40)) {
       rows.push(h('div', { key: 'lv' + rows.length, className: 'cv-audit-row' }, [
-        h('span', { key: 'n', className: 'cv-audit-item', title: node.type || '' }, ((node.type || '').split('.').pop() || '') + (node.member ? '.' + node.member : '')),
+        h('span', { key: 'n', className: 'cv-audit-item', title: node.type || '' }, ((node.type || '').split('.').pop() || '') + (node.member ? '.' + node.member + (node.arity != null ? '/' + node.arity : '') : '')),
         node.viaInterface ? h('span', { key: 'v', className: 'cv-chip' }, 'via ' + node.viaInterface.split('.').pop()) : null,
         node.viaAccessor ? h('span', { key: 'a', className: 'cv-chip' }, node.viaAccessor) : null,
         toolRowLocation(node, onOpen),
