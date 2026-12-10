@@ -15,7 +15,7 @@ This workspace is indexed by the dsh-code-view plugin. Follow this routing:
 - To understand one request end to end (controller → service → mapper → table), use \`code_flow\` with the endpoint path or a controller method.
 - Before changing a method signature or behaviour, use \`code_impact\` to see transitive callers, affected endpoints and tests; pass \`table:<name>\` for mapper SQL, \`config:<key>\` for a setting, or \`endpoint:<METHOD> <path>\` for who serves and who calls an HTTP API (Feign clients included).
 - For changed Java files, use \`code_diff\` before reading code.
-- After editing Java, call \`code_verify\` (paths omitted = working-tree changes) to compile the affected module and catch broken references; fix reported errors before finishing.
+- After editing Java, call \`code_verify\` (paths omitted = working-tree changes) to compile the affected module and catch broken references; fix reported errors before finishing. To prove a change with tests, call \`code_test\` (it selects tests from the call graph and runs Maven; slow).
 - When reviewing or refactoring, call \`code_audit\` for deterministic suspects (layering, duplicate endpoints, unused/missing config, duplicate mapper ids).
 - Before reporting a change as done, call \`code_review\` once: it reports touched symbols, caller counts, structural risks (public signature, endpoint path, config key changes), verify diagnostics and audit hits for the changed files.
 - Before merging or opening a PR, \`code_merge_check\` (branch defaults to main) indexes the target branch and lists call sites that would stop compiling after the merge.

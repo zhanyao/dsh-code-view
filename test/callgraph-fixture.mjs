@@ -172,6 +172,14 @@ collectCrud(crudFlow.root)
 check('flow should reach the BaseMapper target, got ' + JSON.stringify(crudNodes.map(n => n.type)), crudNodes.some(node => node.type === 'com.example.mapper.OrderCrudMapper'))
 check('the BaseMapper flow node should carry t_order, got ' + JSON.stringify(crudFlow.tables), (crudFlow.tables || []).includes('t_order'))
 
+// Test selection: a test class that calls the production type is found through
+// the call graph, including its src/test path.
+const selectedTests = await query.testsFor({ types: ['com.example.service.OrderService'] })
+const orderServiceTest = selectedTests.find(row => row.name === 'OrderServiceTest')
+check('testsFor should find OrderServiceTest, got ' + JSON.stringify(selectedTests.map(row => row.name)), Boolean(orderServiceTest))
+check('the selected test should live under src/test, got ' + JSON.stringify(orderServiceTest), Boolean(orderServiceTest && /[\\/]src[\\/]test[\\/]/.test(orderServiceTest.path)))
+check('the selected test should explain the match, got ' + JSON.stringify(orderServiceTest), Boolean(orderServiceTest && orderServiceTest.via === 'call'))
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

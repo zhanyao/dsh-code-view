@@ -24,6 +24,7 @@
 | `code_impact` | 反向调用图：谁会被影响（`table:表名` 查 SQL、`config:键名` 查配置、`endpoint:GET /p` 查接口的上下游） | 分层调用者、接口与测试、Mapper 语句、配置定义与读取点、Feign 客户端与调用方 |
 | `code_diff` | 查看工作区改动 | 变更文件列表或统一 diff |
 | `code_verify` | 用 javac 编译受影响的 Maven 模块 | 目标文件的错误/警告（含相关文件） |
+| `code_test` | 选出并运行覆盖改动的测试（调用关系 + `XTest` 命名） | 选中的测试类、Surefire 通过/失败数 |
 | `code_audit` | 确定性质量规则：分层、重复接口、配置、Mapper、未调用方法 | 带位置与计数的发现清单 |
 | `code_review` | 一次给出改动审阅包：改动符号、调用者、风险、验证与审计 | 逐文件的符号/风险清单 + 汇总 |
 | `code_merge_check` | 语义级合并预检：索引目标分支，找出合并后会编译失败的调用点 | 双向断链清单 + 签名变化 |
@@ -40,6 +41,7 @@
 - **解释调用流程** → `code_context`（可配合 `code_nav` 的 callers/callees），或直接用 `code_path` 拿整条链。
 - **审查改动** → 先 `code_diff`，再对变更符号 `code_read`。
 - **改完验证** → `code_verify`（默认验证工作区改动的 Java 文件）：用 javac 编译所在 Maven 模块，返回错误/警告；只看请求文件里的诊断，相关文件的报错多来自 Lombok 对隐式编译源文件的限制。
+- **验证测试通过** → `code_test`：按调用关系找出 `src/test` 下调用改动类型的测试类（并回退到 `XTest` 命名），在所属模块跑 `mvn -o test -Dtest=...`，返回 Surefire 的 tests/failures/errors/skipped 与失败用例名；也可用 `classes` 直接指定。慢（秒到分钟），先 `code_verify` 再 `code_test`。
 - **审查 / 重构前** → `code_audit`：分层违规、重复接口路径、未定义或未读取的配置键、重复 Mapper statement、没人调用的 public 方法（候选），以及代理失效类问题（`@Transactional`/`@Async` 标在 private 上、自调用、`@Scheduled` 非 public）。
 - **报告完成前** → `code_review`：一次拿到改动符号、调用者数量、公开签名/接口路径/配置键变化、编译诊断和改动文件相关的审计发现。
 - **合并 / 开 PR 前** → `code_merge_check`（默认对 `main`）：在临时 worktree 里索引目标分支，列出合并后会编译失败的调用点；首次调用要建索引（秒级到数十秒），同一 commit 复用时是增量。
@@ -219,6 +221,7 @@ navigation, while keeping exact line reads available.
 | `code_impact` | Reverse call graph: what a change affects (`table:<name>` for SQL, `config:<key>` for settings, `endpoint:GET /p` for HTTP callers) | Callers by level, endpoints and tests, mapper statements, config definitions and readers, Feign clients and their callers |
 | `code_diff` | Review working-tree changes | Changed files or unified diff |
 | `code_verify` | Compile the affected Maven module with javac | Errors and warnings for the requested files (plus related files) |
+| `code_test` | Select and run the tests that exercise a change (call graph + `XTest` naming) | Selected test classes and Surefire totals |
 | `code_audit` | Deterministic rules: layering, duplicate endpoints, config, mappers, uncalled methods | Findings with locations and counts |
 | `code_review` | One-call review of the working tree: touched symbols, callers, risks, verification, audit | Per-file symbols/risks plus totals |
 | `code_merge_check` | Semantic merge pre-check: index the target branch and find call sites that break after the merge | Breaks in both directions plus signature changes |
@@ -235,6 +238,7 @@ All tools are read-only. They prefer the session workspace (when it contains a `
 - **Explain a call flow** → `code_context` (optionally with `code_nav` callers/callees), or `code_path` for the whole chain in one call.
 - **Review edits** → `code_diff` first, then `code_read` on the changed symbols.
 - **Verify an edit** → `code_verify` (defaults to working-tree Java files): javac compiles the owning Maven module and reports errors/warnings; trust diagnostics in the files you passed, related-file ones can come from Lombok on implicitly compiled sources.
+- **Verify the tests** → `code_test`: finds test classes under `src/test` that call the changed types (falling back to the `XTest` name), runs `mvn -o test -Dtest=...` in the owning module and reports Surefire tests/failures/errors/skipped plus failing test names; `classes` runs an explicit list. Slow (seconds to minutes); run `code_verify` first.
 - **Before a review or refactor** → `code_audit`: layering violations, duplicate endpoint paths, undefined or unread config keys, duplicate mapper statement ids, uncalled public methods (candidates), and proxy failures (`@Transactional`/`@Async` on private methods, self-invocation, non-public `@Scheduled`).
 - **Before reporting done** → `code_review`: touched symbols, caller counts, public signature / endpoint / config changes, compile diagnostics and audit hits for the changed files in one call.
 - **Before merging / opening a PR** → `code_merge_check` (defaults to `main`): indexes the target branch in a throwaway worktree and lists call sites that break after the merge. The first call builds that index (seconds to tens of seconds); a repeat call on the same commit is incremental.

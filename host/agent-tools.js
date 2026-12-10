@@ -11,6 +11,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gitDiff, gitStatus } from './git.js'
 import { mergeCheck } from './merge-check.js'
 import { buildReview } from './review.js'
+import { runTests } from './test-runner.js'
 
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 80
@@ -1083,6 +1084,81 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         warnings: targetWarnings,
         otherErrors,
         items: shown.map(item => ({ rel: item.rel, line: item.line, severity: item.severity, message: item.message, target: item.target })),
+        text: lines.join('\n'),
+      }
+    },
+  })
+
+  register('code_test', {
+    name: 'code_test',
+    description: 'Select the tests that exercise the given files or symbols (call-graph callers under src/test plus the XTest naming convention) and run them with Maven (`mvn -o test -Dtest=...`), parsing Surefire totals. Slow (seconds to minutes) — use code_verify for a compile-only check.',
+    parameters: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', items: { type: 'string' }, description: 'Files whose tests to run; defaults to the git working-tree changes' },
+        classes: { type: 'array', items: { type: 'string' }, description: 'Explicit test classes to run instead of selecting them' },
+        timeoutMs: { type: 'integer', description: 'Kill the run after this many milliseconds (default 900000)' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = sessionCwd(exec) || root()
+      if (!base) fail('no project root is selected', 'no-root')
+      const requested = Array.isArray(args.paths) && args.paths.length > 0
+        ? args.paths.map(item => withinRoot(base, String(item)))
+        : []
+      let classes = Array.isArray(args.classes) ? args.classes.map(item => String(item)).filter(Boolean).slice(0, 40) : []
+      let selection = []
+      if (classes.length === 0) {
+        let files = requested
+        if (files.length === 0) {
+          const status = await gitStatus(base)
+          if (status.available && status.repo) files = (status.files || []).map(file => join(status.repo || base, file.rel))
+        }
+        const types = []
+        for (const file of files) {
+          try {
+            const symbols = await active.query.fileSymbols(file)
+            for (const type of symbols.types || []) types.push(type.fqn)
+          } catch { /* a deleted file has no symbols */ }
+        }
+        selection = types.length > 0 ? await active.query.testsFor({ types }) : []
+        classes = selection.map(row => row.name)
+      }
+      if (classes.length === 0) {
+        return { ok: true, classes: [], selection: [], text: 'No tests found for the given files (no test callers and no XTest class).' }
+      }
+      const moduleDir = typeof findModuleRoot === 'function'
+        ? await findModuleRoot(requested[0] || base)
+        : base
+      const result = await runTests({ cwd: moduleDir || base, classes, timeoutMs: args.timeoutMs })
+      const summary = result.summary || { tests: 0, failures: 0, errors: 0, skipped: 0 }
+      const lines = [
+        'tests: ' + classes.join(', '),
+        `ran: ${summary.tests || 0}  failures: ${summary.failures || 0}  errors: ${summary.errors || 0}  skipped: ${summary.skipped || 0}`,
+        'module: ' + relativeTo(root(), moduleDir || base),
+        result.timedOut ? 'timed out after ' + (args.timeoutMs || 900000) + ' ms' : 'exit: ' + result.code,
+      ]
+      if ((summary.failed || []).length > 0) {
+        lines.push('failed:')
+        for (const failure of summary.failed.slice(0, 10)) lines.push('  ' + clip(failure, 160))
+      }
+      if (!result.ok && !result.timedOut) {
+        const tail = String(result.output || '').trim().split('\n').slice(-6).join('\n')
+        if (tail) lines.push('', tail)
+      }
+      return {
+        ok: Boolean(result.ok),
+        classes,
+        selection,
+        summary,
+        exitCode: result.code ?? null,
+        timedOut: Boolean(result.timedOut),
+        command: result.command || '',
         text: lines.join('\n'),
       }
     },

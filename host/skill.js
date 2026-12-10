@@ -50,15 +50,18 @@ non-indexed ranges, non-Java files, and regex over many files.
 10. \`code_verify { paths? }\` — compile the affected Maven module with javac and
     report errors for the files you touched (defaults to working-tree changes).
     Run it after editing; it never writes into the workspace.
-11. \`code_audit { rules? }\` — deterministic findings: controller→mapper
+11. \`code_test { paths?, classes? }\` — select the tests that call the changed
+    types (or use the XTest name) and run them with Maven, reporting Surefire
+    totals and failing tests. Slow; run \`code_verify\` first.
+12. \`code_audit { rules? }\` — deterministic findings: controller→mapper
     layering, duplicate endpoint mappings, config keys never defined or never
     read, duplicate mapper statement ids, uncalled public service methods, and
     proxy failures (@Transactional/@Async private or self-invoked, non-public
     @Scheduled).
-12. \`code_review { paths?, verify? }\` — one-call review of the working tree:
+13. \`code_review { paths?, verify? }\` — one-call review of the working tree:
     touched symbols with caller counts, public signature / endpoint / config
     changes, javac verification and audit hits for the changed files.
-13. \`code_merge_check { branch? }\` — index the target branch in a throwaway
+14. \`code_merge_check { branch? }\` — index the target branch in a throwaway
     worktree and report call sites there that would break after the merge.
 
 ## Rules

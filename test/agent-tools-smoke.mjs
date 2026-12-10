@@ -72,7 +72,7 @@ async function main() {
     throw new Error('tool definitions are not exposed for the page bridge')
   }
 
-  const expected = ['code_status', 'code_sync', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_audit', 'code_review', 'code_merge_check', 'code_diff', 'code_context']
+  const expected = ['code_status', 'code_sync', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_test', 'code_audit', 'code_review', 'code_merge_check', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
   const call = async (name, args, exec = {}) => {

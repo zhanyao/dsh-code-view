@@ -2614,5 +2614,46 @@ export function createQuery({ store, log }) {
     return { stats: store.stats(), indexedAt: Number(store.getMeta('indexedAt') || 0) }
   }
 
-  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, searchDocs, flowOf, conventions, endpointImpact, springMappings, audit, parseMappings, searchAnnotations }
+  /**
+   * Tests that exercise the given types/members: callers under src/test from
+   * the call graph, plus the XTest/XTests naming convention.
+   */
+  async function testsFor({ types = [], members = [], limit = 20 }) {
+    const max = Math.max(1, Math.min(100, Number(limit) || 20))
+    const found = new Map()
+    const isTestPath = path => /[\\/]src[\\/]test[\\/]/.test(String(path || ''))
+    const add = row => { if (row && !found.has(row.fqn)) found.set(row.fqn, row) }
+    const callersQuery = db.prepare(`SELECT DISTINCT t.fqn AS fqn, t.name AS name, f.path AS path, 'call' AS via
+      FROM calls c JOIN owners o ON o.id = c.from_owner
+      JOIN types t ON t.fqn = o.fqn JOIN files f ON f.id = t.file_id
+      WHERE c.to_owner = ? LIMIT 40`)
+    const callerByMember = db.prepare(`SELECT DISTINCT t.fqn AS fqn, t.name AS name, f.path AS path, 'call' AS via
+      FROM calls c JOIN owners o ON o.id = c.from_owner
+      JOIN types t ON t.fqn = o.fqn JOIN files f ON f.id = t.file_id
+      WHERE c.to_owner = ? AND c.name = ? LIMIT 40`)
+    for (const type of types) {
+      const owner = ownerIdOf(type)
+      if (owner >= 0) {
+        for (const row of callersQuery.all(owner)) {
+          if (isTestPath(row.path)) add(row)
+        }
+      }
+      const simple = String(type).split('.').pop()
+      for (const suffix of ['Test', 'Tests', 'IT']) {
+        for (const row of statements.typesByName.all(simple + suffix)) {
+          add({ fqn: row.fqn, name: row.name, path: row.path, via: 'name' })
+        }
+      }
+    }
+    for (const member of members || []) {
+      const owner = ownerIdOf(member.type)
+      if (owner < 0) continue
+      for (const row of callerByMember.all(owner, member.name)) {
+        if (isTestPath(row.path)) add(row)
+      }
+    }
+    return [...found.values()].slice(0, max)
+  }
+
+  return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, testsFor, searchDocs, flowOf, conventions, endpointImpact, springMappings, audit, parseMappings, searchAnnotations }
 }

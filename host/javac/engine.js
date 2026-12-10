@@ -74,7 +74,7 @@ function isFile(path) {
   try { return statSync(path).isFile() } catch { return false }
 }
 
-function pickMvn() {
+export function pickMvn() {
   const configured = [process.env.DSH_CODE_VIEW_MVN, process.env.MAVEN_HOME, process.env.M2_HOME]
   for (const value of configured) {
     if (!value) continue
