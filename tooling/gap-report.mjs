@@ -49,6 +49,18 @@ const db = store.db
 const query = createQuery({ store, log: () => {} })
 const out = []
 
+/** Simple names that some class implements — one pass instead of a LIKE query per interface. */
+function implementedNamesSet() {
+  const set = new Set()
+  for (const row of db.prepare('SELECT implements FROM types').all()) {
+    for (const part of String(row.implements || '').split(',')) {
+      const name = part.trim()
+      if (name) set.add(name)
+    }
+  }
+  return set
+}
+
 /** 1. call graph: unresolved edges, Lombok accessors, interface targets, dynamic SQL. */
 function callGraph() {
   const calls = Number(db.prepare('SELECT COUNT(*) AS n FROM calls').get().n)
@@ -73,13 +85,15 @@ function callGraph() {
   const interfaceCalls = Number(db.prepare(`SELECT COUNT(*) AS n FROM calls c JOIN owners o ON o.id = c.to_owner
     JOIN types t ON t.fqn = o.fqn WHERE t.kind = 'interface'`).get().n)
   const interfaces = db.prepare("SELECT fqn, name FROM types WHERE kind = 'interface'").all()
-  const implemented = interfaces.filter(row => db.prepare("SELECT 1 FROM types WHERE ',' || implements || ',' LIKE ? LIMIT 1").get('%,' + row.name + ',%'))
+  const implementedNames = implementedNamesSet()
+  const implemented = interfaces.filter(row => implementedNames.has(row.name))
 
-  // Dynamic SQL and BaseMapper calls without a table.
-  const mapperCalls = db.prepare(`SELECT o.fqn AS fqn, c.name AS name, f.path AS path FROM calls c
+  // Mapper calls without a table: load the reference set once, then filter.
+  const tableRefs = new Set(db.prepare('SELECT namespace, statement FROM table_refs').all().map(row => row.namespace + '#' + row.statement))
+  const mapperRows = db.prepare(`SELECT o.fqn AS fqn, c.name AS name, f.path AS path FROM calls c
     JOIN owners o ON o.id = c.to_owner JOIN files f ON f.id = c.file_id
-    WHERE EXISTS (SELECT 1 FROM mappers m WHERE m.namespace = o.fqn)
-      AND NOT EXISTS (SELECT 1 FROM table_refs t WHERE t.namespace = o.fqn AND t.statement = c.name) LIMIT 20000`).all()
+    WHERE o.fqn IN (SELECT namespace FROM mappers)`).all()
+  const mapperCalls = mapperRows.filter(row => !tableRefs.has(row.fqn + '#' + row.name))
   const tableNameAnnotations = Number(db.prepare("SELECT COUNT(*) AS n FROM annotations WHERE name = 'TableName'").get().n)
   let xmlFiles = 0
   let xmlWithDynamicTable = 0
@@ -98,15 +112,48 @@ function callGraph() {
   }
 }
 
+/** 4b. take a real class -> interface call and check the flow reaches the implementation. */
+async function flowExpansionSample() {
+  const rows = db.prepare(`SELECT fo.fqn AS from_type, c.from_member AS from_member, o.fqn AS to_type, c.name AS name
+    FROM calls c JOIN owners fo ON fo.id = c.from_owner JOIN owners o ON o.id = c.to_owner
+    JOIN types ft ON ft.fqn = fo.fqn
+    WHERE ft.kind = 'class'
+      AND EXISTS (SELECT 1 FROM types t WHERE t.fqn = o.fqn AND t.kind = 'interface'
+        AND EXISTS (SELECT 1 FROM types impl WHERE ',' || impl.implements || ',' LIKE '%,' || t.name || ',%'))
+    LIMIT 40`).all()
+  for (const row of rows) {
+    // Depth 2 is enough to see one hop; keep the sample cheap on hub methods.
+    const flow = await query.flowOf({ type: row.from_type, member: row.from_member, depth: 2, breadth: 4 })
+    const nodes = []
+    const walk = node => { for (const child of node.children || []) { nodes.push(child); walk(child) } }
+    walk(flow.root)
+    const implNodes = nodes.filter(node => node.impl)
+    if (implNodes.length === 0) continue
+    return {
+      from: row.from_type,
+      member: row.from_member,
+      target: row.to_type,
+      nodes: nodes.length,
+      implNodes: implNodes.map(node => node.type.split('.').pop() + '#' + node.member).slice(0, 4),
+    }
+  }
+  return null
+}
+
 /** 4. what each fix would recover, estimated from the same index (no reindex). */
 function fixPreview(callGraph) {
-  const interfaceCallsWithImpl = Number(db.prepare(`SELECT COUNT(*) AS n FROM calls c
-    JOIN owners o ON o.id = c.to_owner JOIN types t ON t.fqn = o.fqn
-    WHERE t.kind = 'interface' AND EXISTS (
-      SELECT 1 FROM types s WHERE ',' || s.implements || ',' LIKE '%,' || t.name || ',%')`).get().n)
-  const testClasses = Number(db.prepare("SELECT COUNT(*) AS n FROM types WHERE name GLOB '*Test'").get().n)
-  const matchedTests = Number(db.prepare(`SELECT COUNT(*) AS n FROM types t WHERE t.name GLOB '*Test'
-    AND EXISTS (SELECT 1 FROM types p WHERE p.name = substr(t.name, 1, length(t.name) - 4))`).get().n)
+  const implementedNames = implementedNamesSet()
+  const interfaceFqns = db.prepare("SELECT fqn, name FROM types WHERE kind = 'interface'").all()
+    .filter(row => implementedNames.has(row.name))
+    .map(row => row.fqn)
+  const interfaceCallsWithImpl = interfaceFqns.length > 0
+    ? Number(db.prepare(`SELECT COUNT(*) AS n FROM calls c JOIN owners o ON o.id = c.to_owner
+        WHERE o.fqn IN (${interfaceFqns.map(() => '?').join(',')})`).get(...interfaceFqns).n)
+    : 0
+  const typeNames = new Set(db.prepare('SELECT name FROM types').all().map(row => row.name))
+  const testNames = [...typeNames].filter(name => name.endsWith('Test'))
+  const testClasses = testNames.length
+  const matchedTests = testNames.filter(name => typeNames.has(name.slice(0, -4))).length
 
   // BaseMapper<Entity> + @TableName: today the parser drops generic arguments,
   // so the entity behind a mapper cannot be recovered without a schema change.
@@ -115,11 +162,11 @@ function fixPreview(callGraph) {
     annotatedEntities.set(String(row.owner_type).split('.').pop(), row.owner_type)
   }
   const baseMappers = db.prepare("SELECT fqn, extends FROM types WHERE extends LIKE '%BaseMapper%'").all()
-  let baseMapperCalls = 0
-  for (const mapper of baseMappers) {
-    const owner = db.prepare('SELECT id FROM owners WHERE fqn = ?').get(mapper.fqn)
-    if (owner) baseMapperCalls += Number(db.prepare('SELECT COUNT(*) AS n FROM calls WHERE to_owner = ?').get(owner.id).n)
-  }
+  const baseMapperFqns = baseMappers.map(mapper => mapper.fqn)
+  const baseMapperCalls = baseMapperFqns.length > 0
+    ? Number(db.prepare(`SELECT COUNT(*) AS n FROM calls c JOIN owners o ON o.id = c.to_owner
+        WHERE o.fqn IN (${baseMapperFqns.map(() => '?').join(',')})`).get(...baseMapperFqns).n)
+    : 0
   const genericArgsStored = baseMappers.filter(mapper => /BaseMapper\s*</.test(String(mapper.extends || ''))).length
 
   return {
@@ -139,8 +186,9 @@ function fixPreview(callGraph) {
 /** 2. verification closure: compile runs, tests do not. */
 async function verifyClosure() {
   const testFiles = Number(db.prepare("SELECT COUNT(*) AS n FROM files WHERE instr(path, 'src\\test') > 0 OR instr(path, 'src/test') > 0").get().n)
+  if (!args.includes('--verify')) return { testFiles, verify: { skipped: 'pass --verify to compile one file (cold Maven classpath can take minutes)' } }
   const sample = db.prepare("SELECT f.path AS path FROM files f WHERE f.path LIKE '%.java' ORDER BY LENGTH(f.path) LIMIT 1").get()
-  const javac = createJavacService({ dir: pluginRoot, indexDir: join(tmpdir(), 'dsh-code-view-gap-engine'), log: () => {} })
+  const javac = createJavacService({ dir: pluginRoot, indexDir: join(homedir(), '.dsh', 'code-view', 'gap-engine'), log: () => {} })
   const tools = new Map()
   registerAgentTools({
     ctx: { tools: { register: definition => { tools.set(definition.name, definition); return () => tools.delete(definition.name) } } },
@@ -202,15 +250,28 @@ function routing() {
   }
 }
 
+const timings = {}
+const mark = (label, started) => { timings[label] = Date.now() - started }
+let section = Date.now()
+const callGraphReport = callGraph()
+mark('callGraph', section); section = Date.now()
+const verification = await verifyClosure()
+mark('verification', section); section = Date.now()
+const routingReport = routing()
+mark('routing', section); section = Date.now()
 const report = {
   root,
   indexDir,
   stats: store.stats(),
-  callGraph: callGraph(),
-  verification: await verifyClosure(),
-  routing: routing(),
+  callGraph: callGraphReport,
+  verification,
+  routing: routingReport,
 }
 report.preview = fixPreview(report.callGraph)
+mark('preview', section); section = Date.now()
+report.flowSample = await flowExpansionSample()
+mark('flowSample', section)
+if (args.includes('--timing')) console.error('timings', JSON.stringify(timings))
 
 if (json) {
   console.log(JSON.stringify(report, null, 2))
@@ -232,10 +293,12 @@ if (json) {
   out.push('## 2. verification closure')
   out.push(`- test source files in the index: ${report.verification.testFiles}`)
   const verify = report.verification.verify
-  out.push(verify && !verify.error
-    ? `- code_verify on one file: ${verify.ms} ms, ok=${verify.ok}, errors=${verify.errors}, warnings=${verify.warnings}, otherErrors=${verify.otherErrors}, mentions tests: ${verify.hasTestsField}`
-      + `\n    ${verify.text}`
-    : `- code_verify: ${verify ? verify.error : 'no sample file'}`)
+  out.push(verify && verify.skipped
+    ? `- code_verify: ${verify.skipped}`
+    : verify && !verify.error
+      ? `- code_verify on one file: ${verify.ms} ms, ok=${verify.ok}, errors=${verify.errors}, warnings=${verify.warnings}, otherErrors=${verify.otherErrors}, mentions tests: ${verify.hasTestsField}`
+        + `\n    ${verify.text}`
+      : `- code_verify: ${verify ? verify.error : 'no sample file'}`)
   out.push('')
   out.push('## 3. tool routing')
   out.push(`- tools: ${report.routing.tools}; system prompt: ${report.routing.promptChars} chars; skill: ${report.routing.skillChars} chars (installed: ${report.routing.skillInstalled})`)
@@ -247,6 +310,12 @@ if (json) {
   out.push(`- interface -> implementation expansion would cover ${report.preview.interfaceCallsWithImpl} of ${g.interfaces.calls} interface calls (${report.preview.interfaceShare}%)`)
   out.push(`- BaseMapper mappers: ${report.preview.baseMappers} with ${report.preview.baseMapperCalls} call(s); generic arguments stored by the parser: ${report.preview.genericArgsStored} (entity -> @TableName entities: ${report.preview.tableNameEntities}), so entity/table mapping needs a parser change first`)
   out.push(`- test selection: ${report.preview.testClasses} test classes, ${report.preview.matchedTests} match a production class by name (X -> XTest)`)
+  if (report.flowSample) {
+    const sample = report.flowSample
+    out.push(`- flow sample ${sample.from.split('.').pop()}.${sample.member}: ${sample.nodes} node(s), implementation nodes: ${sample.implNodes.length ? sample.implNodes.join(', ') : 'none'}`)
+  } else {
+    out.push('- flow sample: no interface call with a concrete flow found')
+  }
   console.log(out.join('\n'))
 }
 

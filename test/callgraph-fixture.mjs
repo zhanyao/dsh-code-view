@@ -113,6 +113,25 @@ check('fileSymbols should carry member annotations', ((txSymbols.types || [])[0]
 const txOutline = await query.outline({ path: txPath })
 check('outline should carry member annotations', ((txOutline.types || [])[0] || { children: [] }).children.some(child => child.name === 'tick' && (child.annotations || []).includes('Scheduled')))
 
+// Interface -> implementation: a call through the interface must reach the
+// implementation, and the implementation's callers include interface callers.
+const implPay = await query.resolveSymbolRef('com.example.service.PaymentImpl#pay')
+const clientCheckout = await query.resolveSymbolRef('com.example.service.PaymentClient#checkout')
+check('fixture should resolve PaymentImpl.pay and PaymentClient.checkout', Boolean(implPay && clientCheckout))
+if (implPay && clientCheckout) {
+  const callers = await query.callersOf({ path: implPay.path, line: implPay.line, column: 1 })
+  const viaInterface = callers.locations.find(row => row.name === 'checkout')
+  check('callers of the implementation should include the interface caller, got ' + JSON.stringify(callers.locations.map(l => l.name)), Boolean(viaInterface))
+  check('the interface caller should be marked with the interface fqn, got ' + JSON.stringify(viaInterface), Boolean(viaInterface && viaInterface.viaInterface === 'com.example.service.Payment'))
+
+  const impact = await query.impactOf({ type: 'com.example.service.PaymentImpl', member: 'pay', depth: 2 })
+  check('impact of the implementation should include the interface caller, got ' + JSON.stringify(impact.levels.flat().map(n => n.member)), impact.levels.flat().some(node => node.member === 'checkout'))
+
+  const flow = await query.flowOf({ type: 'com.example.service.PaymentClient', member: 'checkout', depth: 3, breadth: 3 })
+  const flowTypes = (flow.root.children || []).map(node => node.type)
+  check('flow should expand the interface call to the implementation, got ' + JSON.stringify(flowTypes), flowTypes.includes('com.example.service.PaymentImpl'))
+}
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

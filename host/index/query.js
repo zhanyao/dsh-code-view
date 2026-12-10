@@ -1479,6 +1479,7 @@ export function createQuery({ store, log }) {
 
   const CALL_CACHE = new Map()
   const ownerIdCache = new Map()
+  const implCache = new Map()
 
   function ownerIdOf(fqn) {
     if (!fqn) return -1
@@ -1491,19 +1492,78 @@ export function createQuery({ store, log }) {
     return id
   }
 
+  /** Classes that implement (or extend) an indexed interface. */
+  function implementationsOf(typeRow) {
+    if (!typeRow || typeRow.kind !== 'interface') return []
+    const cached = implCache.get(typeRow.fqn)
+    if (cached) return cached
+    const name = typeRow.name
+    const result = []
+    for (const row of statements.subtypes.all('%' + name + '%', '%' + name + '%')) {
+      if (row.fqn === typeRow.fqn) continue
+      const implemented = String(row.implements || '').split(',').map(lastSegment)
+      const extended = String(row.extends || '').split(',').map(lastSegment)
+      if (!implemented.includes(name) && !extended.includes(name)) continue
+      result.push(row)
+    }
+    implCache.set(typeRow.fqn, result)
+    return result
+  }
+
+  /** Interfaces a class implements that declare the same method (impact alias). */
+  function interfaceAliases(type, member) {
+    const row = statements.typeByFqn.all(type)[0]
+    if (!row) return []
+    const aliases = []
+    for (const raw of String(row.implements || '').split(',')) {
+      const name = lastSegment(raw)
+      if (!name) continue
+      for (const candidate of statements.typesByName.all(name).slice(0, 3)) {
+        if (candidate.kind !== 'interface') continue
+        if (statements.memberOfType.all(candidate.fqn, member).length === 0) continue
+        aliases.push(candidate.fqn)
+        break
+      }
+    }
+    return aliases.slice(0, 3)
+  }
+
   function callTargets(call) {
     const cacheKey = String(call.to_type || '') + '|' + String(call.to_simple || '') + '|' + call.name
     if (CALL_CACHE.has(cacheKey)) return CALL_CACHE.get(cacheKey)
     const results = []
     const seenTypes = new Set()
-    const collect = (type) => {
+    const collect = (type, isInterface) => {
       if (!type || seenTypes.has(type)) return
       seenTypes.add(type)
       for (const row of memberRowsOf(type, call.name)) {
-        results.push({ type, member: call.name, path: row.path, line: row.line, arity: row.arity })
+        results.push({ type, member: call.name, path: row.path, line: row.line, arity: row.arity, interface: Boolean(isInterface) })
       }
     }
-    if (call.to_type) collect(call.to_type)
+    if (call.to_type) {
+      const row = statements.typeByFqn.all(call.to_type)[0]
+      collect(call.to_type, row && row.kind === 'interface')
+    }
+    // A call through an interface is an edge to every implementation: without
+    // this the chain stops at the interface and the concrete method never shows.
+    if (call.to_type) {
+      const row = statements.typeByFqn.all(call.to_type)[0]
+      if (row && row.kind === 'interface' && results.length > 0) {
+        for (const impl of implementationsOf(row).slice(0, 3)) {
+          for (const target of memberRowsOf(impl.fqn, call.name)) {
+            if (results.some(item => item.type === impl.fqn && item.member === call.name)) continue
+            results.push({
+              type: impl.fqn,
+              member: call.name,
+              path: target.path,
+              line: target.line,
+              arity: target.arity,
+              impl: true,
+            })
+          }
+        }
+      }
+    }
     if (results.length === 0 && call.name && call.to_type) {
       // MyBatis-Plus `BaseMapper.insert(...)` (and any XML-only statement) has no
       // Java declaration; the mapper XML gives us the target location instead,
@@ -1639,15 +1699,23 @@ export function createQuery({ store, log }) {
       : statements.callsToType.all(ownerIdOf(type))
     const locations = []
     const seen = new Set()
-    for (const row of rows) {
-      if (locations.length >= max) break
+    const push = (row, viaInterface) => {
+      if (locations.length >= max) return
       const key = row.from_type + '#' + row.from_member + ':' + row.line
-      if (seen.has(key)) continue
+      if (seen.has(key)) return
       seen.add(key)
       locations.push({
         path: row.path, line: row.line, col: row.col || 1, name: row.from_member,
-        kind: 'caller', container: row.from_type,
+        kind: 'caller', container: row.from_type, viaInterface: viaInterface || null,
       })
+    }
+    for (const row of rows) push(row, '')
+    // Callers that go through the interface are callers of this implementation.
+    if (member) {
+      for (const alias of interfaceAliases(type, member)) {
+        if (locations.length >= max) break
+        for (const row of statements.callsTo.all(ownerIdOf(alias), member)) push(row, alias)
+      }
     }
     return { symbol, type, member, locations }
   }
@@ -1691,9 +1759,20 @@ export function createQuery({ store, log }) {
     for (let level = 0; level < depthLimit && frontier.length > 0; level += 1) {
       const next = []
       for (const node of frontier) {
-        const rows = node.member
+        let rows = node.member
           ? statements.callsTo.all(ownerIdOf(node.type), node.member)
           : statements.callsToType.all(ownerIdOf(node.type))
+        // A change to an implementation method also affects whoever calls it
+        // through the interface.
+        if (node.member) {
+          const aliasRows = []
+          for (const alias of interfaceAliases(node.type, node.member)) {
+            for (const row of statements.callsTo.all(ownerIdOf(alias), node.member)) {
+              aliasRows.push({ ...row, viaInterface: alias })
+            }
+          }
+          if (aliasRows.length > 0) rows = rows.concat(aliasRows)
+        }
         const local = new Set()
         for (const row of rows) {
           const key = nodeKey(row.from_type, row.from_member)
@@ -1710,6 +1789,7 @@ export function createQuery({ store, log }) {
             line: declaration ? declaration.line : row.line,
             site: { path: row.path, line: row.line, col: row.col },
             level: level + 1,
+            viaInterface: row.viaInterface || null,
           })
         }
         if (truncated) break
@@ -1902,7 +1982,14 @@ export function createQuery({ store, log }) {
         }
       }
       candidates.sort((a, b) => a.priority - b.priority)
-      for (const candidate of candidates.slice(0, fanout)) {
+      // When an interface call has implementations, show the concrete method
+      // instead of the interface: the chain should read Controller -> Service ->
+      // Repository, not stop at the declaration.
+      const preferImpl = candidates.some(candidate => candidate.target.impl)
+      const visible = preferImpl
+        ? candidates.filter(candidate => !(candidate.target.interface && !candidate.target.impl))
+        : candidates
+      for (const candidate of visible.slice(0, fanout)) {
         const { target, refs } = candidate
         if (count >= limit) { truncated = true; node.truncated = true; break }
         const child = {
@@ -1913,6 +2000,7 @@ export function createQuery({ store, log }) {
           level: level + 1,
           children: [],
         }
+        if (target.impl) child.impl = true
         if (refs.length > 0) {
           child.tables = [...new Set(refs.map(row => row.table_name))]
           for (const table of child.tables) tables.add(table)
