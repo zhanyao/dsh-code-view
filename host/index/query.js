@@ -1510,6 +1510,20 @@ export function createQuery({ store, log }) {
     if (direct.length > 0) {
       return direct.map(row => ({ path: row.path, line: row.line, arity: row.arity, kind: row.kind }))
     }
+    const row = statements.typeByFqn.all(type)[0]
+    if (!row) return []
+    // A declared member anywhere in the chain wins over a generated accessor:
+    // an entity may override a getter while a same-named field still exists.
+    const results = []
+    for (const raw of [...String(row.extends || '').split(','), ...String(row.implements || '').split(',')]) {
+      const parent = lastSegment(raw)
+      if (!parent) continue
+      for (const candidate of statements.typesByName.all(parent).slice(0, 2)) {
+        results.push(...memberRowsOf(candidate.fqn, name, seen, depth + 1))
+      }
+    }
+    if (results.length > 0) return results
+    // No declaration anywhere: a Lombok-generated accessor, resolved to its field.
     const field = accessorFieldOf(type, name)
     if (field) {
       return [{
@@ -1522,17 +1536,7 @@ export function createQuery({ store, log }) {
         fieldOwner: field.owner,
       }]
     }
-    const row = statements.typeByFqn.all(type)[0]
-    if (!row) return []
-    const results = []
-    for (const raw of [...String(row.extends || '').split(','), ...String(row.implements || '').split(',')]) {
-      const parent = lastSegment(raw)
-      if (!parent) continue
-      for (const candidate of statements.typesByName.all(parent).slice(0, 2)) {
-        results.push(...memberRowsOf(candidate.fqn, name, seen, depth + 1))
-      }
-    }
-    return results
+    return []
   }
 
   const CALL_CACHE = new Map()
