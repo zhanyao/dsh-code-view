@@ -28,7 +28,7 @@ non-indexed ranges, non-Java files, and regex over many files.
 1. \`code_status\` — confirm the root and that the index is ready.
    \`code_conventions\` — read the project's own style (suffixes, response
    wrapper, layers, exceptions) before writing new code.
-   \`code_sync\` — after editing files, update the index (git-driven; no watching).
+   \`code_sync\` — after editing files, update the index (git-driven; a non-git project falls back to one incremental scan; no watching).
 2. \`code_search { query, kind }\` — find symbols, files, endpoints, mappers,
    annotations (\`kind: "annotation"\`) or documentation text
    (\`kind: "concept"\`, Chinese included).

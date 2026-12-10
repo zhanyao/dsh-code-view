@@ -7,7 +7,7 @@ export const CODE_VIEW_PROMPT = `## Code reading (dsh-code-view)
 This workspace is indexed by the dsh-code-view plugin. Follow this routing:
 
 - At the start of any Java task, call \`code_status\` once. If it reports no root or the index is building, continue with normal tools.
-- The index is not watched. After editing files (especially outside the code tools), call \`code_sync\` before \`code_read\`/\`code_search\`: with no paths it re-indexes the git working-tree changes, with \`paths\` exactly those files.
+- The index is not watched. After editing files (especially outside the code tools), call \`code_sync\` before \`code_read\`/\`code_search\`: with no paths it re-indexes the git working-tree changes (a non-git project falls back to one incremental scan), with \`paths\` exactly those files.
 - Before writing Java in a module you have not touched yet, call \`code_conventions\` and match its response wrapper, suffixes and layering.
 - For Java symbols, use \`code_search\` → \`code_outline\` → \`code_read\` instead of starting with grep/rg. \`code_search { kind: "concept" }\` matches documentation text, including Chinese comments.
 - For a method's context or call chain, use \`code_context\`; for definitions, references, implementations, callers/callees and type hierarchy, use \`code_nav\`.

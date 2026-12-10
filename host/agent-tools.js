@@ -267,7 +267,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_sync', {
     name: 'code_sync',
-    description: 'Update the index after files changed on disk, without watching the tree. With no arguments it asks git which files changed and re-indexes only those; pass paths to sync exactly the files you edited. Java files are re-parsed individually, XML/config changes trigger one incremental scan. Prefer this over refresh:true after edits.',
+    description: 'Update the index after files changed on disk, without watching the tree. With no arguments it asks git which files changed and re-indexes only those; a project that is not a git repository falls back to one incremental scan. Pass paths to sync exactly the files you edited. Java files are re-parsed individually, XML/config changes trigger one incremental scan. Prefer this over refresh:true after edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -308,8 +308,25 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
           }
         }
         const status = await gitStatus(base)
-        if (!status.available) {
-          return { ok: false, reason: 'not-a-repository', text: 'Not a git repository: pass paths explicitly, or use scan:true for one incremental scan.' }
+        // gitStatus reports {available:true, repo:null} for a directory that is
+        // not a repository, so both cases mean "ask git failed" — not "no changes".
+        const gitUsable = status.available && status.repo
+        if (!gitUsable) {
+          // Non-git projects (or a missing git binary) still get an update: one
+          // incremental scan finds changed files by size/mtime and skips the rest.
+          await builder.run({})
+          const state = builder.status()
+          const reason = status.available ? 'not a git repository' : 'git is not installed'
+          return {
+            ok: true,
+            source: 'scan',
+            fallback: true,
+            reason,
+            parsed: state.parsed || 0,
+            removed: state.removed || 0,
+            index: state,
+            text: `${reason} — ran one incremental scan instead: ${state.parsed || 0} parsed, ${state.removed || 0} removed`,
+          }
         }
         files = (status.files || []).map(file => join(status.repo || base, file.rel))
         source = 'git'
