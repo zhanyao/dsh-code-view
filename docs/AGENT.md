@@ -13,6 +13,7 @@
 | 工具 | 用途 | 返回 |
 |---|---|---|
 | `code_status` | 查看根目录 / 索引状态 / 工具指标 | 根目录、索引状态、统计 |
+| `code_sync` | 按需更新索引（不监听文件） | 重建了哪些文件、索引状态 |
 | `code_conventions` | 归纳项目约定：类型后缀、方法前缀、响应包装、分层、异常、测试占比 | 带计数的统计摘要 |
 | `code_search` | 查找符号、文件、Spring 接口、Mapper statement、注解、文档文本（`kind: "concept"`） | 位置 + 少量元数据 |
 | `code_outline` | 查看文件的类型/方法/字段（带注解） | 带行号的骨架 |
@@ -98,6 +99,17 @@ code_diff {}
 code_diff { path: ".../OrderService.java" }
 code_verify { paths: [".../OrderService.java"] }
 ```
+
+### 索引更新（不监听文件）
+
+宿主不挂 `fs.watch`：大仓库上递归监听会为构建输出和编辑器临时文件产生大量唤醒与句柄开销。索引按需更新：
+
+- `code_sync { paths? }`：只重建指定文件；不给路径时问 `git status` 哪些文件变了，只重建这些
+- `code_sync { scan: true }`：整树增量扫描（stat 所有文件，只重解析变化的）
+- 页面「更多操作 → 刷新索引」、`code_status { refresh: true }` 等价于整树扫描
+- 单文件重建会同时刷新该文件的符号、调用边与文档索引；删除文件会移除其行
+
+写文件后（尤其是通过 shell 或编辑器改的），先 `code_sync` 再 `code_read` / `code_search`，否则可能读到旧索引。
 
 ### 索引文档
 
@@ -191,6 +203,7 @@ navigation, while keeping exact line reads available.
 | Tool | Use it for | Returns |
 |---|---|---|
 | `code_status` | Check root / index readiness / tool metrics | Root, index state, counts |
+| `code_sync` | Update the index on demand (no file watching) | Which files were rebuilt, index state |
 | `code_conventions` | Distil project conventions: suffixes, prefixes, response wrapper, layers, exceptions, test ratio | Counted summary |
 | `code_search` | Find symbols, files, Spring endpoints, mapper statements, annotations or documentation text (`kind: "concept"`) | Locations + small metadata |
 | `code_outline` | See a file's types/methods/fields (annotations included) | Skeleton with line numbers |
@@ -276,6 +289,17 @@ code_diff {}
 code_diff { path: ".../OrderService.java" }
 code_verify { paths: [".../OrderService.java"] }
 ```
+
+### Index updates (no file watching)
+
+The host does not mount `fs.watch`: on a large repository a recursive watch wakes up for build output and editor temp files and holds handles for no benefit. The index is updated on demand:
+
+- `code_sync { paths? }`: rebuild only the given files; with no paths it asks `git status` what changed and rebuilds exactly those
+- `code_sync { scan: true }`: one incremental scan of the whole root (stats every file, re-parses changed ones)
+- **More actions → Refresh index** and `code_status { refresh: true }` are the same whole-tree scan
+- A single-file rebuild refreshes that file's symbols, call edges and doc index; deleting a file drops its rows
+
+After writing files (especially from a shell or an editor), call `code_sync` before `code_read` / `code_search`, or you may read a stale index.
 
 ### Index documents
 

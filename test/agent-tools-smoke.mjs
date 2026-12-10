@@ -57,13 +57,22 @@ async function main() {
   const query = createQuery({ store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, log: () => {} })
   const tools = new Map()
   const ctx = { tools: { register: definition => { tools.set(definition.name, definition); return () => tools.delete(definition.name) } } }
-  const session = { query, store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) }, builder: { status: () => ({ state: 'ready' }) } }
+  const syncedPaths = []
+  const session = {
+    query,
+    store: { db, stats: () => ({ files: 0, types: 0, members: 0 }) },
+    builder: {
+      status: () => ({ state: 'ready' }),
+      reindexFile: async file => { syncedPaths.push(file); return { ok: true, parsed: true } },
+      run: async () => ({}),
+    },
+  }
   const disposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot: async () => session, getRoots: () => [ROOT], log: () => {} })
   if (!disposers.definitions || typeof disposers.definitions.get !== 'function') {
     throw new Error('tool definitions are not exposed for the page bridge')
   }
 
-  const expected = ['code_status', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_audit', 'code_review', 'code_merge_check', 'code_diff', 'code_context']
+  const expected = ['code_status', 'code_sync', 'code_conventions', 'code_search', 'code_outline', 'code_read', 'code_nav', 'code_path', 'code_flow', 'code_impact', 'code_verify', 'code_audit', 'code_review', 'code_merge_check', 'code_diff', 'code_context']
   for (const name of expected) if (!tools.has(name)) throw new Error('missing tool ' + name)
 
   const call = async (name, args, exec = {}) => {
@@ -77,6 +86,12 @@ async function main() {
   const status = await call('code_status', {}, { agent: { session: { header: { cwd: ROOT } } } })
   if (!status.ok) throw new Error('status not ready')
   if (!String(status.text).includes('workspace:')) throw new Error('status did not report session workspace')
+
+  // code_sync with explicit paths must hand exactly those files to the builder.
+  const syncTarget = join(ROOT, 'src', 'main', 'java', 'SyncProbe.java')
+  const sync = await call('code_sync', { paths: [syncTarget] })
+  if (!sync.ok) throw new Error('code_sync failed: ' + sync.text)
+  if (!syncedPaths.includes(syncTarget)) throw new Error('code_sync did not re-index the requested file')
 
   // Pick a symbol from the index instead of naming project classes in the repo.
   const seed = db.prepare('SELECT name FROM types ORDER BY id LIMIT 1').get()

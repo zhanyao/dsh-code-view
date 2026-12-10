@@ -250,15 +250,112 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       }
       const index = active.builder && typeof active.builder.status === 'function' ? active.builder.status() : {}
       const stats = active.store && typeof active.store.stats === 'function' ? active.store.stats() : {}
+      let scannedAt = 0
+      try { scannedAt = Number(active.store && active.store.getMeta ? active.store.getMeta('scanAt') || 0 : 0) } catch { /* optional */ }
       const text = [
         'root: ' + root(),
         'workspace: ' + (sessionCwd(exec) || ''),
         'index: ' + (index.state || 'unknown') + ' ' + (index.done || 0) + '/' + (index.total || 0),
         'files: ' + (stats.files || 0) + '  types: ' + (stats.types || 0) + '  members: ' + (stats.members || 0),
         'metrics: ' + metrics.calls + ' calls, ' + metrics.errors + ' errors, ' + Math.round(metrics.ms / Math.max(1, metrics.calls)) + ' ms avg',
+        scannedAt ? 'last scan: ' + new Date(scannedAt).toISOString() : '',
         refreshed ? 'refreshed: yes (incremental)' : '',
       ].filter(Boolean).join('\n')
-      return { ok: true, root: root(), index, stats, metrics, refreshed, text }
+      return { ok: true, root: root(), index, stats, metrics, refreshed, scannedAt, text }
+    },
+  })
+
+  register('code_sync', {
+    name: 'code_sync',
+    description: 'Update the index after files changed on disk, without watching the tree. With no arguments it asks git which files changed and re-indexes only those; pass paths to sync exactly the files you edited. Java files are re-parsed individually, XML/config changes trigger one incremental scan. Prefer this over refresh:true after edits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', items: { type: 'string' }, description: 'Files to re-index; defaults to the git working-tree changes' },
+        scan: { type: 'boolean', description: 'Force one incremental scan of the whole root (stats every file, re-parses changed ones); defaults to false' },
+      },
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = sessionCwd(exec) || root()
+      if (!base) fail('no project root is selected', 'no-root')
+      const builder = active.builder
+      if (!builder || typeof builder.reindexFile !== 'function') {
+        return { ok: false, reason: 'no-index', text: 'The code index is not ready.' }
+      }
+
+      const requested = Array.isArray(args.paths) && args.paths.length > 0
+        ? args.paths.map(item => withinRoot(base, String(item)))
+        : []
+      let files = requested
+      let source = 'paths'
+
+      if (files.length === 0) {
+        if (args.scan) {
+          await builder.run({})
+          const state = builder.status()
+          return {
+            ok: true,
+            source: 'scan',
+            parsed: state.parsed || 0,
+            removed: state.removed || 0,
+            index: state,
+            text: `incremental scan: ${state.parsed || 0} parsed, ${state.removed || 0} removed`,
+          }
+        }
+        const status = await gitStatus(base)
+        if (!status.available) {
+          return { ok: false, reason: 'not-a-repository', text: 'Not a git repository: pass paths explicitly, or use scan:true for one incremental scan.' }
+        }
+        files = (status.files || []).map(file => join(status.repo || base, file.rel))
+        source = 'git'
+        if (files.length === 0) {
+          return { ok: true, source, files: 0, parsed: 0, removed: 0, scanned: false, synced: [], index: builder.status(), text: 'Nothing to sync: the working tree has no changes.' }
+        }
+      }
+
+      // A huge change set (branch switch, formatter run) is cheaper as one scan
+      // than as hundreds of single-file transactions.
+      if (files.length > 120) {
+        await builder.run({})
+        const state = builder.status()
+        return {
+          ok: true,
+          source: source + '-batch',
+          files: files.length,
+          parsed: state.parsed || 0,
+          removed: state.removed || 0,
+          scanned: true,
+          index: state,
+          text: `${files.length} changed file(s): one incremental scan instead of per-file writes (${state.parsed || 0} parsed, ${state.removed || 0} removed)`,
+        }
+      }
+
+      const java = files.filter(file => /\.java$/i.test(file))
+      const others = files.filter(file => !/\.java$/i.test(file))
+      const synced = []
+      for (const file of java) {
+        const result = await builder.reindexFile(file)
+        synced.push({ path: relativeTo(base, file), ...result })
+      }
+      let scanned = false
+      if (others.length > 0) {
+        await builder.run({})
+        scanned = true
+      }
+
+      const parsed = synced.filter(item => item.ok && item.parsed).length
+      const removed = synced.filter(item => item.ok && item.removed).length
+      const failed = synced.filter(item => !item.ok)
+      const index = builder.status()
+      const lines = [`sync (${source}): ${files.length} candidate(s), ${parsed} re-parsed, ${removed} removed` + (scanned ? ', one incremental scan for XML/config' : '')]
+      for (const item of synced.filter(entry => entry.ok).slice(0, 20)) lines.push(`  ${item.path}${item.removed ? ' (removed)' : ''}`)
+      for (const item of failed.slice(0, 5)) lines.push(`  skipped ${item.path}: ${item.reason}`)
+      return { ok: failed.length === 0, source, files: files.length, parsed, removed, scanned, synced: synced.slice(0, 50), index, text: lines.join('\n') }
     },
   })
 

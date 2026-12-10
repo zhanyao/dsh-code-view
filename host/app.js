@@ -302,10 +302,10 @@ function pluginVersionOf(dir) {
 /**
  * Create the index session for one root list (null when there is no root).
  *
- * The index is refreshed explicitly (open, "refresh index", code_status
- * {refresh:true}, or tooling/index.mjs), not by watching the tree: a recursive
- * fs.watch on a large repository costs handles and wakeups for every build
- * output and editor temp file.
+ * The index is refreshed explicitly (open, "refresh index", `code_sync`,
+ * `code_status { refresh: true }`, or tooling/index.mjs), not by watching the
+ * tree: a recursive fs.watch on a large repository costs handles and wakeups for
+ * every build output and editor temp file.
  */
 async function createSession({ roots, exclude, indexDir, log, onIndexFinish, pluginVersion }) {
   if (roots.length === 0) return null
@@ -347,8 +347,43 @@ export async function createApp({ ctx, config, version, dir }) {
   void installAgentSkill({ log })
   const autoExportDocs = config?.exportDocs === true
   const pluginVersion = pluginVersionOf(dir)
-  let session = await createSession({ roots: state.roots, exclude, indexDir: indexDirectory(config, state.roots), log, pluginVersion, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
+  let session = null
+  let sessionOpening = null
+  // The index is opened in the background: the page can list and read files
+  // immediately, and the index-backed features show "starting" until ready.
+  const openSession = roots => {
+    const targets = [...roots]
+    sessionOpening = (async () => {
+      if (targets.length === 0) { session = null; return null }
+      try {
+        const created = await createSession({ roots: targets, exclude, indexDir: indexDirectory(config, targets), log, pluginVersion, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
+        // Roots changed while opening: drop the stale session instead of showing it.
+        if (state.roots.join('|') !== targets.join('|')) {
+          try { created?.dispose() } catch { /* already gone */ }
+          return null
+        }
+        session = created
+        return created
+      } catch (error) {
+        log('session open failed: %s', error?.message)
+        return null
+      }
+    })()
+    return sessionOpening
+  }
+  void openSession(state.roots)
   const javac = createJavacService({ dir, indexDir: indexDirectory(config, state.roots), log })
+  // Background freshness: an incremental scan on a timer, never on the request
+  // path. Files whose size/mtime did not change are skipped, and a build that is
+  // already running is left alone.
+  const refreshMinutes = Math.max(1, Math.min(120, Number(config?.indexRefreshMinutes) || 5))
+  const refreshTimer = setInterval(() => {
+    if (!session || !session.builder || typeof session.builder.run !== 'function') return
+    const state = session.builder.status()
+    if (state && state.state === 'building') return
+    void Promise.resolve(session.builder.run({})).catch(error => log('scheduled refresh failed: %s', error?.message))
+  }, refreshMinutes * 60_000)
+  if (typeof refreshTimer.unref === 'function') refreshTimer.unref()
   const exportDocs = async () => {
     if (!session || !session.store || !state.roots[0]) return
     try {
@@ -489,11 +524,16 @@ export async function createApp({ ctx, config, version, dir }) {
         if (!info.isDirectory()) throw Object.assign(new Error('not a directory: ' + absolute), { code: 'bad-request' })
         next.push(absolute)
       }
-      if (session) session.dispose()
+      if (session) {
+        try { session.dispose() } catch { /* best effort */ }
+      }
+      session = null
       state.roots = next
       await persistRoots(config, next)
-      session = await createSession({ roots: next, exclude, indexDir: indexDirectory(config, next), log, pluginVersion, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined })
-      sendJson(res, 200, { ok: true, roots: state.roots, index: session ? session.builder.status() : emptyIndex() })
+      // Pick the new root quickly; the index catches up in the background.
+      javac.dispose()
+      void openSession(next)
+      sendJson(res, 200, { ok: true, roots: state.roots, index: emptyIndex(), starting: next.length > 0 })
     } catch (error) {
       sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
     }
@@ -681,6 +721,10 @@ export async function createApp({ ctx, config, version, dir }) {
 
   const needSession = res => {
     if (session && session.query) return session
+    if (sessionOpening) {
+      sendError(res, 409, 'index-starting', 'the code index is starting; retry in a moment')
+      return null
+    }
     sendError(res, 409, 'no-root', 'no project root selected')
     return null
   }
@@ -914,6 +958,7 @@ export async function createApp({ ctx, config, version, dir }) {
     version,
     roots: state.roots,
     async dispose() {
+      clearInterval(refreshTimer)
       while (disposers.length > 0) {
         const disposer = disposers.pop()
         try {

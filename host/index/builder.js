@@ -146,6 +146,10 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   }
 
   async function indexInline(list) {
+    // Small transactions plus a yield between them: the index build is
+    // background work and must not hold the event loop long enough to make the
+    // page stutter (SQLite calls are synchronous).
+    const COMMIT_EVERY = 150
     let batch = 0
     store.begin()
     try {
@@ -155,16 +159,17 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
           const parsed = parseJava(decode(await fs.readFile(entry.path)))
           writeEntry(entry, parsed)
           batch += 1
-          if (batch >= 800) {
+          if (batch >= COMMIT_EVERY) {
             store.commit()
             store.begin()
             batch = 0
+            await new Promise(resolve => setImmediate(resolve))
           }
         } catch (error) {
           log('index file failed', entry.path, error?.message)
         }
         progress.done += 1
-        if (progress.done % 200 === 0) await new Promise(resolve => setImmediate(resolve))
+        if (progress.done % 25 === 0) await new Promise(resolve => setImmediate(resolve))
       }
       store.commit()
     } catch (error) {
@@ -208,6 +213,8 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
               store.rollback()
               throw error
             }
+            // Let pending HTTP requests and timers run between batches.
+            await new Promise(resolve => setImmediate(resolve))
           }).catch(error => {
             failure = error
             try { worker.terminate() } catch { /* already gone */ }
@@ -225,7 +232,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         finish()
       })
       worker.on('exit', finish)
-      worker.postMessage({ type: 'start', files: chunk, batchSize: 300 })
+      worker.postMessage({ type: 'start', files: chunk, batchSize: 80 })
     })))
 
     await chain
