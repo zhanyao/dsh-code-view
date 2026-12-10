@@ -245,6 +245,14 @@ export function createQuery({ store, log }) {
     membersOfTypeAll: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.arity AS arity
       FROM members m JOIN types t ON t.id = m.type_id WHERE t.fqn = ? LIMIT 80`),
   }
+  // Optional FTS5 index over per-file identifiers: references asks which files
+  // can contain the name instead of reading every Java file.
+  let termsSearch = null
+  let fileById = null
+  try {
+    termsSearch = db.prepare('SELECT rowid AS file_id FROM terms_fts WHERE terms MATCH ? LIMIT 400')
+    fileById = db.prepare('SELECT path FROM files WHERE id = ? LIMIT 1')
+  } catch { /* FTS5 unavailable: references keep the full scan */ }
 
   async function loadFile(path) {
     const stat = await fs.stat(path)
@@ -1396,7 +1404,24 @@ export function createQuery({ store, log }) {
 
     const escapedNames = names.map(item => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     const probe = new RegExp('\\b(?:' + escapedNames.join('|') + ')\\b')
-    const files = statements.filePaths.all()
+    let files = statements.filePaths.all()
+    // Fast path: the FTS index over per-file identifiers narrows the scan to
+    // files that contain at least one of the queried names. A miss (old index,
+    // non-identifier query, no FTS5) falls back to the full scan.
+    if (termsSearch && fileById) {
+      try {
+        const found = new Map()
+        for (const term of names) {
+          if (found.size >= 600) break
+          const expr = '"' + String(term).replace(/"/g, '""') + '"'
+          for (const row of termsSearch.all(expr)) {
+            const file = fileById.all(row.file_id)[0]
+            if (file && !found.has(file.path)) found.set(file.path, { path: file.path })
+          }
+        }
+        if (found.size > 0) files = [...found.values()]
+      } catch { /* fall back to the full scan */ }
+    }
     const groups = []
     let total = 0
     let truncated = false

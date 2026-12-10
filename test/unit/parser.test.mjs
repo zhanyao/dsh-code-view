@@ -93,6 +93,20 @@ test('captures the @ConfigurationProperties prefix', () => {
   assert.ok(type.members.some(member => member.name === 'timeout'))
 })
 
+test('collects identifiers for the reference index', () => {
+  const parsed = parseJava([
+    'package com.example;',
+    'public class Calc {',
+    '  int add(int a, int b) {',
+    '    return a + b + add(a, b);',
+    '  }',
+    '}',
+  ].join('\n'))
+  assert.ok(parsed.identifiers.includes('add'))
+  assert.ok(parsed.identifiers.includes('Calc'))
+  assert.equal(parsed.identifiers.filter(name => name === 'add').length, 1)
+})
+
 test('reads a nested class as its own type with the container fqn', () => {
   const parsed = parseJava([
     'package com.example;',

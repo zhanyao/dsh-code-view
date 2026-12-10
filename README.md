@@ -55,6 +55,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **MyBatis-Plus 表映射**：`BaseMapper<Entity>` 的泛型参数在索引里保留（`type_supers`），表名取实体上的 `@TableName`，没有则用类名的 snake_case；项目自定义的包装（如 `KelpBaseMapper<T> extends BaseMapper<T>`）会沿继承链解析。这样没有 XML 的 CRUD 调用（`selectById`/`insert`/`updateById`……）也能进 `code_flow` 的表节点和 `code_impact table:表名` 的影响面。实测示例后端 428 个 mapper → 414 张表，原先 2,812 条“无表”调用降到 163 条。
 - **Mapper SQL 覆盖**：XML 里的 `<include refid>` 片段表会归到引用它的 statement；`${schema}.t_order` 这类动态表名取字面量 `t_order`（纯占位符与 `t_order_${x}` 保持不解析）；`@Select/@Insert/@Update/@Delete` 注解 SQL 的表也进入同一张 `table_refs`，`code_impact table:表名` 能反查到注解方法。
 - **配置绑定展开**：`@ConfigurationProperties(prefix = "app.payment")` 的字段在索引期展开成具体键（kebab-case，如 `app.payment.max-retries`），`code_impact config:app.payment.max-retries` 能定位到字段声明；查询写 camelCase（`app.payment.maxRetries`）会自动归一化。
+- **引用加速**：每个文件在索引里保存去重后的标识符列表（FTS5），`Shift+F12` 先查 FTS 得到候选文件、只扫描这些文件再给出精确行号；示例后端从约 365 ms 降到 **28 ms**。同时给 `types/members/calls/annotations` 补了 `file_id` 索引，单文件重建与原地全量重建保持线性（8,103 文件全量重解析约 14 秒）。
 - **热更新**：`tooling/watch.mjs` 重建 `client.js`；Host 侧模块 resolve hook 让 `host/` 下任意文件改动自动重载。
 
 ### Agent 工具
@@ -80,7 +81,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 |---|---:|---:|---:|
 | 定位类型 | 26 ms | 180 ms | 6.9x |
 | 读取方法（已知位置） | 1–4 ms | 1–4 ms | 约 1x（省的是 token） |
-| 字段引用 | 336 ms | 1.8 s | 5.5x |
+| 字段引用 | 28 ms（identifier FTS） | 1.6 s | 57x |
 | 上下文包（已知位置） | 90 ms（含 callers 扫描） | 1–4 ms | 单文件读取更快，但 tokens 0.012x |
 | 调用者 / 被调用者（索引） | 15–25 ms | 需 javac 分析，秒级 | 一个数量级 |
 | 调用链 `code_path` | 1–5 ms | 需逐个文件阅读 | — |
@@ -91,7 +92,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 同一台机器、索引就绪时的工具耗时：
 
-- 定位 **26 ms**，读方法 **1–4 ms**，引用 **336 ms**，上下文包 **90 ms**（含 callers 扫描）
+- 定位 **26 ms**，读方法 **1–4 ms**，引用 **28 ms**，上下文包 **90 ms**（含 callers 扫描）
 - 引用结果带 15 秒缓存与短 TTL 文本缓存；上下文包的 callees 走一次批量查询
 
 ## 稳定性与兼容性
@@ -300,6 +301,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **MyBatis-Plus table mapping**: the `BaseMapper<Entity>` argument is kept in the index (`type_supers`); the table comes from `@TableName` on the entity, or the snake_case class name. Project wrappers such as `KelpBaseMapper<T> extends BaseMapper<T>` are followed up the chain, so CRUD calls without any XML (`selectById`, `insert`, `updateById`, …) reach the table node in `code_flow` and show up in `code_impact table:<name>`. On the sample backend 428 mappers resolve to 414 tables and "mapper calls without a table" drops from 2,812 to 163.
 - **Mapper SQL coverage**: tables in `<include refid>` fragments are attributed to the statement that includes them; a dynamic name such as `${schema}.t_order` keeps its literal `t_order` (pure placeholders and `t_order_${x}` stay unresolved); and `@Select`/`@Insert`/`@Update`/`@Delete` annotation SQL is indexed into the same `table_refs`, so `code_impact table:<name>` finds annotation methods too.
 - **Configuration binding expansion**: fields of a `@ConfigurationProperties(prefix = "app.payment")` class become concrete keys at index time (kebab-case, e.g. `app.payment.max-retries`), so `code_impact config:app.payment.max-retries` points at the field; a camelCase query is normalized automatically.
+- **Faster references**: each file stores its de-duplicated identifiers in FTS5, so Shift+F12 asks the index which files can contain the name and only scans those; on the sample backend it went from ~365 ms to **28 ms**. `file_id` indexes on `types/members/calls/annotations` keep single-file re-indexing and in-place rebuilds linear (a full 8,103-file re-parse takes ~14 s).
 - **Hot reload**: `tooling/watch.mjs` rebuilds `client.js`; a Host-side resolve hook reloads any change under `host/`.
 
 ### Agent tools
@@ -325,7 +327,7 @@ Query speed (same machine, warm index, measured):
 |---|---:|---:|---:|
 | Locate a type | 26 ms | 180 ms | 6.9x |
 | Read a method (known location) | 1–4 ms | 1–4 ms | about 1x (the win is tokens) |
-| Field references | 336 ms | 1.8 s | 5.5x |
+| Field references | 28 ms (identifier FTS) | 1.6 s | 57x |
 | Context pack (known location) | 90 ms (includes the callers scan) | 1–4 ms | single-file read is faster, but tokens are 0.012x |
 | Callers / callees (index) | 15–25 ms | needs a javac analysis, seconds | an order of magnitude |
 | Call chain `code_path` | 1–5 ms | one file read per hop | — |
@@ -337,7 +339,7 @@ locate + read into one query and return 1–2 orders of magnitude fewer tokens.
 `code_context` assembles callers by default, so its first call includes a reference
 scan (about 20–70 ms); pass `include: ['callees']` to skip it.
 
-Tool latency with a warm index: locate **26 ms**, read **1–4 ms**, references **336 ms**, context **90 ms** (includes the callers scan).
+Tool latency with a warm index: locate **26 ms**, read **1–4 ms**, references **28 ms**, context **90 ms** (includes the callers scan).
 
 ## Stability and compatibility
 

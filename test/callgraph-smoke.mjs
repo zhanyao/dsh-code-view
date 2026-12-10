@@ -36,9 +36,15 @@ const store = openStore(indexDir, roots)
 const started = Date.now()
 const builder = createBuilder({ roots, exclude, store, log: () => {}, onIndexFinish: () => {} })
 const rebuild = process.argv.includes('--reindex')
+let terms = 0
+try { terms = store.db.prepare('SELECT COUNT(*) AS n FROM terms_fts').get().n } catch { /* optional */ }
 if (rebuild || store.stats().calls === 0) {
   console.log('indexing', roots[0], '->', store.file)
   await builder.run()
+} else if (terms === 0) {
+  // The identifier index (references fast path) only exists after a re-parse.
+  console.log('re-parsing for the identifier index')
+  await builder.run({ full: true })
 }
 const stats = store.stats()
 console.log('indexed in', Date.now() - started, 'ms:', JSON.stringify(stats))

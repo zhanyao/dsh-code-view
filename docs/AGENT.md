@@ -183,7 +183,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 | 字段引用 | 180 | 889 | 0.20x | 1 vs 2 |
 | 上下文包 | 1,583 | 132,865 | 0.012x | 1 vs 1 |
 
-索引就绪时的工具耗时：定位 26 ms，读方法 1–4 ms，引用 336 ms，上下文包 90 ms（含 callers 扫描）。
+索引就绪时的工具耗时：定位 26 ms，读方法 1–4 ms，引用 28 ms，上下文包 90 ms（含 callers 扫描）。
 
 查询速度（索引就绪）：
 
@@ -191,7 +191,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 |---|---:|---:|---:|
 | 定位类型 | 26 ms | 180 ms | 6.9x |
 | 读取方法（已知位置） | 4 ms | 1 ms | 0.25x（省的是 token） |
-| 字段引用 | 336 ms | 1,836 ms | 5.5x |
+| 字段引用 | 28 ms | 1,616 ms | 57x |
 | 上下文包（已知位置） | 90 ms | 4 ms | 0.04x（省的是 token） |
 | 调用者 / 被调用者 | 15–25 ms | 需 javac 分析，秒级 | 一个数量级 |
 | `code_path` / `code_impact` / `code_flow` | 5–20 ms | 需逐个读中间文件 | — |
@@ -395,7 +395,7 @@ whole file.
 | field references | 180 | 889 | 0.20x | 1 vs 2 |
 | context pack | 1,583 | 132,865 | 0.012x | 1 vs 1 |
 
-Tool latency with a warm index: locate 26 ms, read 1–4 ms, references 336 ms,
+Tool latency with a warm index: locate 26 ms, read 1–4 ms, references 28 ms,
 context 90 ms (includes the callers scan).
 
 Query speed (warm index):
@@ -404,7 +404,7 @@ Query speed (warm index):
 |---|---:|---:|---:|
 | Locate a type | 26 ms | 180 ms | 6.9x |
 | Read a method (known location) | 4 ms | 1 ms | 0.25x (the win is tokens) |
-| Field references | 336 ms | 1,836 ms | 5.5x |
+| Field references | 28 ms | 1,616 ms | 57x |
 | Context pack (known location) | 90 ms | 4 ms | 0.04x (the win is tokens) |
 | Callers / callees | 15–25 ms | javac analysis, seconds | an order of magnitude |
 | `code_path` / `code_impact` / `code_flow` | 5–20 ms | read every intermediate file | — |

@@ -191,7 +191,19 @@ function findMatching(tokens, index, open, close) {
  */
 export function parseJava(text) {
   const tokens = lex(text)
-  const result = { package: '', imports: [], types: [], members: [], calls: [], configRefs: [] }
+  const result = { package: '', imports: [], types: [], members: [], calls: [], configRefs: [], identifiers: [] }
+  // Every identifier in the file, de-duplicated: the reference search uses an
+  // FTS index over these lists to skip files that cannot contain a name.
+  {
+    const ids = new Set()
+    for (const token of tokens) {
+      if (token.t !== 'id') continue
+      if (token.v.length < 2 || token.v.length > 160) continue
+      ids.add(token.v)
+      if (ids.size >= 2000) break
+    }
+    result.identifiers = [...ids]
+  }
   const typeStack = []
   let i = 0
   let depth = 0

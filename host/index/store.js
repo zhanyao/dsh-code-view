@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '11'
+const SCHEMA_VERSION = '12'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -53,8 +53,12 @@ CREATE TABLE IF NOT EXISTS members (
 );
 CREATE INDEX IF NOT EXISTS idx_types_name ON types(name);
 CREATE INDEX IF NOT EXISTS idx_types_fqn ON types(fqn);
+-- Re-indexing one file deletes its old rows by file_id; without these indexes
+-- every delete scans the whole table (an in-place rebuild becomes O(n^2)).
+CREATE INDEX IF NOT EXISTS idx_types_file ON types(file_id);
 CREATE INDEX IF NOT EXISTS idx_members_name ON members(name);
 CREATE INDEX IF NOT EXISTS idx_members_type ON members(type_id);
+CREATE INDEX IF NOT EXISTS idx_members_file ON members(file_id);
 CREATE INDEX IF NOT EXISTS idx_files_rel ON files(rel);
 CREATE TABLE IF NOT EXISTS xml_files (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -102,6 +106,7 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 CREATE INDEX IF NOT EXISTS idx_calls_from ON calls(from_owner, from_member);
 CREATE INDEX IF NOT EXISTS idx_calls_to ON calls(to_owner, name);
+CREATE INDEX IF NOT EXISTS idx_calls_file ON calls(file_id);
 -- Tables named by mapper SQL. One row per (statement, table): schema changes and
 -- "who reads this table" questions start here.
 CREATE TABLE IF NOT EXISTS table_refs (
@@ -143,6 +148,9 @@ CREATE TABLE IF NOT EXISTS docs (
   tokens TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_docs_file ON docs(file_id);
+-- Per-file identifiers live in an FTS5 table (rowid = files.id): the reference
+-- search asks which files can even contain a name instead of scanning every
+-- Java file.
 -- Annotations per type/member: needed for rules that are invisible in the call
 -- graph (@Transactional boundaries, @Scheduled jobs, DI wiring hints).
 CREATE TABLE IF NOT EXISTS annotations (
@@ -156,6 +164,7 @@ CREATE TABLE IF NOT EXISTS annotations (
 );
 CREATE INDEX IF NOT EXISTS idx_annotations_name ON annotations(name);
 CREATE INDEX IF NOT EXISTS idx_annotations_type ON annotations(owner_type);
+CREATE INDEX IF NOT EXISTS idx_annotations_file ON annotations(file_id);
 -- Raw supertype declarations keep generic arguments (BaseMapper<Order>), which
 -- the Java-side extends/implements lists intentionally strip.
 CREATE TABLE IF NOT EXISTS type_supers (
@@ -216,6 +225,9 @@ export function openStore(indexDir, roots) {
   try {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(name UNINDEXED, body UNINDEXED, tokens, content='docs', content_rowid='id', tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: concept search degrades to an empty result */ }
+  try {
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS terms_fts USING fts5(terms, tokenize='unicode61')")
+  } catch { /* FTS5 not compiled in: references fall back to the full scan */ }
 
   const version = getMeta('schemaVersion')
   if (version !== SCHEMA_VERSION) {
@@ -242,7 +254,7 @@ export function openStore(indexDir, roots) {
   }
 
   /**
-   * Re-point the stored absolute paths when the project moved 鈥?the case that
+   * Re-point the stored absolute paths when the project moved 閳?the case that
    * makes a CI-built index reusable: it was written under the CI workspace path
    * and is opened under the developer's checkout path. Only the prefix changes;
    * `rel`, ids and every join stay valid.
@@ -339,6 +351,11 @@ export function openStore(indexDir, roots) {
     insertStatement: db.prepare('INSERT INTO mapper_statements (path, namespace, name, kind, line, col) VALUES (?, ?, ?, ?, ?, ?)'),
     deleteXmlFile: db.prepare('DELETE FROM xml_files WHERE id = ?'),
   }
+  // FTS5 is optional at build time: without it references fall back to a scan.
+  try {
+    statements.deleteTermsByFile = db.prepare('DELETE FROM terms_fts WHERE rowid = ?')
+    statements.insertTerms = db.prepare('INSERT INTO terms_fts(rowid, terms) VALUES (?, ?)')
+  } catch { /* no FTS5 */ }
 
   function getMeta(key) {
     const row = db.prepare('SELECT v FROM meta WHERE k = ?').get(key)
@@ -494,6 +511,11 @@ export function openStore(indexDir, roots) {
         if (tokens.length === 0) continue
         statements.insertDoc.run(fileId, item.line || 1, item.kind || '', item.name || '', item.body || '', tokens.join(' '))
       }
+      const identifiers = Array.isArray(parsed.identifiers) ? parsed.identifiers : []
+      if (statements.deleteTermsByFile) {
+        statements.deleteTermsByFile.run(fileId)
+        if (identifiers.length > 0) statements.insertTerms.run(fileId, identifiers.join(' '))
+      }
       for (const type of parsed.types || []) {
         for (const annotation of type.annotations || []) {
           if (!annotation) continue
@@ -516,6 +538,7 @@ export function openStore(indexDir, roots) {
     statements.deleteMembersByFile.run(fileId)
     statements.deleteTypesByFile.run(fileId)
     statements.deleteCallsByFile.run(fileId)
+    if (statements.deleteTermsByFile) statements.deleteTermsByFile.run(fileId)
     statements.deleteFile.run(fileId)
   }
 
@@ -557,6 +580,11 @@ export function openStore(indexDir, roots) {
   }
 
   /** Rebuild the FTS index from the docs content table (cheap, ~100 ms). */
+  function rebuildTermIndex() {
+    // No rebuild needed: file rows are inserted/deleted per file in terms_fts.
+    return true
+  }
+
   function rebuildDocs() {
     try {
       db.exec("INSERT INTO docs_fts(docs_fts) VALUES('rebuild')")
@@ -565,6 +593,7 @@ export function openStore(indexDir, roots) {
       return false
     }
   }
+
 
   function removeXmlFile(fileId, path) {
     statements.deleteMappersByPath.run(path)
@@ -589,6 +618,7 @@ export function openStore(indexDir, roots) {
     removeFile,
     writeConfigFiles,
     rebuildDocs,
+    rebuildTermIndex,
     writeXmlFile,
     removeXmlFile,
     statements,
@@ -635,4 +665,5 @@ export function openStore(indexDir, roots) {
     },
   }
 }
+
 
