@@ -38,7 +38,11 @@
   },
   "scripts": {
     "build": "node tooling/build.mjs",
-    "watch": "node tooling/watch.mjs"
+    "watch": "node tooling/watch.mjs",
+    "test:unit": "node --test \"test/unit/*.test.mjs\"",
+    "test:smoke": "node test/callgraph-fixture.mjs && node test/client-smoke.mjs && node test/compat-smoke.mjs && node test/parse-smoke.mjs && node test/calls-smoke.mjs && node test/incremental-smoke.mjs && node test/review-smoke.mjs && node test/merge-smoke.mjs && node test/verify-smoke.mjs && node test/sync-smoke.mjs && node test/sync-fallback-smoke.mjs && node test/adopt-smoke.mjs && node test/rebuild-smoke.mjs && node test/test-runner-smoke.mjs",
+    "test:index": "node test/callgraph-smoke.mjs && node test/agent-tools-smoke.mjs",
+    "test": "npm run test:unit && npm run test:smoke"
   },
   "license": "MIT",
   "author": "zhanyao",

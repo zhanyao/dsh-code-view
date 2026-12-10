@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Unit tests (node:test)
+        run: npm run test:unit
+      - name: Rebuild the client bundle
+        run: npm run build
+      - name: Smoke tests (fixtures, git, javac when a JDK is present)
+        run: npm run test:smoke
+      - name: Index-dependent tests (skip when no sample project is configured)
+        run: npm run test:index

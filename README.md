@@ -173,6 +173,17 @@ node tooling/build.mjs     # 生成 client.js + build.json
 node tooling/watch.mjs     # 监听 client/，保存即构建（DSH 热替换）
 ```
 
+### 测试与 CI
+
+```powershell
+npm test              # 单元测试 + 自包含回归
+npm run test:unit     # node:test 纯函数单测（parser / mapper-xml / config-files / surefire）
+npm run test:smoke    # 15 套自包含 smoke（fixture、git、javac 可选）
+npm run test:index    # 需要示例项目索引的两套（没有索引时自动 SKIP）
+```
+
+GitHub Actions（`.github/workflows/ci.yml`）在 `windows-latest` 上依次跑 `test:unit` → `build` → `test:smoke` → `test:index`：JDK 缺失时 `verify-smoke` 自动跳过；`test:index` 在 CI 上没有示例项目，会打印 SKIP 并以 0 退出。`npm run build` 若产生差异，说明提交里漏了重新构建的 `client.js`。
+
 ### 接口（本机 HTTP，均需 `x-dsh-code-view: 1` 头）
 
 | 方法 | 路径 | 说明 |
@@ -386,6 +397,17 @@ Set `DSH_CODE_VIEW_WORKERS=0` to disable worker parsing.
 node tooling/build.mjs     # build client.js + build.json
 node tooling/watch.mjs     # watch client/, rebuild on save (DSH hot swap)
 ```
+
+### Tests and CI
+
+```powershell
+npm test              # unit tests + self-contained regressions
+npm run test:unit     # node:test pure functions (parser / mapper-xml / config-files / surefire)
+npm run test:smoke    # 15 self-contained smoke tests (fixtures, git, javac optional)
+npm run test:index    # the two that need a sample project index (they SKIP without one)
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `test:unit` → `build` → `test:smoke` → `test:index` on `windows-latest`: `verify-smoke` skips when no JDK is installed, and `test:index` prints SKIP and exits 0 without a sample project. If `npm run build` produces a diff, the committed `client.js` was stale.
 
 ### API (local HTTP; every call needs the `x-dsh-code-view: 1` header)
 
