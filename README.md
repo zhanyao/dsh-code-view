@@ -54,6 +54,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **Lombok 访问器**：`getX` / `setX` / `isX` 在查询期解析到字段行（含父类链），`calleesOf` 结果标 `lombok: true`，`code_impact { subject: "Order#amount" }` 会把 getter/setter 调用方一起列出；不往库里写合成成员，大纲/搜索/审计计数不受影响。
 - **MyBatis-Plus 表映射**：`BaseMapper<Entity>` 的泛型参数在索引里保留（`type_supers`），表名取实体上的 `@TableName`，没有则用类名的 snake_case；项目自定义的包装（如 `KelpBaseMapper<T> extends BaseMapper<T>`）会沿继承链解析。这样没有 XML 的 CRUD 调用（`selectById`/`insert`/`updateById`……）也能进 `code_flow` 的表节点和 `code_impact table:表名` 的影响面。实测示例后端 428 个 mapper → 414 张表，原先 2,812 条“无表”调用降到 163 条。
 - **Mapper SQL 覆盖**：XML 里的 `<include refid>` 片段表会归到引用它的 statement；`${schema}.t_order` 这类动态表名取字面量 `t_order`（纯占位符与 `t_order_${x}` 保持不解析）；`@Select/@Insert/@Update/@Delete` 注解 SQL 的表也进入同一张 `table_refs`，`code_impact table:表名` 能反查到注解方法。
+- **配置绑定展开**：`@ConfigurationProperties(prefix = "app.payment")` 的字段在索引期展开成具体键（kebab-case，如 `app.payment.max-retries`），`code_impact config:app.payment.max-retries` 能定位到字段声明；查询写 camelCase（`app.payment.maxRetries`）会自动归一化。
 - **热更新**：`tooling/watch.mjs` 重建 `client.js`；Host 侧模块 resolve hook 让 `host/` 下任意文件改动自动重载。
 
 ### Agent 工具
@@ -298,6 +299,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Lombok accessors**: `getX` / `setX` / `isX` resolve to the field line at query time (superclass chain included); `calleesOf` marks them `lombok: true` and `code_impact { subject: "Order#amount" }` lists the getter/setter callers. No synthetic members are written, so outline, search and audit counts stay honest.
 - **MyBatis-Plus table mapping**: the `BaseMapper<Entity>` argument is kept in the index (`type_supers`); the table comes from `@TableName` on the entity, or the snake_case class name. Project wrappers such as `KelpBaseMapper<T> extends BaseMapper<T>` are followed up the chain, so CRUD calls without any XML (`selectById`, `insert`, `updateById`, …) reach the table node in `code_flow` and show up in `code_impact table:<name>`. On the sample backend 428 mappers resolve to 414 tables and "mapper calls without a table" drops from 2,812 to 163.
 - **Mapper SQL coverage**: tables in `<include refid>` fragments are attributed to the statement that includes them; a dynamic name such as `${schema}.t_order` keeps its literal `t_order` (pure placeholders and `t_order_${x}` stay unresolved); and `@Select`/`@Insert`/`@Update`/`@Delete` annotation SQL is indexed into the same `table_refs`, so `code_impact table:<name>` finds annotation methods too.
+- **Configuration binding expansion**: fields of a `@ConfigurationProperties(prefix = "app.payment")` class become concrete keys at index time (kebab-case, e.g. `app.payment.max-retries`), so `code_impact config:app.payment.max-retries` points at the field; a camelCase query is normalized automatically.
 - **Hot reload**: `tooling/watch.mjs` rebuilds `client.js`; a Host-side resolve hook reloads any change under `host/`.
 
 ### Agent tools

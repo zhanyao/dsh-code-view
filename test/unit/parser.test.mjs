@@ -80,6 +80,19 @@ test('captures annotation SQL for mapper methods', () => {
   assert.deepEqual(method.sql, { kind: 'select', text: 'SELECT * FROM t_order WHERE id = #{id}' })
 })
 
+test('captures the @ConfigurationProperties prefix', () => {
+  const parsed = parseJava([
+    'package com.example.config;',
+    '@ConfigurationProperties(prefix = "app.payment")',
+    'public class AppProperties {',
+    '  private int timeout;',
+    '}',
+  ].join('\n'))
+  const type = parsed.types[0]
+  assert.equal(type.configPrefix, 'app.payment')
+  assert.ok(type.members.some(member => member.name === 'timeout'))
+})
+
 test('reads a nested class as its own type with the container fqn', () => {
   const parsed = parseJava([
     'package com.example;',

@@ -199,7 +199,8 @@ export function parseJava(text) {
   let pendingModifiers = ''
   let pendingAnnotations = []
   let pendingTableName = ''
-  let pendingAnnotationSql = null
+  let pendingConfigPrefix = ''
+  let pendingAnnotationSql = null; pendingConfigPrefix = ''
   let index = 0
 
   const currentType = () => (typeStack.length > 0 ? typeStack[typeStack.length - 1] : null)
@@ -218,18 +219,18 @@ export function parseJava(text) {
 
     if (token.t === 'doc') { pendingDoc = docSummary(token.v); i += 1; continue }
     if (token.t === 'cmt') { i += 1; continue }
-    if (token.v === ';') { pendingDoc = ''; pendingModifiers = ''; pendingAnnotations = []; pendingTableName = ''; pendingAnnotationSql = null; i += 1; continue }
+    if (token.v === ';') { pendingDoc = ''; pendingModifiers = ''; pendingAnnotations = []; pendingTableName = ''; pendingAnnotationSql = null; pendingConfigPrefix = ''; i += 1; continue }
     if (token.v === '}') {
       depth -= 1
       while (typeStack.length > 0 && depth < typeStack[typeStack.length - 1].bodyDepth) typeStack.pop()
       pendingDoc = ''
       pendingModifiers = ''
       pendingAnnotations = []
-      pendingTableName = ''; pendingAnnotationSql = null
+      pendingTableName = ''; pendingAnnotationSql = null; pendingConfigPrefix = ''
       i += 1
       continue
     }
-    if (token.v === '{') { depth += 1; pendingModifiers = ''; pendingAnnotations = []; pendingTableName = ''; pendingAnnotationSql = null; i += 1; continue }
+    if (token.v === '{') { depth += 1; pendingModifiers = ''; pendingAnnotations = []; pendingTableName = ''; pendingAnnotationSql = null; pendingConfigPrefix = ''; i += 1; continue }
 
     // package / import
     if (token.t === 'kw' && token.v === 'package') {
@@ -275,6 +276,9 @@ export function parseJava(text) {
         // @TableName("t_order") / @TableName(value = "t_order"): MyBatis-Plus
         // entity-to-table mapping, kept for BaseMapper CRUD resolution.
         if (simpleName === 'TableName' && strings.length > 0) annotationValue = strings[0]
+        // @ConfigurationProperties(prefix = "app.payment"): the field names below
+        // become concrete keys at index time.
+        if (simpleName === 'ConfigurationProperties' && strings.length > 0) pendingConfigPrefix = strings[0]
         // @Select/@Insert/@Update/@Delete carry SQL that never appears in XML;
         // its tables feed the same table_refs table as the XML statements.
         if (SQL_ANNOTATIONS.has(simpleName) && strings.length > 0) annotationSql = strings.join(' ')
@@ -304,10 +308,11 @@ export function parseJava(text) {
       if (parsed) {
         parsed.type.annotations = pendingAnnotations.slice()
         if (pendingTableName) parsed.type.tableName = pendingTableName
+        if (pendingConfigPrefix) parsed.type.configPrefix = pendingConfigPrefix
         pendingDoc = ''
         pendingModifiers = ''
         pendingAnnotations = []
-        pendingTableName = ''; pendingAnnotationSql = null
+        pendingTableName = ''; pendingAnnotationSql = null; pendingConfigPrefix = ''
         if (parsed.brace >= 0) {
           depth += 1
           typeStack.push({ bodyDepth: depth, type: parsed.type })
@@ -327,7 +332,7 @@ export function parseJava(text) {
       member.annotations = pendingAnnotations.slice()
       if (pendingAnnotationSql) {
         member.sql = pendingAnnotationSql
-        pendingAnnotationSql = null
+        pendingAnnotationSql = null; pendingConfigPrefix = ''
       }
       if (pendingModifiers) {
         member.modifiers = (pendingModifiers + (member.modifiers ? ' ' + member.modifiers : '')).trim()

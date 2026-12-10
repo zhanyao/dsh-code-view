@@ -2067,12 +2067,21 @@ export function createQuery({ store, log }) {
     const name = String(key || '').trim()
     const max = Math.max(1, Math.min(400, Number(limit) || 200))
     if (!name) return { key: '', definitions: [], usages: [], prefixes: [], related: { definitions: [], usages: [] }, suggestions: [] }
-    const definitions = statements.configDefsByKey.all(name).slice(0, max).map(row => ({
-      path: row.path, line: row.line || 1, value: row.detail || '', source: row.source || '',
-    }))
-    const usages = statements.configRefsByKey.all(name).slice(0, max).map(row => ({
-      path: row.path, line: row.line || 1, kind: row.kind, source: row.source || '', detail: row.detail || '',
-    }))
+    const collect = key => ({
+      definitions: statements.configDefsByKey.all(key).slice(0, max).map(row => ({
+        path: row.path, line: row.line || 1, value: row.detail || '', source: row.source || '',
+      })),
+      usages: statements.configRefsByKey.all(key).slice(0, max).map(row => ({
+        path: row.path, line: row.line || 1, kind: row.kind, source: row.source || '', detail: row.detail || '',
+      })),
+    })
+    let { definitions, usages } = collect(name)
+    // Spring relaxed binding: @ConfigurationProperties fields are indexed in
+    // kebab-case, so a camelCase query (app.payment.maxRetries) still resolves.
+    const kebab = name.split('.').map(part => part.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()).join('.')
+    if (definitions.length === 0 && usages.length === 0 && kebab !== name) {
+      ({ definitions, usages } = collect(kebab))
+    }
     let related = { definitions: [], usages: [] }
     if (definitions.length === 0) {
       related = {

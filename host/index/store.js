@@ -444,6 +444,18 @@ export function openStore(indexDir, roots) {
         ])
       }
       insertMembers(memberRows)
+      // @ConfigurationProperties(prefix = "app.payment") + a field maxRetries is
+      // the concrete key app.payment.max-retries (Spring relaxed binding stores
+      // the kebab form; configImpact retries with it when the query is camelCase).
+      for (const type of parsed.types || []) {
+        if (!type.configPrefix) continue
+        for (const member of parsed.members || []) {
+          if (member.owner !== type.fqn || member.kind !== 'field') continue
+          if (/\bstatic\b/.test(String(member.modifiers || ''))) continue
+          const kebab = String(member.name).replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+          statements.insertConfigRef.run(type.configPrefix + '.' + kebab, filePath, 'binding', type.fqn, member.name, member.line || 1, member.col || 1)
+        }
+      }
       // Annotation SQL (@Select/@Insert/@Update/@Delete) never appears in XML;
       // its tables go into the same table_refs table so table impact and flow
       // reach them. Rows are keyed by this file's path.

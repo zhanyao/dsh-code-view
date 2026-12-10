@@ -73,6 +73,14 @@ check('config should find the @ConfigurationProperties prefix', config.prefixes.
 const prefix = await query.configImpact({ key: 'app' })
 check('prefix impact should list keys under it, got ' + prefix.related.definitions.length, prefix.related.definitions.some(row => row.key === 'app.timeout'))
 
+// @ConfigurationProperties fields are expanded into concrete keys at index time.
+const binding = await query.configImpact({ key: 'app.timeout' })
+check('a bound field should appear as a binding usage, got ' + JSON.stringify(binding.usages.map(row => row.kind)), binding.usages.some(row => row.kind === 'binding' && /AppProperties\.java$/.test(row.path)))
+const kebab = await query.configImpact({ key: 'app.max-retries' })
+check('the kebab-case binding key should exist, got ' + JSON.stringify(kebab.usages.map(row => row.detail)), kebab.usages.some(row => row.kind === 'binding' && row.detail === 'maxRetries'))
+const camel = await query.configImpact({ key: 'app.maxRetries' })
+check('a camelCase query should be normalized to kebab-case, got ' + JSON.stringify(camel.usages.map(row => row.kind)), camel.usages.some(row => row.kind === 'binding'))
+
 const missingConfig = await query.configImpact({ key: 'app.timeot' })
 check('a unknown config key should suggest close names', missingConfig.suggestions.includes('app.timeout'))
 
