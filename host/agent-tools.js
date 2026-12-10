@@ -228,13 +228,25 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_status', {
     name: 'code_status',
-    description: 'Report the code index root, readiness, size and tool metrics. Call this first when you are unsure whether the Java index is available.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Report the code index root, readiness, size and tool metrics. Call this first when you are unsure whether the Java index is available. Pass refresh:true after files changed outside the indexed session to run an incremental rebuild now.',
+    parameters: {
+      type: 'object',
+      properties: {
+        refresh: { type: 'boolean', description: 'Run an incremental rebuild before reporting (defaults to false)' },
+      },
+      additionalProperties: false,
+    },
     output,
     async execute(args, exec) {
       const active = session()
       if (!active) {
         return { ok: false, reason: 'no-root', root: '', text: 'No project root is selected. Ask the user to open the Code tab and choose a directory.' }
+      }
+      let refreshed = false
+      if (args && args.refresh && active.builder && typeof active.builder.run === 'function') {
+        // The index is refreshed on demand, never by watching the tree.
+        await active.builder.run({})
+        refreshed = true
       }
       const index = active.builder && typeof active.builder.status === 'function' ? active.builder.status() : {}
       const stats = active.store && typeof active.store.stats === 'function' ? active.store.stats() : {}
@@ -244,8 +256,9 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         'index: ' + (index.state || 'unknown') + ' ' + (index.done || 0) + '/' + (index.total || 0),
         'files: ' + (stats.files || 0) + '  types: ' + (stats.types || 0) + '  members: ' + (stats.members || 0),
         'metrics: ' + metrics.calls + ' calls, ' + metrics.errors + ' errors, ' + Math.round(metrics.ms / Math.max(1, metrics.calls)) + ' ms avg',
-      ].join('\n')
-      return { ok: true, root: root(), index, stats, metrics, text }
+        refreshed ? 'refreshed: yes (incremental)' : '',
+      ].filter(Boolean).join('\n')
+      return { ok: true, root: root(), index, stats, metrics, refreshed, text }
     },
   })
 

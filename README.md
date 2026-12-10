@@ -50,7 +50,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
   - **名称级**：SQLite 索引，快；重载/泛型是近似。
   - **精确**：JDK 21 `javac` Tree API（`engine/CodeEngine.java`，按需编译到 `$DSH_HOME/code-view/index/engine-classes`）；按 Maven 模块启动一个 JVM，自动生成 classpath（`mvn -o dependency:build-classpath`）并用同级模块源码做 `-sourcepath`。首次查询需要分析模块（秒级），失败自动回退名称级。
 - **性能**：全量重建 7,950 个 Java 文件约 **8 秒**（worker_threads 并行解析 + 多行批量插入 + `synchronous=OFF`；含 25 万条调用点、3,500 条表引用、530 条配置引用、6.6 万条文档，索引约 78 MB）；增量启动约 1 秒。快速打开改为服务端检索（约 0.2 秒，此前 ~2.2 秒）；引用查找并行读取（约 1.7 秒 → 0.5 秒）；代码区按视口虚拟化渲染（只挂载可见行 + 40 行预渲染，8,000 行文件不再一次性创建 8,000 个行节点）；代码行 memo 化，悬停/移动光标只重绘受影响行。
-- **索引实时性**：宿主监听项目根目录（`fs.watch` 递归，忽略 `target`/`node_modules`/`.git` 等），保存 Java 文件后 0.4 秒内只重解析该文件并刷新文档索引；XML/配置文件改动触发一次增量扫描。删除文件会同步移除其符号。
+- **索引更新（按需，不监听文件）**：打开项目时自动做一次增量扫描；之后用顶部「更多操作 → 刷新索引」、`code_status { refresh: true }` 或 `node tooling/index.mjs --root .` 手动刷新。增量扫描只重新解析 size/mtime 变化的文件，XML/配置也会一起更新。不挂 `fs.watch`：大仓库上递归监听会为构建产物和编辑器临时文件产生大量唤醒与句柄开销。
 - **热更新**：`tooling/watch.mjs` 重建 `client.js`；Host 侧模块 resolve hook 让 `host/` 下任意文件改动自动重载。
 
 ### Agent 工具
@@ -266,7 +266,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
   - **Name-level**: SQLite index, fast; overloads and generics are approximate.
   - **Precise**: JDK 21 `javac` Tree API (`engine/CodeEngine.java`, compiled on demand into `$DSH_HOME/code-view/index/engine-classes`). One JVM per Maven module; the classpath is generated with `mvn -o dependency:build-classpath` and sibling module sources are passed as `-sourcepath`. The first query analyses the module (seconds); failures fall back to the name-level engine.
 - **Performance**: a full rebuild of 7,950 Java files takes about **8 s** (worker_threads parsing, multi-row inserts, `synchronous=OFF`; it records ~250k call sites, 3,500 table references, 530 config references and 66k doc entries, and the index is about 78 MB); an incremental start is about 1 s. Quick open is a server-side search now (about 0.2 s instead of ~2.2 s); references read files in parallel (~1.7 s → 0.5 s); the code area renders virtualized rows (visible lines plus 40 rows of overscan, so an 8,000-line file no longer mounts 8,000 line nodes); code lines are memoized so hover and cursor moves only repaint affected rows.
-- **Index freshness**: the host watches the project root (`fs.watch` recursive, ignoring `target`/`node_modules`/`.git` and friends). Saving a Java file re-parses just that file within 0.4 s and refreshes the doc index; XML/config changes trigger one incremental scan, and deleting a file drops its symbols.
+- **Index updates (on demand, no file watching)**: opening a project runs one incremental scan; after external edits use **More actions → Refresh index**, `code_status { refresh: true }` or `node tooling/index.mjs --root .`. The incremental scan re-parses only files whose size/mtime changed, XML and config files included. A recursive `fs.watch` is deliberately not used: on a large repository it wakes up for build output and editor temp files and holds handles for no benefit.
 - **Hot reload**: `tooling/watch.mjs` rebuilds `client.js`; a Host-side resolve hook reloads any change under `host/`.
 
 ### Agent tools

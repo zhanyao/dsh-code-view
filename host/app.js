@@ -8,7 +8,7 @@
  * picks a directory from the page, and the choice persists under DSH_HOME.
  */
 
-import { promises as fs, readFileSync, watch } from 'node:fs'
+import { promises as fs, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { createBuilder } from './index/builder.js'
@@ -299,58 +299,14 @@ function pluginVersionOf(dir) {
   try { return String(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version || '') } catch { return '' }
 }
 
-/** Ignore generated/vendor folders anywhere under the root. */
-const WATCH_EXCLUDE = /(^|[\\/])(target|logs|archives|node_modules|\.git|\.idea|\.dsh-code-view)([\\/]|$)/i
-const WATCH_EXTENSIONS = /\.(java|xml|yml|yaml|properties)$/i
-
 /**
- * Keep the index in step with the working tree: a saved Java file is re-parsed
- * on its own (milliseconds), while XML/config batches fall back to the normal
- * incremental run. Debounced, so an editor save burst is one update.
+ * Create the index session for one root list (null when there is no root).
+ *
+ * The index is refreshed explicitly (open, "refresh index", code_status
+ * {refresh:true}, or tooling/index.mjs), not by watching the tree: a recursive
+ * fs.watch on a large repository costs handles and wakeups for every build
+ * output and editor temp file.
  */
-function watchProject({ root, builder, log }) {
-  const pending = new Set()
-  let timer = null
-  let watcher = null
-
-  const flush = async () => {
-    const paths = [...pending]
-    pending.clear()
-    const java = paths.filter(file => /\.java$/i.test(file))
-    const others = paths.filter(file => !/\.java$/i.test(file))
-    try {
-      if (java.length > 50) {
-        void builder.run({})
-        return
-      }
-      for (const file of java) await builder.reindexFile(file)
-      if (others.length > 0) void builder.run({})
-    } catch (error) {
-      log('watch reindex failed: ' + (error?.message || error))
-    }
-  }
-
-  try {
-    watcher = watch(root, { recursive: true }, (event, filename) => {
-      if (!filename) return
-      const name = String(filename)
-      if (WATCH_EXCLUDE.test(name) || !WATCH_EXTENSIONS.test(name)) return
-      pending.add(join(root, name))
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(() => { timer = null; void flush() }, 400)
-    })
-  } catch (error) {
-    log('watch unavailable: ' + (error?.message || error))
-    return () => {}
-  }
-  if (typeof watcher.on === 'function') watcher.on('error', () => { /* keep watching */ })
-  return () => {
-    if (timer) clearTimeout(timer)
-    try { watcher.close() } catch { /* already closed */ }
-  }
-}
-
-/** Create the index session for one root list (null when there is no root). */
 async function createSession({ roots, exclude, indexDir, log, onIndexFinish, pluginVersion }) {
   if (roots.length === 0) return null
   await prepareStateDirectory({ root: roots[0], stateDir: dirname(indexDir), pluginVersion, log })
@@ -363,7 +319,6 @@ async function createSession({ roots, exclude, indexDir, log, onIndexFinish, plu
     log('query init failed', error)
   }
   const timer = setTimeout(() => builder.autoStart(), 2500)
-  const stopWatch = watchProject({ root: roots[0], builder, log })
   return {
     store,
     builder,
@@ -371,7 +326,6 @@ async function createSession({ roots, exclude, indexDir, log, onIndexFinish, plu
     roots,
     dispose() {
       clearTimeout(timer)
-      stopWatch()
       builder.stop()
       store.close()
     },
@@ -715,7 +669,10 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!guard(req, res, 'POST')) return
     try {
       const body = await readJson(req)
-      if (session) session.builder.ensure(Boolean(body.full))
+      // Explicit refresh: start an incremental run right away. ensure() would
+      // skip it when the last build was under a minute ago, which is exactly
+      // the case after an edit.
+      if (session) void session.builder.run({ full: Boolean(body.full) })
       sendJson(res, 200, { ok: true, index: session ? session.builder.status() : emptyIndex() })
     } catch (error) {
       sendError(res, 500, 'internal', String(error?.message ?? error))
