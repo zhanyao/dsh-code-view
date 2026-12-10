@@ -51,6 +51,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
   - **精确**：JDK 21 `javac` Tree API（`engine/CodeEngine.java`，按需编译到 `$DSH_HOME/code-view/index/engine-classes`）；按 Maven 模块启动一个 JVM，自动生成 classpath（`mvn -o dependency:build-classpath`）并用同级模块源码做 `-sourcepath`。首次查询需要分析模块（秒级），失败自动回退名称级。
 - **性能**：全量重建 7,950 个 Java 文件约 **8 秒**（worker_threads 并行解析 + 多行批量插入 + `synchronous=OFF`；含 25 万条调用点、3,500 条表引用、530 条配置引用、6.6 万条文档，索引约 78 MB）；增量启动约 1 秒。快速打开改为服务端检索（约 0.2 秒，此前 ~2.2 秒）；引用查找并行读取（约 1.7 秒 → 0.5 秒）；代码区按视口虚拟化渲染（只挂载可见行 + 40 行预渲染，8,000 行文件不再一次性创建 8,000 个行节点）；代码行 memo 化，悬停/移动光标只重绘受影响行。
 - **索引更新（按需，不监听文件）**：打开项目时自动做一次增量扫描；代码改动后用 `code_sync`（问 git 哪些文件变了，只重建这些文件）、顶部「更多操作 → 刷新索引」、`code_status { refresh: true }`（整树增量扫描）或 `node tooling/index.mjs --root .` 手动刷新。单文件重建只解析该文件并刷新文档索引，不扫全树。不挂 `fs.watch`：大仓库上递归监听会为构建产物和编辑器临时文件产生大量唤醒与句柄开销。
+- **Lombok 访问器**：`getX` / `setX` / `isX` 在查询期解析到字段行（含父类链），`calleesOf` 结果标 `lombok: true`，`code_impact { subject: "Order#amount" }` 会把 getter/setter 调用方一起列出；不往库里写合成成员，大纲/搜索/审计计数不受影响。
 - **热更新**：`tooling/watch.mjs` 重建 `client.js`；Host 侧模块 resolve hook 让 `host/` 下任意文件改动自动重载。
 
 ### Agent 工具
@@ -157,7 +158,7 @@ node tooling/index.mjs --root . --json
 
 1. **打开项目**：立即返回，索引在后台打开并做一次增量扫描（只重解析 size/mtime 变化的文件）
 2. **定时刷新**：每 `indexRefreshMinutes` 分钟后台跑一次增量扫描（默认 5 分钟，`0` 关闭定时器，只保留手动刷新）；正在重建时跳过
-3. **手动/精确**：Agent 用 `code_sync {}`（按 `git status` 只重解析改动文件）、`code_sync { paths: [...] }`（指定文件）或 `code_sync { scan: true }`（整根增量扫描）；页面「更多操作 → 刷新索引」、`code_status { refresh: true }`、`node tooling/index.mjs --root .` 等价
+3. **手动/精确**：Agent 用 `code_sync {}`（按 `git status` 只重解析改动文件；**非 git 项目自动退化为一次整树增量扫描**）、`code_sync { paths: [...] }`（指定文件，不需要 git）或 `code_sync { scan: true }`（整根增量扫描）；页面「更多操作 → 刷新索引」、`code_status { refresh: true }`、`node tooling/index.mjs --root .` 等价
 4. 索引尚未就绪时，索引类接口返回 `409 index-starting`，页面会在下次轮询/操作时自动恢复
 
 重建时每 150 个文件提交一次事务并让出事件循环（worker 模式每 80 个结果一次），避免长时间占用主线程造成页面卡顿。
@@ -279,6 +280,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
   - **Precise**: JDK 21 `javac` Tree API (`engine/CodeEngine.java`, compiled on demand into `$DSH_HOME/code-view/index/engine-classes`). One JVM per Maven module; the classpath is generated with `mvn -o dependency:build-classpath` and sibling module sources are passed as `-sourcepath`. The first query analyses the module (seconds); failures fall back to the name-level engine.
 - **Performance**: a full rebuild of 7,950 Java files takes about **8 s** (worker_threads parsing, multi-row inserts, `synchronous=OFF`; it records ~250k call sites, 3,500 table references, 530 config references and 66k doc entries, and the index is about 78 MB); an incremental start is about 1 s. Quick open is a server-side search now (about 0.2 s instead of ~2.2 s); references read files in parallel (~1.7 s → 0.5 s); the code area renders virtualized rows (visible lines plus 40 rows of overscan, so an 8,000-line file no longer mounts 8,000 line nodes); code lines are memoized so hover and cursor moves only repaint affected rows.
 - **Index updates (on demand, no file watching)**: opening a project runs one incremental scan; after code changes use `code_sync` (asks git what changed and re-parses only those files), **More actions → Refresh index**, `code_status { refresh: true }` (one incremental scan) or `node tooling/index.mjs --root .`. A single-file rebuild re-parses just that file and refreshes the doc index, without walking the tree. A recursive `fs.watch` is deliberately not used: on a large repository it wakes up for build output and editor temp files and holds handles for no benefit.
+- **Lombok accessors**: `getX` / `setX` / `isX` resolve to the field line at query time (superclass chain included); `calleesOf` marks them `lombok: true` and `code_impact { subject: "Order#amount" }` lists the getter/setter callers. No synthetic members are written, so outline, search and audit counts stay honest.
 - **Hot reload**: `tooling/watch.mjs` rebuilds `client.js`; a Host-side resolve hook reloads any change under `host/`.
 
 ### Agent tools

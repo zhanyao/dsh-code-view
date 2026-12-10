@@ -104,13 +104,17 @@ code_verify { paths: [".../OrderService.java"] }
 
 宿主不挂 `fs.watch`：大仓库上递归监听会为构建输出和编辑器临时文件产生大量唤醒与句柄开销。索引按需更新：
 
-- `code_sync { paths? }`：只重建指定文件；不给路径时问 `git status` 哪些文件变了，只重建这些
+- `code_sync { paths }`：只重建指定文件（不需要 git）；不给路径时问 `git status` 哪些文件变了，只重建这些；**不是 git 仓库（或没装 git）时自动退化为一次整树增量扫描**
 - `code_sync { scan: true }`：整树增量扫描（stat 所有文件，只重解析变化的）
 - 页面「更多操作 → 刷新索引」、`code_status { refresh: true }` 等价于整树扫描
 - 后台每 `indexRefreshMinutes` 分钟（默认 5，`0` 关闭）自动跑一次整树增量扫描，与前端请求无关
 - 单文件重建会同时刷新该文件的符号、调用边与文档索引；删除文件会移除其行
 
 写文件后（尤其是通过 shell 或编辑器改的），先 `code_sync` 再 `code_read` / `code_search`，否则可能读到旧索引。
+
+### Lombok 访问器
+
+`getX` / `setX` / `isX` 由 Lombok 生成时没有声明成员；查询层在查询期把它们解析到字段（含父类链）。`calleesOf` 的目标会落在字段声明行并标 `lombok: true`，`code_impact { subject: "Order#amount" }` 会列出 getter/setter 的调用方。不写合成成员，大纲、搜索与审计的计数保持真实。
 
 ### 索引文档
 
@@ -295,13 +299,17 @@ code_verify { paths: [".../OrderService.java"] }
 
 The host does not mount `fs.watch`: on a large repository a recursive watch wakes up for build output and editor temp files and holds handles for no benefit. The index is updated on demand:
 
-- `code_sync { paths? }`: rebuild only the given files; with no paths it asks `git status` what changed and rebuilds exactly those
+- `code_sync { paths }`: rebuild only the given files (no git required); with no paths it asks `git status` what changed and rebuilds exactly those; a directory that is not a git repository (or a machine without git) falls back to one incremental scan
 - `code_sync { scan: true }`: one incremental scan of the whole root (stats every file, re-parses changed ones)
 - **More actions → Refresh index** and `code_status { refresh: true }` are the same whole-tree scan
 - The host also runs one whole-tree incremental scan every `indexRefreshMinutes` minutes (default 5, `0` disables); it never blocks a frontend request
 - A single-file rebuild refreshes that file's symbols, call edges and doc index; deleting a file drops its rows
 
 After writing files (especially from a shell or an editor), call `code_sync` before `code_read` / `code_search`, or you may read a stale index.
+
+### Lombok accessors
+
+`getX` / `setX` / `isX` have no declared member when Lombok generates them; the query layer resolves them to the field (superclass chain included) at query time. `calleesOf` then points at the field declaration line and marks the target `lombok: true`, while `code_impact { subject: "Order#amount" }` lists the getter/setter callers. No synthetic members are written, so outline, search and audit counts stay honest.
 
 ### Index documents
 

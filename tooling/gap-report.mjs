@@ -66,18 +66,28 @@ function callGraph() {
   const calls = Number(db.prepare('SELECT COUNT(*) AS n FROM calls').get().n)
   const unresolved = Number(db.prepare('SELECT COUNT(*) AS n FROM calls WHERE to_owner IS NULL').get().n)
 
-  // Lombok-shaped calls: an accessor name with no declared member but a field.
+  // Lombok accessors: an accessor name with no declared member but a matching
+  // field now resolves to the field at query time, so it is not a gap anymore.
   const memberKeys = new Set(db.prepare("SELECT t.fqn || '#' || m.name AS k FROM members m JOIN types t ON t.id = m.type_id WHERE m.kind = 'method'").all().map(row => row.k))
   const fieldKeys = new Set(db.prepare("SELECT t.fqn || '#' || lower(m.name) AS k FROM members m JOIN types t ON t.id = m.type_id WHERE m.kind = 'field'").all().map(row => row.k))
-  const accessorCalls = db.prepare(`SELECT o.fqn AS fqn, c.name AS name, f.path AS path FROM calls c
-    JOIN owners o ON o.id = c.to_owner JOIN files f ON f.id = c.file_id
+  const accessorCalls = db.prepare(`SELECT o.fqn AS fqn, c.name AS name, f.path AS path, fo.fqn AS from_type, c.from_member AS from_member
+    FROM calls c JOIN owners o ON o.id = c.to_owner JOIN owners fo ON fo.id = c.from_owner JOIN files f ON f.id = c.file_id
     WHERE c.name GLOB 'get[A-Z]*' OR c.name GLOB 'set[A-Z]*' OR c.name GLOB 'is[A-Z]*' LIMIT 40000`).all()
-  const lombokShaped = new Map()
+  const lombokResolved = []
+  const lombokTargets = new Map()
+  let danglingAccessors = 0
   for (const call of accessorCalls) {
     if (memberKeys.has(call.fqn + '#' + call.name)) continue
-    const prop = call.name.startsWith('is') ? call.name.slice(2) : call.name.slice(3)
-    if (!fieldKeys.has(call.fqn + '#' + prop.toLowerCase())) continue
-    lombokShaped.set(call.fqn + '#' + call.name, { fqn: call.fqn, name: call.name, path: call.path })
+    const match = /^(get|set|is)([A-Z][A-Za-z0-9_$]*)$/.exec(call.name)
+    if (!match) { danglingAccessors += 1; continue }
+    const property = match[2]
+    const candidates = [property.charAt(0).toLowerCase() + property.slice(1), property]
+    if (candidates.some(candidate => fieldKeys.has(call.fqn + '#' + candidate.toLowerCase()))) {
+      lombokResolved.push({ fqn: call.fqn, name: call.name, path: call.path, fromType: call.from_type, fromMember: call.from_member })
+      lombokTargets.set(call.fqn + '#' + call.name, { fqn: call.fqn, name: call.name, path: call.path })
+    } else {
+      danglingAccessors += 1
+    }
   }
   const lombokTypes = Number(db.prepare(`SELECT COUNT(*) AS n FROM annotations WHERE name IN ('Data','Getter','Setter','Value','Builder','Slf4j')`).get().n)
 
@@ -106,10 +116,38 @@ function callGraph() {
 
   return {
     calls, unresolved,
-    lombok: { types: lombokTypes, calls: lombokShaped.size, samples: [...lombokShaped.values()].slice(0, 5) },
+    lombok: { types: lombokTypes, targets: lombokTargets.size, calls: lombokResolved.length, dangling: danglingAccessors, samples: [...lombokTargets.values()].slice(0, 5) },
     interfaces: { total: interfaces.length, implemented: implemented.length, calls: interfaceCalls },
     mapper: { callsWithoutTable: mapperCalls.length, samples: mapperCalls.slice(0, 5), tableNameAnnotations, xmlFiles, xmlWithDynamicTable },
   }
+}
+
+/** 1b. end-to-end: calleesOf on a real caller must show Lombok targets. */
+async function lombokSample() {
+  const memberKeys = new Set(db.prepare("SELECT t.fqn || '#' || m.name AS k FROM members m JOIN types t ON t.id = m.type_id WHERE m.kind = 'method'").all().map(row => row.k))
+  const fieldKeys = new Set(db.prepare("SELECT t.fqn || '#' || lower(m.name) AS k FROM members m JOIN types t ON t.id = m.type_id WHERE m.kind = 'field'").all().map(row => row.k))
+  const rows = db.prepare(`SELECT o.fqn AS fqn, c.name AS name, fo.fqn AS from_type, c.from_member AS from_member
+    FROM calls c JOIN owners o ON o.id = c.to_owner JOIN owners fo ON fo.id = c.from_owner
+    WHERE c.name GLOB 'get[A-Z]*' OR c.name GLOB 'set[A-Z]*' OR c.name GLOB 'is[A-Z]*' LIMIT 40000`).all()
+  for (const call of rows) {
+    if (memberKeys.has(call.fqn + '#' + call.name)) continue
+    const match = /^(get|set|is)([A-Z][A-Za-z0-9_$]*)$/.exec(call.name)
+    if (!match) continue
+    const property = match[2]
+    const candidates = [property.charAt(0).toLowerCase() + property.slice(1), property]
+    if (!candidates.some(candidate => fieldKeys.has(call.fqn + '#' + candidate.toLowerCase()))) continue
+    const declaration = db.prepare(`SELECT f.path AS path, m.line AS line FROM members m JOIN files f ON f.id = m.file_id
+      JOIN types t ON t.id = m.type_id WHERE t.fqn = ? AND m.name = ? LIMIT 1`).get(call.from_type, call.from_member)
+    if (!declaration) continue
+    const callees = await query.calleesOf({ path: declaration.path, line: declaration.line, column: 1 })
+    const lombok = (callees.locations || []).filter(location => location.lombok)
+    if (lombok.length === 0) continue
+    return {
+      caller: call.from_type + '#' + call.from_member,
+      targets: lombok.slice(0, 4).map(location => `${location.name}@${location.line}`),
+    }
+  }
+  return null
 }
 
 /** 4b. take a real class -> interface call and check the flow reaches the implementation. */
@@ -270,6 +308,7 @@ const report = {
 report.preview = fixPreview(report.callGraph)
 mark('preview', section); section = Date.now()
 report.flowSample = await flowExpansionSample()
+report.lombokSample = await lombokSample()
 mark('flowSample', section)
 if (args.includes('--timing')) console.error('timings', JSON.stringify(timings))
 
@@ -283,7 +322,8 @@ if (json) {
   out.push('')
   out.push('## 1. call graph')
   out.push(`- unresolved call targets (no owner type): ${g.unresolved} / ${g.calls} = ${pct(g.unresolved, g.calls)}`)
-  out.push(`- Lombok-shaped accessor calls with no declared member: ${g.lombok.calls} (types with Lombok annotations: ${g.lombok.types})`)
+  out.push(`- Lombok accessor targets resolved to a field at query time: ${g.lombok.targets} distinct (${g.lombok.calls} call sites; ${g.lombok.types} Lombok annotations; these were the old gap)`)
+  out.push(`- accessor calls still dangling (no member, no field): ${g.lombok.dangling}`)
   for (const sample of g.lombok.samples) out.push(`    ${sample.fqn.split('.').pop()}.${sample.name}  ${sample.path}`)
   out.push(`- calls landing on an interface: ${g.interfaces.calls}; interfaces: ${g.interfaces.total}, with an implementation: ${g.interfaces.implemented}`)
   out.push(`- mapper calls without any table: ${g.mapper.callsWithoutTable}`)
@@ -306,7 +346,7 @@ if (json) {
   out.push(`- missing from skill: ${report.routing.missingFromSkill.join(', ') || 'none'}`)
   out.push('')
   out.push('## 4. fix preview (estimated from this index, no reindex)')
-  out.push(`- Lombok accessor synthesis would add ${report.preview.lombokEdges} edge(s) = ${report.preview.lombokShareOfUnresolved}% of the unresolved targets`)
+  out.push(`- Lombok accessors resolve to the field: ${report.preview.lombokEdges} call site(s) over ${report.callGraph.lombok.targets} target(s), ${report.preview.lombokShareOfUnresolved}% of the previously unresolved call sites`)
   out.push(`- interface -> implementation expansion would cover ${report.preview.interfaceCallsWithImpl} of ${g.interfaces.calls} interface calls (${report.preview.interfaceShare}%)`)
   out.push(`- BaseMapper mappers: ${report.preview.baseMappers} with ${report.preview.baseMapperCalls} call(s); generic arguments stored by the parser: ${report.preview.genericArgsStored} (entity -> @TableName entities: ${report.preview.tableNameEntities}), so entity/table mapping needs a parser change first`)
   out.push(`- test selection: ${report.preview.testClasses} test classes, ${report.preview.matchedTests} match a production class by name (X -> XTest)`)
@@ -316,6 +356,9 @@ if (json) {
   } else {
     out.push('- flow sample: no interface call with a concrete flow found')
   }
+  out.push(report.lombokSample
+    ? `- Lombok sample ${report.lombokSample.caller.split('.').pop()}: callees resolve to ${report.lombokSample.targets.join(', ')}`
+    : '- Lombok sample: no resolvable accessor caller found')
   console.log(out.join('\n'))
 }
 

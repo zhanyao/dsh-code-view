@@ -132,6 +132,29 @@ if (implPay && clientCheckout) {
   check('flow should expand the interface call to the implementation, got ' + JSON.stringify(flowTypes), flowTypes.includes('com.example.service.PaymentImpl'))
 }
 
+// Lombok accessors: getX/setX/isX resolve to the field at query time, and a
+// field's impact includes its accessor callers.
+const amountField = await query.resolveSymbolRef('com.example.model.Order#amount')
+check('resolveSymbolRef should resolve a field with its kind, got ' + JSON.stringify(amountField), Boolean(amountField && amountField.kind === 'field'))
+const callerMethod = await query.resolveSymbolRef('com.example.service.LombokCaller#apply')
+check('fixture should resolve LombokCaller.apply', Boolean(callerMethod))
+if (amountField && callerMethod) {
+  const callees = await query.calleesOf({ path: callerMethod.path, line: callerMethod.line, column: 1 })
+  const lombok = (callees.locations || []).filter(row => row.lombok)
+  check('callees should include Lombok-generated accessors, got ' + JSON.stringify(callees.locations.map(l => l.name)), lombok.length >= 3)
+  const getAmount = lombok.find(row => row.name === 'getAmount')
+  check('getAmount should point at the field line, got ' + JSON.stringify(getAmount), Boolean(getAmount && getAmount.line === amountField.line))
+  check('getAmount should be marked as a field target, got ' + JSON.stringify(getAmount), Boolean(getAmount && getAmount.field === 'amount'))
+
+  const impact = await query.impactOf({ type: 'com.example.model.Order', member: 'amount', depth: 2 })
+  const affected = impact.levels.flat().map(node => node.member)
+  check('field impact should list the accessor caller, got ' + JSON.stringify(affected), affected.includes('apply'))
+
+  const fieldCallers = await query.callersOf({ path: amountField.path, line: amountField.line, column: 1 })
+  check('field callers should include the accessor caller, got ' + JSON.stringify(fieldCallers.locations.map(l => l.name)), fieldCallers.locations.some(row => row.name === 'apply'))
+  check('field callers should mark the accessor, got ' + JSON.stringify(fieldCallers.locations), fieldCallers.locations.some(row => row.viaAccessor === 'getAmount' || row.viaAccessor === 'setAmount' || row.viaAccessor === 'isActive'))
+}
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

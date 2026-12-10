@@ -1457,12 +1457,70 @@ export function createQuery({ store, log }) {
     return index >= 0 ? text.slice(index + 1) : text
   }
 
+  // Lombok getters/setters are generated, never parsed, so they have no member
+  // rows. Resolve them to the field at query time instead of writing synthetic
+  // members into the database (outline, search and audit keep their counts).
+  const ACCESSOR_NAME = /^(get|set|is)([A-Z][A-Za-z0-9_$]*)$/
+  const accessorCache = new Map()
+
+  function fieldOfType(type, fieldName, seen = new Set(), depth = 0) {
+    if (!type || depth > 3 || seen.has(type)) return null
+    seen.add(type)
+    for (const row of statements.memberOfType.all(type, fieldName)) {
+      if (row.kind === 'field' || row.kind === 'enum-constant') {
+        return { path: row.path, line: row.line, name: row.name, owner: type }
+      }
+    }
+    const typeRow = statements.typeByFqn.all(type)[0]
+    if (!typeRow) return null
+    for (const raw of String(typeRow.extends || '').split(',')) {
+      const parent = lastSegment(raw)
+      if (!parent) continue
+      for (const candidate of statements.typesByName.all(parent).slice(0, 2)) {
+        const found = fieldOfType(candidate.fqn, fieldName, seen, depth + 1)
+        if (found) return found
+      }
+    }
+    return null
+  }
+
+  /** Field behind a Lombok accessor name: getAmount/setAmount/isActive -> amount/active. */
+  function accessorFieldOf(type, name) {
+    const match = ACCESSOR_NAME.exec(String(name || ''))
+    if (!match) return null
+    const key = type + '|' + name
+    if (accessorCache.has(key)) return accessorCache.get(key)
+    const property = match[2]
+    // getURL -> URL (JavaBeans keeps the second capital), getAmount -> amount.
+    const candidates = [...new Set([property.charAt(0).toLowerCase() + property.slice(1), property])]
+    let found = null
+    for (const candidate of candidates) {
+      found = fieldOfType(type, candidate)
+      if (found) break
+    }
+    if (accessorCache.size > 20_000) accessorCache.clear()
+    accessorCache.set(key, found)
+    return found
+  }
+
   function memberRowsOf(type, name, seen = new Set(), depth = 0) {
     if (!type || depth > 3 || seen.has(type)) return []
     seen.add(type)
     const direct = statements.memberOfType.all(type, name)
     if (direct.length > 0) {
       return direct.map(row => ({ path: row.path, line: row.line, arity: row.arity, kind: row.kind }))
+    }
+    const field = accessorFieldOf(type, name)
+    if (field) {
+      return [{
+        path: field.path,
+        line: field.line,
+        arity: null,
+        kind: 'field',
+        synthetic: true,
+        field: field.name,
+        fieldOwner: field.owner,
+      }]
     }
     const row = statements.typeByFqn.all(type)[0]
     if (!row) return []
@@ -1528,6 +1586,33 @@ export function createQuery({ store, log }) {
     return aliases.slice(0, 3)
   }
 
+  function isFieldMember(type, member) {
+    return statements.memberOfType.all(type, member).some(row => row.kind === 'field')
+  }
+
+  /** getAmount / setAmount / isAmount for the field `amount`. */
+  function accessorNamesOf(field) {
+    const cap = field.charAt(0).toUpperCase() + field.slice(1)
+    return ['get' + cap, 'set' + cap, 'is' + cap]
+  }
+
+  /**
+   * Call sites that reach a member. A field also reaches through its Lombok
+   * accessors, so `code_impact` on `Order#amount` lists getAmount/setAmount calls.
+   */
+  function callSitesOf(type, member) {
+    if (!member) return statements.callsToType.all(ownerIdOf(type))
+    const rows = statements.callsTo.all(ownerIdOf(type), member)
+    if (!isFieldMember(type, member)) return rows
+    const extra = []
+    for (const accessor of accessorNamesOf(member)) {
+      for (const row of statements.callsTo.all(ownerIdOf(type), accessor)) {
+        extra.push({ ...row, viaAccessor: accessor })
+      }
+    }
+    return rows.concat(extra)
+  }
+
   function callTargets(call) {
     const cacheKey = String(call.to_type || '') + '|' + String(call.to_simple || '') + '|' + call.name
     if (CALL_CACHE.has(cacheKey)) return CALL_CACHE.get(cacheKey)
@@ -1537,7 +1622,15 @@ export function createQuery({ store, log }) {
       if (!type || seenTypes.has(type)) return
       seenTypes.add(type)
       for (const row of memberRowsOf(type, call.name)) {
-        results.push({ type, member: call.name, path: row.path, line: row.line, arity: row.arity, interface: Boolean(isInterface) })
+        results.push({
+          type,
+          member: call.name,
+          path: row.path,
+          line: row.line,
+          arity: row.arity,
+          interface: Boolean(isInterface),
+          ...(row.synthetic ? { lombok: true, field: row.field } : {}),
+        })
       }
     }
     if (call.to_type) {
@@ -1559,6 +1652,7 @@ export function createQuery({ store, log }) {
               line: target.line,
               arity: target.arity,
               impl: true,
+              ...(target.synthetic ? { lombok: true, field: target.field } : {}),
             })
           }
         }
@@ -1694,9 +1788,7 @@ export function createQuery({ store, log }) {
     const max = Math.max(1, Math.min(500, Number(limit) || 200))
     const { symbol, type, member } = await symbolAt(path, line, column)
     if (!type) return { symbol, type: '', member: '', locations: [] }
-    const rows = member
-      ? statements.callsTo.all(ownerIdOf(type), member)
-      : statements.callsToType.all(ownerIdOf(type))
+    const rows = callSitesOf(type, member)
     const locations = []
     const seen = new Set()
     const push = (row, viaInterface) => {
@@ -1707,6 +1799,7 @@ export function createQuery({ store, log }) {
       locations.push({
         path: row.path, line: row.line, col: row.col || 1, name: row.from_member,
         kind: 'caller', container: row.from_type, viaInterface: viaInterface || null,
+        viaAccessor: row.viaAccessor || null,
       })
     }
     for (const row of rows) push(row, '')
@@ -1737,6 +1830,7 @@ export function createQuery({ store, log }) {
         locations.push({
           path: target.path, line: target.line, col: 1, name: target.member,
           kind: 'callee', container: target.type, via: { path: row.path, line: row.line },
+          ...(target.lombok ? { lombok: true, field: target.field } : {}),
         })
       }
     }
@@ -1759,9 +1853,7 @@ export function createQuery({ store, log }) {
     for (let level = 0; level < depthLimit && frontier.length > 0; level += 1) {
       const next = []
       for (const node of frontier) {
-        let rows = node.member
-          ? statements.callsTo.all(ownerIdOf(node.type), node.member)
-          : statements.callsToType.all(ownerIdOf(node.type))
+        let rows = callSitesOf(node.type, node.member)
         // A change to an implementation method also affects whoever calls it
         // through the interface.
         if (node.member) {
@@ -1790,6 +1882,7 @@ export function createQuery({ store, log }) {
             site: { path: row.path, line: row.line, col: row.col },
             level: level + 1,
             viaInterface: row.viaInterface || null,
+            viaAccessor: row.viaAccessor || null,
           })
         }
         if (truncated) break
@@ -2349,7 +2442,7 @@ export function createQuery({ store, log }) {
         member: dotted[2],
         path: members[0] ? members[0].path : row.path,
         line: members[0] ? members[0].line : row.line,
-        kind: 'method',
+        kind: members[0] ? members[0].kind : 'method',
         ref: text,
       }
     }
