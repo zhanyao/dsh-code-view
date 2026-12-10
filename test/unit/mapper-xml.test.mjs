@@ -41,3 +41,28 @@ test('a file without a mapper tag parses to an empty result', () => {
   assert.equal(parsed.namespace, '')
   assert.deepEqual(parsed.statements, [])
 })
+
+test('an include fragment contributes its tables to the statement', () => {
+  const parsed = parseMapperXml([
+    '<mapper namespace="com.example.OrderMapper">',
+    '  <sql id="fromClause">from order_item</sql>',
+    '  <select id="selectWithInclude"><include refid="fromClause"/> where id = #{id}</select>',
+    '</mapper>',
+  ].join('\n'))
+  const statement = parsed.statements.find(row => row.id === 'selectWithInclude')
+  assert.deepEqual(statement.tables, ['order_item'])
+})
+
+test('${schema}.table keeps the literal table name', () => {
+  const parsed = parseMapperXml([
+    '<mapper namespace="com.example.OrderMapper">',
+    '  <select id="selectDynamic">select * from ${schema}.order_item where id = #{id}</select>',
+    '  <select id="selectPlaceholder">select * from ${table} where id = #{id}</select>',
+    '  <select id="selectSuffix">select * from order_${suffix} where id = #{id}</select>',
+    '</mapper>',
+  ].join('\n'))
+  const byId = new Map(parsed.statements.map(row => [row.id, row]))
+  assert.deepEqual(byId.get('selectDynamic').tables, ['order_item'])
+  assert.deepEqual(byId.get('selectPlaceholder').tables, [])
+  assert.deepEqual(byId.get('selectSuffix').tables, [])
+})

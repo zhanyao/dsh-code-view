@@ -66,6 +66,20 @@ test('keeps raw supertypes and @TableName values', () => {
   assert.deepEqual(mapper.superRaw, [{ keyword: 'extends', raw: 'BaseMapper<Order>' }])
 })
 
+test('captures annotation SQL for mapper methods', () => {
+  const parsed = parseJava([
+    'package com.example.mapper;',
+    'public interface OrderMapper {',
+    '  @Select("SELECT * FROM t_order WHERE id = #{id}")',
+    '  Order selectById(Long id);',
+    '}',
+  ].join('\n'))
+  const method = parsed.members.find(member => member.name === 'selectById')
+  assert.ok(method)
+  assert.deepEqual(method.annotations, ['Select'])
+  assert.deepEqual(method.sql, { kind: 'select', text: 'SELECT * FROM t_order WHERE id = #{id}' })
+})
+
 test('reads a nested class as its own type with the container fqn', () => {
   const parsed = parseJava([
     'package com.example;',

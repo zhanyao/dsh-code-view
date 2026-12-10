@@ -153,7 +153,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 - `code_context` 默认自动装配 callees/callers（索引）；首次 callers 会触发一次引用扫描（约 20–70 ms），只需 callees 时传 `include: ['callees']`。
 - `code_nav` 的 callers/callees 现在走索引（毫秒级，不需要 JDK）；索引无法解析的位置才回退到编译器引擎，返回里的 `engine` 字段标明来源。
 - `code_path` 默认最多 7 跳、250 个节点、每个节点展开 10 条边，避免枢纽方法把搜索放大。
-- `code_flow` 默认 6 层、每层 4 个分支、最多 160 个节点；getter/setter、Stream、日志类调用会被过滤，Mapper 与 Service 优先展开；MyBatis-Plus `BaseMapper` 的方法没有 XML statement 时标 `[mapper]`，表名从 `BaseMapper<Entity>` 的实体（`@TableName` 或类名 snake_case）解析，项目自定义的 BaseMapper 包装（如 `KelpBaseMapper<T> extends BaseMapper<T>`）也支持。
+- `code_flow` 默认 6 层、每层 4 个分支、最多 160 个节点；getter/setter、Stream、日志类调用会被过滤，Mapper 与 Service 优先展开；MyBatis-Plus `BaseMapper` 的方法没有 XML statement 时标 `[mapper]`，表名从 `BaseMapper<Entity>` 的实体（`@TableName` 或类名 snake_case）解析，项目自定义的 BaseMapper 包装（如 `KelpBaseMapper<T> extends BaseMapper<T>`）也支持；XML `<include refid>` 片段表、`${schema}.t_order` 里的字面量表名、以及 `@Select/@Insert/@Update/@Delete` 注解 SQL 的表都进入同一张表索引。
 - 所有截断结果都会标记 `truncated`，并在适用时给出 `next`。
 - 索引仍在构建时，工具返回 `reason: "index-not-ready"`，稍后重试。
 
@@ -361,7 +361,9 @@ blocks the call and fires at most once per agent per ten minutes. Disable with
   expanded first. MyBatis-Plus `BaseMapper` methods without an XML statement are
   marked `[mapper]`, and their table comes from the `BaseMapper<Entity>` entity
   (`@TableName`, or the snake_case class name); project wrappers such as
-  `KelpBaseMapper<T> extends BaseMapper<T>` are followed too.
+  `KelpBaseMapper<T> extends BaseMapper<T>` are followed too. XML `<include
+  refid>` fragments, the literal side of `${schema}.t_order` and
+  `@Select`/`@Insert`/`@Update`/`@Delete` SQL all feed the same table index.
 - Every truncated result sets `truncated` and provides `next` where applicable.
 - If the index is still building, tools return `reason: "index-not-ready"`; retry.
 

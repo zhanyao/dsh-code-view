@@ -159,6 +159,7 @@ function callGraph() {
     : []
   const mapperCalls = [...mapperRows, ...baseMapperRows].filter(row => !tableRefs.has(row.fqn + '#' + row.name) && !baseMapperEntities.has(row.fqn))
   const tableNameAnnotations = Number(db.prepare("SELECT COUNT(*) AS n FROM annotations WHERE name = 'TableName'").get().n)
+  const annotationRefs = Number(db.prepare("SELECT COUNT(*) AS n FROM table_refs WHERE kind = 'annotation'").get().n)
   let xmlFiles = 0
   let xmlWithDynamicTable = 0
   for (const row of db.prepare('SELECT path FROM xml_files').all()) {
@@ -172,7 +173,7 @@ function callGraph() {
     calls, unresolved,
     lombok: { types: lombokTypes, targets: lombokTargets.size, calls: lombokResolved.length, dangling: danglingAccessors, samples: [...lombokTargets.values()].slice(0, 5) },
     interfaces: { total: interfaces.length, implemented: implemented.length, calls: interfaceCalls },
-    mapper: { callsWithoutTable: mapperCalls.length, samples: mapperCalls.slice(0, 5), tableNameAnnotations, xmlFiles, xmlWithDynamicTable, resolvedMappers: baseMapperEntities.size, resolvedTables: mapperTables.size, baseMapperFqns: [...baseMapperEntities.keys()].slice(0, 800) },
+    mapper: { callsWithoutTable: mapperCalls.length, samples: mapperCalls.slice(0, 5), tableNameAnnotations, annotationRefs, xmlFiles, xmlWithDynamicTable, resolvedMappers: baseMapperEntities.size, resolvedTables: mapperTables.size, baseMapperFqns: [...baseMapperEntities.keys()].slice(0, 800) },
   }
 }
 
@@ -381,7 +382,7 @@ if (json) {
   out.push(`- calls landing on an interface: ${g.interfaces.calls}; interfaces: ${g.interfaces.total}, with an implementation: ${g.interfaces.implemented}`)
   out.push(`- mapper calls without any table: ${g.mapper.callsWithoutTable}`)
   for (const sample of g.mapper.samples) out.push(`    ${sample.fqn.split('.').pop()}.${sample.name}  ${sample.path}`)
-  out.push(`- mapper XML files: ${g.mapper.xmlFiles}, with ${'${'}…${'}'} dynamic names: ${g.mapper.xmlWithDynamicTable}; @TableName annotations: ${g.mapper.tableNameAnnotations}`)
+  out.push(`- mapper XML files: ${g.mapper.xmlFiles}, with ${'${'}…${'}'} dynamic names: ${g.mapper.xmlWithDynamicTable}; @TableName annotations: ${g.mapper.tableNameAnnotations}; annotation SQL refs: ${g.mapper.annotationRefs || 0}`)
   out.push('')
   out.push('## 2. verification closure')
   out.push(`- test source files in the index: ${report.verification.testFiles}`)

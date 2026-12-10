@@ -8,8 +8,9 @@ import { existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, clo
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
+import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '10'
+const SCHEMA_VERSION = '11'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -114,6 +115,9 @@ CREATE TABLE IF NOT EXISTS table_refs (
   col INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_table_refs_name ON table_refs(table_name);
+-- Java annotation SQL (@Select/...) stores its tables by file path; the XML
+-- writer deletes rows by path too.
+CREATE INDEX IF NOT EXISTS idx_table_refs_path ON table_refs(path);
 -- Config keys: definitions in application*.yml/properties and references from
 -- annotations (Value, ConfigurationProperties, ConditionalOnProperty).
 CREATE TABLE IF NOT EXISTS config_refs (
@@ -238,7 +242,7 @@ export function openStore(indexDir, roots) {
   }
 
   /**
-   * Re-point the stored absolute paths when the project moved — the case that
+   * Re-point the stored absolute paths when the project moved 鈥?the case that
    * makes a CI-built index reusable: it was written under the CI workspace path
    * and is opened under the developer's checkout path. Only the prefix changes;
    * `rel`, ids and every join stay valid.
@@ -440,6 +444,16 @@ export function openStore(indexDir, roots) {
         ])
       }
       insertMembers(memberRows)
+      // Annotation SQL (@Select/@Insert/@Update/@Delete) never appears in XML;
+      // its tables go into the same table_refs table so table impact and flow
+      // reach them. Rows are keyed by this file's path.
+      statements.deleteTableRefsByPath.run(filePath)
+      for (const member of parsed.members || []) {
+        if (!member.sql || !member.sql.text) continue
+        for (const table of tablesInSql(member.sql.text)) {
+          statements.insertTableRef.run(table, filePath, member.owner || '', member.name, 'annotation', member.line || 1, member.col || 1)
+        }
+      }
       if (Array.isArray(parsed.calls) && parsed.calls.length > 0) {
         const callRows = []
         for (const call of parsed.calls) {
@@ -609,3 +623,4 @@ export function openStore(indexDir, roots) {
     },
   }
 }
+

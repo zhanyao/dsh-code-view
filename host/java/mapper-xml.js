@@ -47,12 +47,29 @@ function tagEnd(text, start) {
 
 const STATEMENT_TAGS = ['select', 'insert', 'update', 'delete', 'sql', 'resultMap']
 
-const TABLE_PATTERN = /\b(?:from|join|into|update|delete\s+from)\s+([`"[]?)([A-Za-z_][\w.$]*)\1?/gi
+const TABLE_PATTERN = /\b(?:from|join|into|update|delete\s+from)\s+([`"[]?)([A-Za-z0-9_$][\w.${}]*)\1?/gi
+
+/** `${schema}.t_order` -> t_order; `t_order_${suffix}` and `${table}` stay unresolved. */
+function dynamicTableName(value) {
+  const parts = String(value).split('.')
+  const literals = []
+  for (const part of parts) {
+    if (!part.includes('${')) {
+      if (part) literals.push(part)
+      continue
+    }
+    // A segment that is only a placeholder carries no literal name; a mixed
+    // segment (`t_order_${x}`) is too ambiguous to guess.
+    if (!/^\$\{[^}]*\}$/.test(part)) return ''
+  }
+  return literals.length > 0 ? literals[literals.length - 1].toLowerCase() : ''
+}
 
 function normalizeTable(name) {
   let value = String(name || '').trim()
   value = value.replace(/^[`"[]+/, '').replace(/[`"\]]+$/, '')
-  if (!value || value.includes('${') || value.includes('#{')) return ''
+  if (!value || value.includes('#{')) return ''
+  if (value.includes('${')) return dynamicTableName(value)
   // Schema-qualified names keep only the last segment: `shop.order` -> `order`.
   const dot = value.lastIndexOf('.')
   if (dot >= 0) value = value.slice(dot + 1)
@@ -60,7 +77,7 @@ function normalizeTable(name) {
 }
 
 /** Tables referenced by one SQL statement body, de-duplicated. */
-function tablesIn(body) {
+export function tablesInSql(body) {
   const found = new Map()
   TABLE_PATTERN.lastIndex = 0
   let match
@@ -71,6 +88,8 @@ function tablesIn(body) {
   }
   return [...found.keys()]
 }
+
+const tablesIn = tablesInSql
 
 /**
  * @param {string} text
@@ -88,6 +107,7 @@ export function parseMapperXml(text) {
     result.namespace = namespace.value
     result.namespacePosition = position(starts, namespace.offset)
   }
+  const raw = []
   for (const tag of STATEMENT_TAGS) {
     const pattern = new RegExp('<' + tag + '\\b', 'gi')
     let match
@@ -97,15 +117,46 @@ export function parseMapperXml(text) {
       const id = attribute(text, match.index + match[0].length, end, 'id')
       if (id) {
         // Statement body: up to the matching close tag. `<select ... />` has none.
-        let tables = []
+        let body = ''
         if (text[end - 1] !== '/') {
           const close = text.toLowerCase().indexOf('</' + tag, end + 1)
-          if (close > 0) tables = tablesIn(text.slice(end + 1, close))
+          if (close > 0) body = text.slice(end + 1, close)
         }
-        result.statements.push({ id: id.value, kind: tag, tables, ...position(starts, id.offset) })
+        raw.push({ id: id.value, kind: tag, body, ...position(starts, id.offset) })
       }
       pattern.lastIndex = end
     }
+  }
+
+  // <sql> fragments can carry FROM/JOIN clauses; a statement that includes one
+  // via <include refid="..."> inherits its tables.
+  const fragments = new Map()
+  for (const statement of raw) {
+    if (statement.kind === 'sql') fragments.set(statement.id, statement.body)
+  }
+  const INCLUDE = /<include\b[^>]*\brefid\s*=\s*["']([^"']+)["'][^>]*>/gi
+  const tablesWithIncludes = (body, depth = 0) => {
+    const tables = tablesInSql(body)
+    if (depth > 3) return tables
+    for (const match of String(body).matchAll(INCLUDE)) {
+      const ref = match[1].trim().split('.').pop()
+      const fragment = fragments.get(ref)
+      if (!fragment) continue
+      for (const table of tablesWithIncludes(fragment, depth + 1)) {
+        if (!tables.includes(table)) tables.push(table)
+      }
+    }
+    return tables
+  }
+
+  for (const statement of raw) {
+    result.statements.push({
+      id: statement.id,
+      kind: statement.kind,
+      tables: tablesWithIncludes(statement.body),
+      line: statement.line,
+      col: statement.col,
+    })
   }
   return result
 }

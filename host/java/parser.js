@@ -15,6 +15,9 @@ const MODIFIERS = new Set([
 
 const TYPE_KEYWORDS = new Set(['class', 'interface', 'enum', 'record'])
 
+/** MyBatis annotation statements that carry SQL instead of an XML statement. */
+const SQL_ANNOTATIONS = new Set(['Select', 'Insert', 'Update', 'Delete'])
+
 const PRIMITIVES = new Set(['boolean', 'byte', 'char', 'short', 'int', 'long', 'float', 'double', 'void', 'var'])
 
 /** `List<String>[]` -> `List`. Duplicated in the query layer on purpose (no shared module). */
@@ -196,6 +199,7 @@ export function parseJava(text) {
   let pendingModifiers = ''
   let pendingAnnotations = []
   let pendingTableName = ''
+  let pendingAnnotationSql = null
   let index = 0
 
   const currentType = () => (typeStack.length > 0 ? typeStack[typeStack.length - 1] : null)
@@ -214,18 +218,18 @@ export function parseJava(text) {
 
     if (token.t === 'doc') { pendingDoc = docSummary(token.v); i += 1; continue }
     if (token.t === 'cmt') { i += 1; continue }
-    if (token.v === ';') { pendingDoc = ''; pendingModifiers = ''; pendingAnnotations = []; pendingTableName = ''; i += 1; continue }
+    if (token.v === ';') { pendingDoc = ''; pendingModifiers = ''; pendingAnnotations = []; pendingTableName = ''; pendingAnnotationSql = null; i += 1; continue }
     if (token.v === '}') {
       depth -= 1
       while (typeStack.length > 0 && depth < typeStack[typeStack.length - 1].bodyDepth) typeStack.pop()
       pendingDoc = ''
       pendingModifiers = ''
       pendingAnnotations = []
-      pendingTableName = ''
+      pendingTableName = ''; pendingAnnotationSql = null
       i += 1
       continue
     }
-    if (token.v === '{') { depth += 1; pendingModifiers = ''; pendingAnnotations = []; pendingTableName = ''; i += 1; continue }
+    if (token.v === '{') { depth += 1; pendingModifiers = ''; pendingAnnotations = []; pendingTableName = ''; pendingAnnotationSql = null; i += 1; continue }
 
     // package / import
     if (token.t === 'kw' && token.v === 'package') {
@@ -258,24 +262,29 @@ export function parseJava(text) {
       while (j < tokens.length && (tokens[j].t === 'id' || tokens[j].v === '.')) { nameParts.push(tokens[j].v); j += 1 }
       let argsEnd = j
       let annotationValue = ''
+      let annotationSql = ''
+      const simpleName = nameParts[nameParts.length - 1] || ''
       if (tokens[j] && tokens[j].v === '(') {
         const open = j
         const end = findMatching(tokens, j, '(', ')')
         argsEnd = end >= 0 ? end : j
-        const simple = nameParts[nameParts.length - 1]
+        const strings = []
+        for (let k = open + 1; k < (end >= 0 ? end : tokens.length); k += 1) {
+          if (tokens[k].t === 'str') strings.push(tokens[k].v)
+        }
         // @TableName("t_order") / @TableName(value = "t_order"): MyBatis-Plus
         // entity-to-table mapping, kept for BaseMapper CRUD resolution.
-        if (simple === 'TableName') {
-          for (let k = open + 1; k < (end >= 0 ? end : tokens.length); k += 1) {
-            if (tokens[k].t === 'str') { annotationValue = tokens[k].v; break }
-          }
-        }
+        if (simpleName === 'TableName' && strings.length > 0) annotationValue = strings[0]
+        // @Select/@Insert/@Update/@Delete carry SQL that never appears in XML;
+        // its tables feed the same table_refs table as the XML statements.
+        if (SQL_ANNOTATIONS.has(simpleName) && strings.length > 0) annotationSql = strings.join(' ')
         j = end >= 0 ? end + 1 : j + 1
       }
       const annotation = nameParts.join('.')
       if (annotation) {
         pendingAnnotations.push(annotation)
         if (annotationValue) pendingTableName = annotationValue
+        if (annotationSql) pendingAnnotationSql = { kind: simpleName.toLowerCase(), text: annotationSql }
         captureConfigRefs(tokens, i, argsEnd, annotation, result)
       }
       i = j
@@ -298,7 +307,7 @@ export function parseJava(text) {
         pendingDoc = ''
         pendingModifiers = ''
         pendingAnnotations = []
-        pendingTableName = ''
+        pendingTableName = ''; pendingAnnotationSql = null
         if (parsed.brace >= 0) {
           depth += 1
           typeStack.push({ bodyDepth: depth, type: parsed.type })
@@ -316,6 +325,10 @@ export function parseJava(text) {
         member.kind = 'enumconst'
       }
       member.annotations = pendingAnnotations.slice()
+      if (pendingAnnotationSql) {
+        member.sql = pendingAnnotationSql
+        pendingAnnotationSql = null
+      }
       if (pendingModifiers) {
         member.modifiers = (pendingModifiers + (member.modifiers ? ' ' + member.modifiers : '')).trim()
         pendingModifiers = ''

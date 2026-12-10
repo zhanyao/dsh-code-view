@@ -160,6 +160,11 @@ if (amountField && callerMethod) {
 const orderTable = await query.tableImpact({ table: 't_order' })
 check('table t_order should be reached from BaseMapper, got ' + JSON.stringify(orderTable.mappers.map(m => m.namespace)), orderTable.mappers.some(row => row.namespace === 'com.example.mapper.OrderCrudMapper' && row.kind === 'basemapper'))
 check('table t_order callers should include loadOrder, got ' + JSON.stringify(orderTable.callers.map(c => c.member)), orderTable.callers.some(c => c.member === 'loadOrder'))
+check('annotation SQL should reach the table index, got ' + JSON.stringify(orderTable.mappers), orderTable.mappers.some(row => row.namespace === 'com.example.mapper.OrderCrudMapper' && row.statement === 'selectById' && row.kind === 'annotation'))
+
+const itemTable = await query.tableImpact({ table: 'order_item' })
+check('an <include> fragment should contribute its table, got ' + JSON.stringify(itemTable.mappers), itemTable.mappers.some(row => row.statement === 'selectWithInclude'))
+check('a ${schema}.table name should resolve to the literal table, got ' + JSON.stringify(itemTable.mappers), itemTable.mappers.some(row => row.statement === 'selectDynamic'))
 
 const userTable = await query.tableImpact({ table: 'customer_user' })
 check('a table without @TableName should use the snake_case name, got ' + JSON.stringify(userTable.mappers.map(m => m.namespace)), userTable.mappers.some(row => row.namespace === 'com.example.mapper.CustomerUserMapper'))
