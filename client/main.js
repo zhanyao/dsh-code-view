@@ -785,6 +785,24 @@ const STYLES = `
 .cv-diff-line.add { background: rgba(63,185,80,.13); }
 .cv-diff-line.del { background: rgba(248,81,73,.13); }
 .cv-diff-line.hunk { color: var(--cv-accent); background: var(--cv-panel-2); }
+.cv-tool-view { overflow:auto; max-height:70vh; padding:8px 10px 16px; font-size:11.5px; }
+.cv-flow-row { display:flex; gap:8px; align-items:baseline; padding:2px 6px; border-radius:4px; white-space:nowrap; }
+.cv-flow-row:hover { background: var(--cv-hover); }
+.cv-flow-branch { color: var(--cv-faint); font-size:10px; }
+.cv-flow-name { font-family: ui-monospace, Consolas, monospace; color: var(--cv-text); }
+.cv-flow-dup { color: var(--cv-faint); }
+.cv-flow-link { color: var(--cv-accent); cursor:pointer; font-size:10.5px; text-decoration:none; }
+.cv-flow-link:hover { text-decoration:underline; }
+.cv-chip { border:1px solid var(--cv-border); border-radius:6px; padding:0 5px; font-size:9.5px; color:var(--cv-muted); }
+.cv-chip-table { color: var(--cv-accent); border-color: var(--cv-accent-soft); }
+.cv-audit-head { display:flex; gap:8px; align-items:baseline; margin:10px 2px 2px; padding-bottom:3px; border-bottom:1px solid var(--cv-border); }
+.cv-audit-title { font-weight:600; }
+.cv-audit-count { margin-left:auto; color: var(--cv-muted); font-size:10.5px; }
+.cv-audit-row { display:flex; gap:8px; align-items:baseline; padding:2px 6px 2px 14px; border-radius:4px; }
+.cv-audit-row:hover { background: var(--cv-hover); }
+.cv-audit-item { font-family: ui-monospace, Consolas, monospace; }
+.cv-audit-detail { color: var(--cv-muted); font-size:10.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:50%; }
+.cv-audit-more { color: var(--cv-faint); padding:2px 14px; font-size:10.5px; }
 .cv-git-diff { flex:0 0 auto; border:0; background:transparent; color: var(--cv-faint); cursor:pointer; font-size:11px; padding:0 3px; }
 .cv-git-diff:hover { color: var(--cv-accent); }
 .cv-type { max-height: 64vh; }
@@ -2344,20 +2362,122 @@ function linkifiedText(text, onOpen) {
   return nodes
 }
 
+function toolRowLocation(item, onOpen) {
+  if (!item || !item.path) return null
+  const line = item.line || 1
+  return h('a', {
+    key: 'loc',
+    className: 'cv-flow-link',
+    title: item.path,
+    onClick: event => { if (event) event.stopPropagation(); if (onOpen) onOpen(item.path, line) },
+  }, basename(item.path) + ':' + line)
+}
+
+function FlowTreeView({ node, onOpen }) {
+  const rows = []
+  const walk = (current, depth) => {
+    if (!current) return
+    const label = ((current.type || '').split('.').pop() || '?') + (current.member ? '.' + current.member : '')
+    rows.push(h('div', {
+      key: 'r' + rows.length,
+      className: 'cv-flow-row',
+      style: { paddingLeft: 8 + depth * 18 },
+      title: current.type || '',
+    }, [
+      depth > 0 ? h('span', { key: 'b', className: 'cv-flow-branch' }, '└') : null,
+      h('span', { key: 'n', className: 'cv-flow-name' }, label),
+      current.tables && current.tables.length ? h('span', { key: 't', className: 'cv-chip cv-chip-table' }, '⌗ ' + current.tables.join(', ')) : null,
+      current.mapper ? h('span', { key: 'm', className: 'cv-chip' }, 'mapper') : null,
+      current.impl ? h('span', { key: 'i', className: 'cv-chip' }, 'impl') : null,
+      current.lombok ? h('span', { key: 'l', className: 'cv-chip' }, 'lombok') : null,
+      current.dup ? h('span', { key: 'd', className: 'cv-flow-dup' }, '↺') : null,
+      toolRowLocation(current, onOpen),
+    ]))
+    for (const child of current.children || []) walk(child, depth + 1)
+  }
+  walk(node, 0)
+  return h('div', { className: 'cv-tool-view' }, rows)
+}
+
+function AuditTableView({ data, onOpen }) {
+  const rows = []
+  for (const rule of data.rules || []) {
+    if (!rule.count) continue
+    rows.push(h('div', { key: 'h' + rule.key, className: 'cv-audit-head' }, [
+      h('span', { key: 't', className: 'cv-audit-title' }, rule.title || rule.key),
+      rule.severity ? h('span', { key: 's', className: 'cv-chip' }, rule.severity) : null,
+      h('span', { key: 'c', className: 'cv-audit-count' }, String(rule.count)),
+    ]))
+    for (const item of (rule.items || []).slice(0, 8)) {
+      const label = item.type
+        ? ((item.type.split('.').pop() || '') + (item.member ? '.' + item.member : ''))
+        : item.namespace
+          ? ((item.namespace.split('.').pop() || '') + '.' + (item.statement || ''))
+          : (item.key || '')
+      const detail = Array.isArray(item.items) ? item.items.slice(0, 3).join(', ') : ''
+      rows.push(h('div', { key: 'i' + rows.length, className: 'cv-audit-row' }, [
+        h('span', { key: 'l', className: 'cv-audit-item', title: label }, label),
+        detail ? h('span', { key: 'd', className: 'cv-audit-detail' }, detail) : null,
+        item.count && item.namespace ? h('span', { key: 'c', className: 'cv-chip' }, item.count + ' defs') : null,
+        toolRowLocation(item, onOpen),
+      ]))
+    }
+    const shown = (rule.items || []).length
+    if (rule.count > shown) rows.push(h('div', { key: 'm' + rule.key, className: 'cv-audit-more' }, '… ' + (rule.count - shown) + ' more'))
+  }
+  return h('div', { className: 'cv-tool-view' }, rows.length > 0 ? rows : [h('div', { key: 'empty', className: 'cv-msg' }, 'No findings.')])
+}
+
+function ImpactTableView({ data, onOpen }) {
+  const rows = []
+  ;(data.levels || []).forEach((level, index) => {
+    rows.push(h('div', { key: 'lh' + index, className: 'cv-audit-head' }, [
+      h('span', { key: 't', className: 'cv-audit-title' }, 'Level ' + (index + 1)),
+      h('span', { key: 'c', className: 'cv-audit-count' }, String(level.length)),
+    ]))
+    for (const node of level.slice(0, 40)) {
+      rows.push(h('div', { key: 'lv' + rows.length, className: 'cv-audit-row' }, [
+        h('span', { key: 'n', className: 'cv-audit-item', title: node.type || '' }, ((node.type || '').split('.').pop() || '') + (node.member ? '.' + node.member : '')),
+        node.viaInterface ? h('span', { key: 'v', className: 'cv-chip' }, 'via ' + node.viaInterface.split('.').pop()) : null,
+        node.viaAccessor ? h('span', { key: 'a', className: 'cv-chip' }, node.viaAccessor) : null,
+        toolRowLocation(node, onOpen),
+      ]))
+    }
+    if (level.length > 40) rows.push(h('div', { key: 'lm' + index, className: 'cv-audit-more' }, '… ' + (level.length - 40) + ' more'))
+  })
+  return h('div', { className: 'cv-tool-view' }, rows.length > 0 ? rows : [h('div', { key: 'empty', className: 'cv-msg' }, 'No callers.')])
+}
+
 function ToolOutputModal({ state, onClose, onOpen }) {
+  const [raw, setRaw] = React.useState(false)
+  const data = state.data || null
+  const structured = data && (data.tree || Array.isArray(data.rules) || Array.isArray(data.levels))
+  const body = raw || !structured
+    ? h('pre', {
+        key: 'text',
+        className: 'cv-diff-body',
+        style: { whiteSpace: 'pre-wrap', margin: 0, padding: '10px 14px', overflow: 'auto', maxHeight: '70vh', fontFamily: 'var(--cv-mono, monospace)', fontSize: '11.5px', lineHeight: '1.55' },
+      }, onOpen ? linkifiedText(state.text || '', onOpen) : (state.text || '（空）'))
+    : data.tree
+      ? h(FlowTreeView, { key: 'flow', node: data.tree, onOpen })
+      : Array.isArray(data.rules)
+        ? h(AuditTableView, { key: 'audit', data, onOpen })
+        : h(ImpactTableView, { key: 'impact', data, onOpen })
   return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
     h('div', { className: 'cv-palette cv-diff' }, [
       h('div', { key: 'head', className: 'cv-palette-head' }, [
         h('span', { key: 'name', className: 'cv-palette-name' }, state.title || '结果'),
+        structured ? h('button', {
+          key: 'raw',
+          className: 'cv-icon-btn' + (raw ? ' is-on' : ''),
+          title: raw ? '结构化视图' : '原始文本',
+          onClick: () => setRaw(value => !value),
+        }, raw ? '结构化' : '文本') : null,
         h('button', { key: 'x', className: 'cv-icon-btn', onClick: onClose }, '×'),
       ]),
       state.loading ? h('div', { key: 'l', className: 'cv-msg' }, '加载中…')
         : state.error ? h('div', { key: 'e', className: 'cv-msg cv-err' }, state.error)
-          : h('pre', {
-            key: 'body',
-            className: 'cv-diff-body',
-            style: { whiteSpace: 'pre-wrap', margin: 0, padding: '10px 14px', overflow: 'auto', maxHeight: '70vh', fontFamily: 'var(--cv-mono, monospace)', fontSize: '11.5px', lineHeight: '1.55' },
-          }, onOpen ? linkifiedText(state.text || '', onOpen) : (state.text || '（空）')),
+          : body,
     ]))
 }
 
@@ -2660,7 +2780,7 @@ function Page(props) {
       const value = await api('/tool', { name, args })
       const result = value && value.value ? value.value : null
       const text = result && typeof result.text === 'string' ? result.text : JSON.stringify(result, null, 2)
-      setToolView({ open: true, title, text, loading: false, error: '' })
+      setToolView({ open: true, title, text, data: result, loading: false, error: '' })
     } catch (error) {
       setToolView({ open: true, title, text: '', loading: false, error: String(error && error.message ? error.message : error) })
     }

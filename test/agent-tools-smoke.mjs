@@ -222,6 +222,8 @@ async function main() {
   const audit = await call('code_audit', { limit: 2 })
   if (!Array.isArray(audit.rules) || audit.rules.length === 0) throw new Error('audit returned no rules')
   if (typeof audit.total !== 'number') throw new Error('audit returned no total')
+  // The page renders audit as a table: every rule needs an items array.
+  if (!audit.rules.every(rule => Array.isArray(rule.items))) throw new Error('audit rule items missing for the UI')
 
   // A flow from a real method that calls something should reach a callee. The
   // first method with calls can be a config @Bean whose calls are all noise, so
@@ -238,6 +240,8 @@ async function main() {
     if (flow.ok && flow.nodes >= 2) { expanded = flow; break }
   }
   if (candidates.length > 0 && !expanded) throw new Error('no method produced a flow with callees')
+  // The page renders the flow as a tree: the structured root must be there.
+  if (expanded && (!expanded.tree || !Array.isArray(expanded.tree.children))) throw new Error('flow returned no tree for the UI')
 
   const diff = await call('code_diff', {})
   if (!diff.text) throw new Error('diff returned nothing')
