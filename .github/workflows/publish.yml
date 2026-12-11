@@ -52,6 +52,25 @@ jobs:
         if: github.event_name == 'push' || inputs.publish_npm
         run: npm publish --provenance --access public
 
+      # npm may route a trusted-publisher release through staged publishing: the
+      # command exits 0, but the version is not installable until a maintainer
+      # approves it with 2FA. Surface that instead of reporting a green release.
+      - name: Confirm npm visibility (or report the staged approval)
+        if: github.event_name == 'push' || inputs.publish_npm
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          for i in 1 2 3 4 5 6; do
+            if npm view "@zhanyao666/dsh-code-view@$VERSION" version >/dev/null 2>&1; then
+              echo "npm: @zhanyao666/dsh-code-view@$VERSION is public"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning title=npm approval pending::@zhanyao666/dsh-code-view@$VERSION is staged. Approve it with 2FA: https://www.npmjs.com/package/@zhanyao666/dsh-code-view (Staged publishes), or run npm stage list / npm stage approve."
+          echo "### npm approval pending" >> "$GITHUB_STEP_SUMMARY"
+          echo "Version $VERSION is staged; approve it at https://www.npmjs.com/package/@zhanyao666/dsh-code-view" >> "$GITHUB_STEP_SUMMARY"
+
       # GitHub Packages is a separate registry. Its npm scope must match the
       # repository owner, so the mirror is published as @zhanyao/dsh-code-view.
       - name: Publish mirror to GitHub Packages

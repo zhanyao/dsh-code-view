@@ -5,7 +5,7 @@
 
 [中文](#chinese) | [English](#english)
 
-更新记录 / Changelog: [CHANGELOG.md](https://github.com/zhanyao/dsh-code-view/blob/main/CHANGELOG.md)
+更新记录 / Changelog: [CHANGELOG.md](https://github.com/zhanyao/dsh-code-view/blob/main/CHANGELOG.md) · 发布流程 / Releasing: [docs/RELEASING.md](https://github.com/zhanyao/dsh-code-view/blob/main/docs/RELEASING.md)
 
 <a id="chinese"></a>
 ## 中文
