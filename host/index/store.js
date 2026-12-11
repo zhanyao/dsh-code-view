@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '23'
+const SCHEMA_VERSION = '24'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -720,6 +720,20 @@ export function openStore(indexDir, roots) {
     writeXmlFile,
     removeXmlFile,
     writeContentFile: (path, kind, text) => writeContent(path, kind, text),
+    /** Drop indexed text for config/Markdown/SQL files deleted from disk. */
+    pruneContent() {
+      try {
+        const rows = db.prepare('SELECT DISTINCT path FROM content_chunks').all()
+        let removed = 0
+        for (const row of rows) {
+          if (row && row.path && !existsSync(row.path)) {
+            clearContent(row.path)
+            removed += 1
+          }
+        }
+        return removed
+      } catch { return 0 }
+    },
     /**
      * Compact the index after a full rebuild: FTS5 keeps merged b-tree segments
      * and in-place rebuilds leave pages behind, so ~67 MB on a large project is

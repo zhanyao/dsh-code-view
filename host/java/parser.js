@@ -410,6 +410,45 @@ function scanBody(tokens, start, end, caller, result) {
     const prev = tokens[i - 1]
     const next = tokens[i + 1]
 
+    // Environment.getProperty("key") reads a configuration key outside an
+    // annotation, so record it next to @Value/@ConditionalOnProperty refs.
+    if (token.v === 'getProperty' && next && next.v === '(' && tokens[i + 2] && tokens[i + 2].t === 'str') {
+      const key = String(tokens[i + 2].v || '').trim()
+      if (/^[A-Za-z0-9_][\w.\-[\]]*$/.test(key) && key.length <= 200) {
+        const receiver = prev && prev.v === '.' && tokens[i - 2] ? tokens[i - 2].v : ''
+        result.configRefs.push({
+          key,
+          kind: 'getProperty',
+          source: receiver && receiver !== 'System' ? receiver : 'System',
+          detail: '',
+          line: token.line,
+          col: token.col,
+        })
+      }
+    }
+
+    // Foo::bar and this::bar are call edges too; they are not invocations, so
+    // record the reference and skip the call-with-arguments path.
+    if (tokens[i - 1] && tokens[i - 1].v === ':' && tokens[i - 2] && tokens[i - 2].v === ':') {
+      const owner = tokens[i - 3]
+      if (owner && (owner.t === 'id' || owner.v === 'this' || owner.v === 'super')) {
+        result.calls.push({
+          fromType: type ? type.fqn : '',
+          fromMember: method.name,
+          fromLine: method.line,
+          fromArity: method.arity === undefined ? null : method.arity,
+          name: token.v,
+          arity: null,
+          kind: 'method-ref',
+          line: token.line,
+          col: token.col,
+          receiver: owner.v,
+          hint: hintOf(owner.v),
+        })
+        continue
+      }
+    }
+
     // `Type name` / `List<Foo> name`: remember the local's declared type.
     if (next && next.t === 'id' && (!prev || (prev.v !== '.' && prev.v !== '@'))) {
       const declaration = localDeclarationAt(tokens, i, end)

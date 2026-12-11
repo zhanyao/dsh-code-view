@@ -290,6 +290,8 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     await indexXml()
     await indexConfigFiles()
     await indexMarkdownFiles()
+    // Deleted config/Markdown/SQL files must not keep answering content search.
+    try { progress.contentPruned = store.pruneContent() } catch { progress.contentPruned = 0 }
     if (progress.parsed > 0 || progress.removed > 0) {
       try { progress.docsFts = store.rebuildDocs() } catch { progress.docsFts = false }
     }
@@ -317,23 +319,71 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     const seen = new Set()
     const pending = []
     const forced = typeof store.getMeta === 'function' && store.getMeta('needsFullReparse') === '1'
-    for (const entry of await collectXmlFiles(roots, exclude)) {
+    const xmlEntries = await collectXmlFiles(roots, exclude)
+    for (const entry of xmlEntries) {
       seen.add(entry.path)
       const previous = known.get(entry.path)
       if (forced || !previous || previous.size !== entry.size || previous.mtime !== entry.mtime) pending.push(entry)
     }
     progress.xmlTotal = seen.size
     progress.xmlParsed = 0
-    for (const entry of pending) {
+    // Parse every mapper XML so a statement can inherit tables from an `<sql>`
+    // fragment in another file of the same namespace (or a qualified `ns.id`).
+    const parsedXml = []
+    for (const entry of xmlEntries) {
       if (stopped) break
       try {
         const source = decode(await fs.readFile(entry.path))
-        const parsed = parseMapperXml(source)
-        store.writeXmlFile(entry.path, entry.size, entry.mtime, parsed, source)
-        progress.xmlParsed += 1
+        parsedXml.push({ entry, parsed: parseMapperXml(source), source })
       } catch (error) {
         log('mapper xml failed', entry.path, error?.message)
       }
+    }
+    const fragments = new Map()
+    for (const { parsed } of parsedXml) {
+      for (const fragment of parsed.fragments || []) {
+        const key = (parsed.namespace || '') + '#' + fragment.id
+        const previous = fragments.get(key)
+        fragments.set(key, {
+          tables: [...new Set([...(previous?.tables || []), ...(fragment.tables || [])])],
+          includes: [...(previous?.includes || []), ...(fragment.includes || [])],
+        })
+      }
+    }
+    const resolveRef = (namespace, id, depth = 0, trail = new Set()) => {
+      if (depth > 5) return []
+      const key = namespace + '#' + id
+      if (trail.has(key)) return []
+      trail.add(key)
+      const fragment = fragments.get(key)
+      if (!fragment) return []
+      const tables = new Set(fragment.tables)
+      for (const include of fragment.includes) {
+        const at = include.lastIndexOf('.')
+        const nextNs = at > 0 ? include.slice(0, at) : namespace
+        const nextId = at > 0 ? include.slice(at + 1) : include
+        for (const table of resolveRef(nextNs, nextId, depth + 1, trail)) tables.add(table)
+      }
+      return [...tables]
+    }
+    for (const { entry, parsed, source } of parsedXml) {
+      if (stopped) break
+      for (const statement of parsed.statements || []) {
+        const tables = new Set(statement.tables || [])
+        for (const include of statement.includes || []) {
+          const at = include.lastIndexOf('.')
+          const refNs = at > 0 ? include.slice(0, at) : (parsed.namespace || '')
+          const refId = at > 0 ? include.slice(at + 1) : include
+          for (const table of resolveRef(refNs, refId)) tables.add(table)
+        }
+        statement.tables = [...tables]
+      }
+      try {
+        store.writeXmlFile(entry.path, entry.size, entry.mtime, parsed, source)
+      } catch (error) {
+        log('mapper xml failed', entry.path, error?.message)
+      }
+      progress.xmlParsed += 1
       if (progress.xmlParsed % 50 === 0) await new Promise(resolve => setImmediate(resolve))
     }
     for (const [path, row] of known) {
@@ -367,6 +417,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     const MAX_FILES = 800
     const MAX_BYTES = 512 * 1024
     let count = 0
+    let sqlCount = 0
     for (const root of roots) {
       const stack = [{ dir: root, depth: 0 }]
       while (stack.length > 0 && count < MAX_FILES && !stopped) {
@@ -379,18 +430,21 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
           const full = join(dir, entry.name)
           if (entry.isDirectory()) {
             if (depth < 8) stack.push({ dir: full, depth: depth + 1 })
-          } else if (/\.(md|markdown)$/i.test(entry.name)) {
+          } else if (/\.(md|markdown|sql)$/i.test(entry.name)) {
             try {
               let text = decode(await fs.readFile(full))
               if (text.length > MAX_BYTES) text = text.slice(0, MAX_BYTES)
-              store.writeContentFile(full, 'markdown', text)
+              const sql = /\.sql$/i.test(entry.name)
+              store.writeContentFile(full, sql ? 'sql' : 'markdown', text)
               count += 1
+              if (sql) sqlCount += 1
             } catch { /* skip unreadable docs */ }
           }
         }
       }
     }
     progress.markdownFiles = count
+    progress.sqlFiles = sqlCount
   }
 
   /**

@@ -25,4 +25,14 @@
   <select id="selectDynamic">
     select * from ${schema}.order_item where id = #{id}
   </select>
+
+  <select id="selectCrossInclude">
+    select *
+    <include refid="crossFrom"/>
+  </select>
+
+  <select id="selectQualifiedInclude">
+    select *
+    <include refid="com.example.mapper.OrderMapper.crossFrom"/>
+  </select>
 </mapper>

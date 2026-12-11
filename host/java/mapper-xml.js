@@ -97,7 +97,7 @@ const tablesIn = tablesInSql
  */
 export function parseMapperXml(text) {
   const starts = lineStarts(text)
-  const result = { namespace: '', namespacePosition: null, statements: [] }
+  const result = { namespace: '', namespacePosition: null, statements: [], fragments: [] }
   const mapper = /<mapper\b/gi.exec(text)
   if (!mapper) return result
   const mapperEnd = tagEnd(text, mapper.index)
@@ -150,13 +150,20 @@ export function parseMapperXml(text) {
   }
 
   for (const statement of raw) {
-    result.statements.push({
+    const includes = [...String(statement.body).matchAll(INCLUDE)].map(match => match[1].trim())
+    const record = {
       id: statement.id,
       kind: statement.kind,
       tables: tablesWithIncludes(statement.body),
+      includes,
       line: statement.line,
       col: statement.col,
-    })
+    }
+    // Fragments are indexed by (namespace, id) at build time so a statement in
+    // one mapper file can inherit tables from an `<sql>` fragment in another
+    // file of the same namespace (or a fully qualified `namespace.id`).
+    if (statement.kind === 'sql') result.fragments.push(record)
+    result.statements.push(record)
   }
   return result
 }

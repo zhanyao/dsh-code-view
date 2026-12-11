@@ -178,6 +178,24 @@ const userTable = await query.tableImpact({ table: 'customer_user' })
 check('a table without @TableName should use the snake_case name, got ' + JSON.stringify(userTable.mappers.map(m => m.namespace)), userTable.mappers.some(row => row.namespace === 'com.example.mapper.CustomerUserMapper'))
 check('table customer_user callers should include loadUser, got ' + JSON.stringify(userTable.callers.map(c => c.member)), userTable.callers.some(c => c.member === 'loadUser'))
 
+// Cross-file `<include refid>` (same namespace in another mapper file) and the
+// fully qualified form.
+const crossTable = await query.tableImpact({ table: 'shared_cross_table' })
+check('a cross-file include should contribute its table, got ' + JSON.stringify(crossTable.mappers), crossTable.mappers.some(row => row.statement === 'selectCrossInclude'))
+check('a qualified cross-file include should contribute its table, got ' + JSON.stringify(crossTable.mappers), crossTable.mappers.some(row => row.statement === 'selectQualifiedInclude'))
+
+// Environment.getProperty readers and plain SQL content search.
+const dynamicConfig = await query.configImpact({ key: 'app.dynamic.key' })
+check('Environment.getProperty should be indexed, got ' + JSON.stringify(dynamicConfig.usages), dynamicConfig.usages.some(row => row.kind === 'getProperty'))
+const sqlHit = await query.searchContent({ query: 'CrossSqlMarker' })
+check('content search should cover .sql files, got ' + JSON.stringify(sqlHit.groups.map(g => g.name)), sqlHit.groups.some(group => group.path.endsWith('legacy.sql')))
+
+// A method reference (`this::run`) is a call edge from the enclosing method.
+const navSource = join(root, 'src', 'com', 'example', 'NavigationFixture.java')
+const selfRefLine = readFileSync(navSource, 'utf8').split(/\r\n|\r|\n/).findIndex(line => line.includes('Runnable selfRef()')) + 1
+const selfRefCallees = await query.calleesOf({ path: navSource, line: selfRefLine, column: 1 })
+check('a method reference should be a call edge, got ' + JSON.stringify(selfRefCallees.locations.map(l => l.name)), selfRefCallees.locations.some(row => row.name === 'run'))
+
 const crudFlow = await query.flowOf({ type: 'com.example.service.BaseMapperService', member: 'loadOrder', depth: 3, breadth: 3 })
 const crudNodes = []
 const collectCrud = node => { for (const child of node.children || []) { crudNodes.push(child); collectCrud(child) } }
