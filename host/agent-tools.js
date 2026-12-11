@@ -482,6 +482,8 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         regex: { type: 'boolean', description: 'kind "text": treat query as a regular expression (falls back to a full scan)' },
         glob: { type: 'string', description: 'kind "text": only files whose name/path matches this glob, e.g. "*Service.java"' },
         scope: { type: 'string', description: 'kind "text": only files whose path contains this fragment, e.g. "backend-api/"' },
+        offset: { type: 'integer', description: 'kind "text": skip this many matches (pagination; response carries next)' },
+        symbolKind: { type: 'string', enum: ['class', 'interface', 'enum', 'record', 'method', 'field'], description: 'kind "symbol": only this declaration kind' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -523,6 +525,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
           regex: args.regex === true,
           glob: String(args.glob || ''),
           scope: String(args.scope || ''),
+          offset: Math.max(0, Number(args.offset) || 0),
           limit: Math.max(1, Math.min(600, Number(args.limit) || 200)),
         })
         if (result.invalid) return { ok: false, reason: 'bad-regex', query: term, kind, items: [], text: 'Invalid regular expression.' }
@@ -533,16 +536,22 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
             rows.push({ kind: 'text', name: basename(group.path), detail: clip(match.preview, 160), path: group.path, line: match.line, col: match.col })
           }
         }
-        const header = `text search: ${rows.length} match(es) in ${groups.length} file(s)${result.indexed ? ' · indexed' : ' · scan'}${result.truncated ? ' · truncated' : ''}`
+        const header = `text search: ${rows.length} match(es) in ${groups.length} file(s)${result.indexed ? ' · indexed' : ' · scan'}${result.truncated ? ' · truncated' : ''}${result.next ? ' · next offset=' + result.next : ''}`
         const text = rows.length
           ? [header, ...rows.map(row => `${relativeTo(root(), row.path)}:${row.line}:${row.col}  ${row.detail}`)].join('\n')
           : 'No text matches.'
-        return { ok: true, query: term, kind, items: rows, indexed: result.indexed === true, truncated: result.truncated === true, text }
+        return { ok: true, query: term, kind, items: rows, indexed: result.indexed === true, truncated: result.truncated === true, next: result.next, text }
       } else {
         const result = await active.query.everywhere({ query: term, limit: MAX_SEARCH_LIMIT })
         items = flattenItems(result.items || [], MAX_SEARCH_LIMIT)
         if (kind === 'symbol') items = items.filter(item => item.kind === 'type' || item.kind === 'method' || item.kind === 'field')
         if (kind === 'mapper') items = items.filter(item => item.kind === 'mapper')
+        if (args.symbolKind) {
+          const wanted = String(args.symbolKind)
+          items = items.filter(item => (wanted === 'method' || wanted === 'field')
+            ? item.kind === wanted
+            : item.kind === 'type' && (item.typeKind || 'class') === wanted)
+        }
         items = items.slice(0, limit)
       }
       const text = items.length ? textForItems(items) : 'No matches.'

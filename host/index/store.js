@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '24'
+const SCHEMA_VERSION = '26'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -148,6 +148,13 @@ CREATE TABLE IF NOT EXISTS docs (
   tokens TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_docs_file ON docs(file_id);
+-- Plain identifier list per file: a leading-wildcard LIKE over this table finds
+-- middle substrings (ectById) in ~20 ms, far cheaper than an FTS trigram index
+-- (which added ~60 s to a full rebuild).
+CREATE TABLE IF NOT EXISTS file_terms (
+  file_id INTEGER PRIMARY KEY,
+  terms TEXT NOT NULL
+);
 -- Content search index: source text is sliced into 16-line chunks (one line of
 -- overlap) so a query can jump to candidate chunks instead of scanning every
 -- file. content_fts holds the text (rowid = content_chunks.id).
@@ -241,6 +248,9 @@ export function openStore(indexDir, roots) {
   try {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(text, tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: content search falls back to the full scan */ }
+  // Older experimental builds used a trigram table; it made full rebuilds ~4x
+  // slower, so it is replaced by the plain file_terms LIKE lookup.
+  try { db.exec('DROP TABLE IF EXISTS ident_trigram') } catch { /* not present */ }
 
   const version = getMeta('schemaVersion')
   if (version !== SCHEMA_VERSION) {
@@ -363,6 +373,8 @@ export function openStore(indexDir, roots) {
     insertMapper: db.prepare('INSERT INTO mappers (path, namespace, line, col) VALUES (?, ?, ?, ?)'),
     insertStatement: db.prepare('INSERT INTO mapper_statements (path, namespace, name, kind, line, col) VALUES (?, ?, ?, ?, ?, ?)'),
     deleteXmlFile: db.prepare('DELETE FROM xml_files WHERE id = ?'),
+    insertFileTerms: db.prepare('INSERT OR REPLACE INTO file_terms(file_id, terms) VALUES (?, ?)'),
+    deleteFileTerms: db.prepare('DELETE FROM file_terms WHERE file_id = ?'),
     filePathById: db.prepare('SELECT path FROM files WHERE id = ? LIMIT 1'),
     contentChunkIds: db.prepare('SELECT id FROM content_chunks WHERE path = ?'),
     deleteContentChunks: db.prepare('DELETE FROM content_chunks WHERE path = ?'),
@@ -606,6 +618,8 @@ export function openStore(indexDir, roots) {
         statements.insertDoc.run(fileId, item.line || 1, item.kind || '', item.name || '', item.body || '', tokens.join(' '))
       }
       const identifiers = Array.isArray(parsed.identifiers) ? parsed.identifiers : []
+      if (identifiers.length > 0) statements.insertFileTerms.run(fileId, identifiers.join(' '))
+      else statements.deleteFileTerms.run(fileId)
       if (statements.deleteTermsByFile) {
         statements.deleteTermsByFile.run(fileId)
         if (identifiers.length > 0) statements.insertTerms.run(fileId, identifiers.join(' '))
@@ -636,6 +650,7 @@ export function openStore(indexDir, roots) {
     statements.deleteTypesByFile.run(fileId)
     statements.deleteCallsByFile.run(fileId)
     if (statements.deleteTermsByFile) statements.deleteTermsByFile.run(fileId)
+    statements.deleteFileTerms.run(fileId)
     statements.deleteFile.run(fileId)
   }
 

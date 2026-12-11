@@ -1028,6 +1028,7 @@ export async function createApp({ ctx, config, version, dir }) {
         regex: body.regex === true,
         glob: String(body.glob || ''),
         scope: String(body.scope || ''),
+        offset: Number(body.offset) || 0,
         limit: Number(body.limit) || 300,
       })
       sendJson(res, 200, { ok: true, ...result })

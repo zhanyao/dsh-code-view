@@ -189,6 +189,10 @@ const dynamicConfig = await query.configImpact({ key: 'app.dynamic.key' })
 check('Environment.getProperty should be indexed, got ' + JSON.stringify(dynamicConfig.usages), dynamicConfig.usages.some(row => row.kind === 'getProperty'))
 const sqlHit = await query.searchContent({ query: 'CrossSqlMarker' })
 check('content search should cover .sql files, got ' + JSON.stringify(sqlHit.groups.map(g => g.name)), sqlHit.groups.some(group => group.path.endsWith('legacy.sql')))
+const middleHit = await query.searchContent({ query: 'ectById' })
+check('identifier trigram should find a middle substring, got ' + JSON.stringify(middleHit.groups.map(g => g.name)), middleHit.indexed === true && middleHit.groups.length > 0)
+const paged = await query.searchContent({ query: 'selectById', limit: 1 })
+check('text search should expose a next offset when truncated, got ' + JSON.stringify({ next: paged.next, groups: paged.groups.length }), typeof paged.next === 'number')
 
 // A method reference (`this::run`) is a call edge from the enclosing method.
 const navSource = join(root, 'src', 'com', 'example', 'NavigationFixture.java')
@@ -295,10 +299,11 @@ const barAt = line => ({ line, column: chainLines[line - 1].lastIndexOf('bar') +
 const assertBar = (label, line) => query.definition({ path: chainPath, ...barAt(line) }).then(result => {
   check(label + ', got ' + JSON.stringify(result.locations), result.locations && result.locations[0] && result.locations[0].line === barLine)
 })
-await assertBar('chained repo.find().bar() should resolve through the return type', 7)
-await assertBar('var found = repo.find() should infer Foo for found.bar()', 12)
-await assertBar('List<Foo>.forEach(item -> item.bar()) should infer Foo', 16)
-await assertBar('(Foo value) -> value.bar() should use the explicit lambda type', 20)
+const chainLine = pattern => chainLines.findIndex(line => line.includes(pattern)) + 1
+await assertBar('chained repo.find().bar() should resolve through the return type', chainLine('repo.find().bar()'))
+await assertBar('var found = repo.find() should infer Foo for found.bar()', chainLine('found.bar()'))
+await assertBar('List<Foo>.forEach(item -> item.bar()) should infer Foo', chainLine('item.bar()'))
+await assertBar('(Foo value) -> value.bar() should use the explicit lambda type', chainLine('value.bar()'))
 
 store.close()
 rmSync(indexDir, { recursive: true, force: true })

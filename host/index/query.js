@@ -249,9 +249,11 @@ export function createQuery({ store, log }) {
   // can contain the name instead of reading every Java file.
   let termsSearch = null
   let fileById = null
+  let termsLike = null
   try {
     termsSearch = db.prepare('SELECT rowid AS file_id FROM terms_fts WHERE terms MATCH ? LIMIT 400')
     fileById = db.prepare('SELECT path FROM files WHERE id = ? LIMIT 1')
+    termsLike = db.prepare('SELECT file_id FROM file_terms WHERE terms LIKE ? LIMIT 500')
   } catch { /* FTS5 unavailable: references keep the full scan */ }
 
   async function loadFile(path) {
@@ -1159,12 +1161,13 @@ export function createQuery({ store, log }) {
     return line => literalHits(line, needle, caseSensitive, wholeWord)
   }
 
-  async function searchContent({ query, caseSensitive = false, wholeWord = false, regex = false, glob = '', scope = '', limit = 300 } = {}) {
+  async function searchContent({ query, caseSensitive = false, wholeWord = false, regex = false, glob = '', scope = '', offset = 0, limit = 300 } = {}) {
     const raw = String(query || '')
     if (raw.trim().length < 2) return { groups: [], truncated: false, scanned: 0, indexed: false }
     const matcher = contentMatcher({ query: raw, caseSensitive, wholeWord, regex })
     if (!matcher) return { groups: [], truncated: false, scanned: 0, indexed: false, invalid: true }
-    const cap = Math.max(1, Math.min(2000, Number(limit) || 300))
+    const skip = Math.max(0, Number(offset) || 0)
+    const cap = Math.max(1, Math.min(2000, skip + (Number(limit) || 300)))
     const pathFilter = globRegExp(glob)
     const scopeText = String(scope || '').trim().toLowerCase().replace(/\\/g, '/')
     const inScope = path => !scopeText || String(path).toLowerCase().replace(/\\/g, '/').includes(scopeText)
@@ -1241,6 +1244,35 @@ export function createQuery({ store, log }) {
       } catch { indexed = false }
     }
 
+    // Middle substrings (`ectById`): the identifier trigram index names the
+    // files that can contain the fragment, so only those are scanned instead of
+    // the whole tree.
+    if (!indexed && !regex && termsLike && fileById) {
+      const fragments = contentFragments(raw).filter(part => part.length >= 3).slice(0, 4)
+      if (fragments.length > 0) {
+        const fileIds = new Set()
+        for (const part of fragments) {
+          try {
+            for (const row of termsLike.all('%' + part.replace(/[%_]/g, '') + '%')) fileIds.add(row.file_id)
+          } catch { /* LIKE unavailable for this query */ }
+        }
+        if (fileIds.size > 0) {
+          indexed = true
+          for (const id of fileIds) {
+            if (total >= cap) break
+            const row = fileById.all(id)[0]
+            if (!row || !allow(row.path)) continue
+            let text
+            try { text = await textOf(row.path) } catch { continue }
+            if (text.includes('\u0000')) continue
+            scanned += 1
+            const lines = text.split(/\r\n|\r|\n/)
+            await collect(row.path, lines, 0, lines.length)
+          }
+        }
+      }
+    }
+
     // Fallback: full scan (also covers regex queries, which FTS cannot answer).
     if (!indexed) {
       const files = statements.filePaths.all()
@@ -1286,7 +1318,31 @@ export function createQuery({ store, log }) {
       }
     }
 
-    return { groups: [...groups.values()], truncated, scanned, indexed }
+    const ordered = [...groups.values()].sort((a, b) => {
+      const term = raw.toLowerCase()
+      const score = group => (String(group.path || '').toLowerCase().includes(term) || String(group.name || '').toLowerCase().includes(term) ? 1 : 0)
+      return score(b) - score(a)
+        || b.matches.length - a.matches.length
+        || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+    })
+    let remainingSkip = skip
+    let emitted = 0
+    const sliced = []
+    for (const group of ordered) {
+      if (emitted >= cap - skip) break
+      let matches = group.matches
+      if (remainingSkip > 0) {
+        if (matches.length <= remainingSkip) { remainingSkip -= matches.length; continue }
+        matches = matches.slice(remainingSkip)
+        remainingSkip = 0
+      }
+      matches = matches.slice(0, cap - skip - emitted)
+      if (matches.length > 0) {
+        sliced.push({ ...group, matches })
+        emitted += matches.length
+      }
+    }
+    return { groups: sliced, truncated, scanned, indexed, next: truncated || total >= cap ? skip + emitted : undefined }
   }
 
   function lineAt(text, index) {
@@ -1613,7 +1669,7 @@ export function createQuery({ store, log }) {
       items.push({ kind: 'file', name: basename(row.rel), detail: row.rel, path: row.path, line: 1, col: 1 })
     }
     for (const row of statements.typesSearch.all(like, container, containerLike, containerLike).slice(0, 15)) {
-      items.push({ kind: 'type', name: row.name, detail: row.fqn, path: row.path, line: row.line, col: row.col || 1 })
+      items.push({ kind: 'type', typeKind: row.kind, name: row.name, detail: row.fqn, path: row.path, line: row.line, col: row.col || 1 })
     }
     for (const row of statements.membersSearch.all(like, container, containerLike, containerLike).slice(0, 15)) {
       items.push({ kind: row.kind === 'method' ? 'method' : 'field', name: row.name, detail: (row.fqn || '') + (row.signature ? ' · ' + row.signature : ''), path: row.path, line: row.line, col: row.col || 1 })

@@ -586,7 +586,7 @@ const STYLES = `
   color: var(--cv-faint); opacity:0; }
 .cv-tab.is-active .cv-tab-x, .cv-tab:hover .cv-tab-x { opacity:1; }
 .cv-tab-x:hover { background: var(--cv-hover); color: var(--cv-text); }
-.cv-bread { display:flex; align-items:center; gap:2px; height:30px; padding:0 12px; flex:0 0 auto;
+.cv-bread { display:flex; align-items:center; gap:2px; height:30px; padding:0 12px; flex:0 0 auto; position:sticky; top:0; z-index:6;
   color: var(--cv-faint); font-size:11.5px; overflow:hidden; white-space:nowrap;
   border-bottom:1px solid var(--cv-border-soft); background: var(--cv-code-bg); }
 .cv-crumb { padding:2px 5px; border-radius:5px; cursor:pointer; color: var(--cv-muted); }
@@ -680,6 +680,9 @@ const STYLES = `
 .cv-side-body { flex:1 1 auto; overflow:auto; padding:6px 0 16px; }
 .cv-side-section { padding:4px 12px; font-size:10.5px; letter-spacing:.5px; text-transform:uppercase;
   color: var(--cv-faint); }
+.cv-side-filter { margin:6px 10px; width:calc(100% - 20px); height:24px; border:1px solid var(--cv-border); border-radius:5px;
+  background: var(--cv-panel-2); color: var(--cv-text); padding:0 6px; font-size:11px; outline:none; }
+.cv-side-filter:focus { border-color: var(--cv-accent); }
 .cv-out-row { display:flex; align-items:center; gap:8px; height:24px; padding:0 12px;
   font-size:12px; cursor:pointer; white-space:nowrap; }
 .cv-out-row:hover { background: var(--cv-hover); }
@@ -808,6 +811,9 @@ const STYLES = `
 .cv-search-row:hover { background: var(--cv-hover); }
 .cv-search-line { color: var(--cv-faint); font-size:11px; flex:0 0 auto; }
 .cv-search-preview { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--cv-text); }
+.cv-search-more { padding:6px 14px 10px; display:flex; justify-content:center; }
+.cv-search-more-btn { border:1px solid var(--cv-border); background:var(--cv-panel-2); color:var(--cv-text); border-radius:6px; padding:3px 12px; font-size:11px; cursor:pointer; }
+.cv-search-more-btn:hover { border-color: var(--cv-accent); color: var(--cv-accent); }
 .cv-everywhere { max-height: 64vh; display:flex; flex-direction:column; }
 .cv-goto { width: 340px; }
 .cv-structure { max-height: 62vh; display:flex; flex-direction:column; }
@@ -1804,6 +1810,7 @@ function StatusBar({ activeTab, cursor, index, toast, sideOpen, onToggleSide, on
 function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJumpRef, onSelectTab, onOpenGitFile, onRefreshGit, onOpenEndpoint, onRefreshEndpoints, onCopyCurl, onOpenDiff, t }) {
   const [apiFilter, setApiFilter] = React.useState('')
   const [refFilter, setRefFilter] = React.useState('all')
+  const [outlineFilter, setOutlineFilter] = React.useState('')
   const [callTree, setCallTree] = React.useState({})
 
   const callKey = (item, direction) => direction + ':' + item.path + ':' + item.line + ':' + (item.col || 1)
@@ -1951,24 +1958,39 @@ function SidePane({ tab, outline, references, calls, git, endpoints, onJump, onJ
       ? h('div', null, [section('调用者', calls.callers || [], 'callers', 'callers'), section('被调用', calls.callees || [], 'callees', 'callees')])
       : h('div', { className: 'cv-msg' }, t('loading'))
   } else if (tab === 'outline') {
+    const needle = outlineFilter.trim().toLowerCase()
+    const matches = text => !needle || String(text || '').toLowerCase().includes(needle)
     body = outline && outline.error
       ? h('div', { className: 'cv-msg cv-err' }, t('failed'))
       : outline
-        ? outline.types.map(type => h('div', { key: type.fqn }, [
-            h('div', { key: 't', className: 'cv-out-row', onClick: () => onJump(type.line) }, [
-              h('span', { key: 'k', className: 'cv-kind k-' + type.kind }, type.kind.slice(0, 4)),
-              h('span', { key: 'n' }, type.name),
-            ]),
-            (type.children || []).map(member => h('div', {
-              key: member.name + ':' + member.line,
-              className: 'cv-out-row',
-              style: { paddingLeft: 26 },
-              onClick: () => onJump(member.line),
-            }, [
-              h('span', { key: 'k', className: 'cv-kind k-' + member.kind }, member.kind.slice(0, 4)),
-              h('span', { key: 'n' }, member.name),
-            ])),
-          ]))
+        ? h('div', null, [
+            h('input', {
+              key: 'filter',
+              className: 'cv-side-filter',
+              value: outlineFilter,
+              placeholder: '过滤大纲…',
+              onChange: event => setOutlineFilter(event.target.value),
+            }),
+            ...(outline.types || []).map(type => {
+              const children = (type.children || []).filter(member => matches(member.name) || matches(type.name))
+              if (!matches(type.name) && !matches(type.fqn) && children.length === 0) return null
+              return h('div', { key: type.fqn }, [
+                h('div', { key: 't', className: 'cv-out-row', onClick: () => onJump(type.line) }, [
+                  h('span', { key: 'k', className: 'cv-kind k-' + type.kind }, type.kind.slice(0, 4)),
+                  h('span', { key: 'n' }, type.name),
+                ]),
+                ...children.map(member => h('div', {
+                  key: member.name + ':' + member.line,
+                  className: 'cv-out-row',
+                  style: { paddingLeft: 26 },
+                  onClick: () => onJump(member.line),
+                }, [
+                  h('span', { key: 'k', className: 'cv-kind k-' + member.kind }, member.kind.slice(0, 4)),
+                  h('span', { key: 'n' }, member.name),
+                ])),
+              ])
+            }),
+          ])
         : h('div', { className: 'cv-msg' }, t('loading'))
   } else {
     body = references
@@ -2125,7 +2147,7 @@ function MarkdownView({ text }) {
 }
 const settleQuickly = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(null), ms))])
 
-function ProjectSearchModal({ state, onQuery, onOptions, onClose, onOpen, history }) {
+function ProjectSearchModal({ state, onQuery, onOptions, onClose, onOpen, onMore, history }) {
   const [filter, setFilter] = React.useState('')
   const needle = filter.trim().toLowerCase()
   const groups = state.groups
@@ -2205,7 +2227,9 @@ function ProjectSearchModal({ state, onQuery, onOptions, onClose, onOpen, histor
           h('span', { key: 'line', className: 'cv-search-line' }, 'L' + match.line),
           h('span', { key: 'preview', className: 'cv-search-preview' }, match.preview),
         ])),
-      ])))
+      ]))),
+      h('div', { key: 'more', className: 'cv-search-more' },
+        state.next ? h('button', { className: 'cv-search-more-btn', onClick: onMore }, '加载更多') : null),
     ]))
 }
 
@@ -2820,7 +2844,7 @@ function Page(props) {
   const levelsRef = React.useRef({})
   const [find, setFind] = React.useState({ open: false, query: '', caseSensitive: false, wholeWord: false, regex: false, index: 0 })
   const findInputRef = React.useRef(null)
-  const [projectSearch, setProjectSearch] = React.useState({ open: false, query: '', loading: false, groups: [], truncated: false, error: '', caseSensitive: false, wholeWord: false, regex: false, glob: '', scope: '', indexed: false })
+  const [projectSearch, setProjectSearch] = React.useState({ open: false, query: '', loading: false, groups: [], truncated: false, error: '', caseSensitive: false, wholeWord: false, regex: false, glob: '', scope: '', indexed: false, next: null })
   const [searchHistory, setSearchHistory] = React.useState(() => {
     try { const raw = window.localStorage.getItem('dsh.code-view.searchHistory'); return raw ? JSON.parse(raw).slice(0, 12) : [] } catch { return [] }
   })
@@ -3675,7 +3699,7 @@ function Page(props) {
           glob: projectSearch.glob || '',
           scope: projectSearch.scope || '',
         })
-        if (!cancelled) setProjectSearch(current => ({ ...current, loading: false, groups: result.groups || [], truncated: result.truncated === true, indexed: result.indexed === true }))
+        if (!cancelled) setProjectSearch(current => ({ ...current, loading: false, groups: result.groups || [], truncated: result.truncated === true, indexed: result.indexed === true, next: result.next === undefined ? null : result.next }))
       } catch (failure) {
         if (!cancelled) setProjectSearch(current => ({ ...current, loading: false, error: String(failure.message || failure) }))
       }
@@ -4451,6 +4475,41 @@ function Page(props) {
       onQuery: value => setProjectSearch(current => ({ ...current, query: value })),
       onOptions: patch => setProjectSearch(current => ({ ...current, ...patch })),
       history: searchHistory,
+      onMore: () => {
+        if (!projectSearch.next) return
+        const term = projectSearch.query.trim()
+        void (async () => {
+          try {
+            const result = await api('/search', {
+              query: term,
+              limit: 300,
+              offset: projectSearch.next,
+              caseSensitive: projectSearch.caseSensitive === true,
+              wholeWord: projectSearch.wholeWord === true,
+              regex: projectSearch.regex === true,
+              glob: projectSearch.glob || '',
+              scope: projectSearch.scope || '',
+            })
+            setProjectSearch(current => {
+              if (!current) return current
+              const merged = new Map((current.groups || []).map(group => [group.path, { ...group, matches: [...group.matches] }]))
+              for (const group of result.groups || []) {
+                const existing = merged.get(group.path)
+                if (existing) existing.matches.push(...group.matches)
+                else merged.set(group.path, group)
+              }
+              return {
+                ...current,
+                groups: [...merged.values()],
+                next: result.next === undefined ? null : result.next,
+                truncated: result.truncated === true,
+              }
+            })
+          } catch (failure) {
+            setToast(String(failure.message || failure))
+          }
+        })()
+      },
       onClose: () => setProjectSearch(current => ({ ...current, open: false })),
       onOpen: (path, line) => {
         const term = projectSearch.query.trim()
@@ -4570,6 +4629,79 @@ function PageBoundary(props) {
   return h(ErrorBoundary, null, h(Page, props))
 }
 
+function SettingsSection({ t }) {
+  const [form, setForm] = React.useState(null)
+  const [saving, setSaving] = React.useState(false)
+  const [message, setMessage] = React.useState('')
+  React.useEffect(() => {
+    let alive = true
+    api('/settings').then(result => {
+      if (!alive) return
+      const stored = result.settings || {}
+      setForm({
+        excludeText: (stored.exclude || []).join(', '),
+        indexRefreshMinutes: stored.indexRefreshMinutes === undefined ? 5 : stored.indexRefreshMinutes,
+        exportDocs: stored.exportDocs === true,
+        agentInstructions: stored.agentInstructions !== false,
+        agentNudges: stored.agentNudges !== false,
+      })
+    }).catch(failure => { if (alive) setMessage(String(failure.message || failure)) })
+    return () => { alive = false }
+  }, [])
+  const update = (key, value) => setForm(current => (current ? { ...current, [key]: value } : current))
+  const save = async () => {
+    if (!form) return
+    setSaving(true)
+    setMessage('')
+    try {
+      await api('/settings', {
+        exclude: String(form.excludeText || '').split(',').map(value => value.trim()).filter(Boolean),
+        indexRefreshMinutes: Number(form.indexRefreshMinutes) || 0,
+        exportDocs: form.exportDocs === true,
+        agentInstructions: form.agentInstructions === true,
+        agentNudges: form.agentNudges === true,
+      })
+      setMessage(t('savedToast'))
+    } catch (failure) {
+      setMessage(String(failure.message || failure))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const row = (label, control) => h('div', { className: 'cv-settings-row' }, [
+    h('span', { key: 'l', className: 'cv-settings-label' }, label),
+    control,
+  ])
+  const text = (key, value, placeholder) => h('input', {
+    key,
+    className: 'cv-settings-input',
+    value,
+    placeholder,
+    onChange: event => update(key, event.target.value),
+  })
+  const check = (key, checked, label) => h('label', { key, className: 'cv-settings-check' }, [
+    h('input', { type: 'checkbox', checked: checked === true, onChange: event => update(key, event.target.checked) }),
+    h('span', null, label),
+  ])
+  return h('div', { className: 'cv-root cv-settings-section' }, [
+    h('style', { key: 'style' }, STYLES),
+    form
+      ? h('div', { key: 'form', className: 'cv-settings-form' }, [
+          row(t('excludeLabel'), text('excludeText', form.excludeText, 'target, node_modules, .git')),
+          row(t('refreshLabel'), text('indexRefreshMinutes', String(form.indexRefreshMinutes ?? 5), '5')),
+          check('exportDocs', form.exportDocs, t('exportLabel')),
+          check('agentInstructions', form.agentInstructions, t('instrLabel')),
+          check('agentNudges', form.agentNudges, t('nudgeLabel')),
+          h('div', { key: 'hint', className: 'cv-settings-hint' }, t('settingsHint')),
+          h('div', { key: 'actions', className: 'cv-settings-actions' }, [
+            h('button', { key: 'save', className: 'cv-find-btn is-on', disabled: saving, onClick: () => void save() }, saving ? t('loading') : t('save')),
+          ]),
+          message ? h('div', { key: 'msg', className: 'cv-settings-hint' }, message) : null,
+        ])
+      : h('div', { key: 'load', className: 'cv-msg' }, message || t('loading')),
+  ])
+}
+
 function apply(ctx) {
   const t = createT(ctx)
   try {
@@ -4606,6 +4738,15 @@ function apply(ctx) {
     locale: NS,
     inject: () => ({}),
   }, ViewRoot)), 'dsh-code-view: conversation view')
+  const SettingsRoot = props => h(SettingsSection, Object.assign({}, props, { t }))
+  ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'code-view',
+    order: 60,
+    label: () => t('settingsTitle'),
+    locale: NS,
+    inject: () => ({}),
+  }, SettingsRoot)), 'dsh-code-view: settings section')
 }
 
 return {

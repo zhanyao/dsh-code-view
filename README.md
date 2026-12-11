@@ -17,7 +17,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **项目根**：默认没有目录；页内文件夹选择器选完后写入 `$DSH_HOME/code-view/roots.json`，**重启自动恢复最近一次目录**；顶部根名 chip 可随时更换。
 - **项目树**：懒加载、目录/文件图标、排除 `target/logs/archives/node_modules/.git/.idea`、折叠全部；当前文件高亮并自动展开定位。
 - **文件标签页**：多标签、去重、`×`/中键/`Ctrl+W` 关闭、按根记忆打开列表与活动文件；树中单击文件打开斜体**预览标签**（替换上一个预览），双击固定。
-- **文档大纲**：YAML/JSON 的 key、SQL 的表/视图/索引，按层级显示在右侧大纲。
+- **文档大纲**：YAML/JSON 的 key、SQL 的表/视图/索引，按层级显示在右侧大纲；侧栏顶部有过滤框，长文件也能快速定位。
 - **非代码文件交给右侧预览**：Markdown、Office(doc/docx/ppt/pptx)、PDF、Excel/CSV、图片在点击时不再由本插件渲染，直接调用 DSH 右侧预览（`ctx.sidebarRight.openResource`）。
 - **文件格式**：Java、XML/HTML（标签/属性）、SQL、JSON、YAML、properties/ini/conf、Markdown、Shell/cmd、Dockerfile、.gitignore/.editorconfig、纯文本都有对应高亮；二进制文件显示大小占位，不渲染乱码。
 - **Lombok**：`getXxx()` / `setXxx()` / `isXxx()` 自动落到字段（含父类字段、通配符 import 的类型）。
@@ -28,7 +28,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **编辑保存**：文本文件标题栏「编辑」进入编辑模式（带行号），Ctrl+S 保存；保存前校验 mtime，磁盘已被改动会拒绝（409）而不是覆盖；超过 8000 行的文件只读。
 - **Git 变更**：侧栏「变更」页列出工作区改动（M/A/D/U、±行数），点击跳到该文件首个改动行；只执行只读 git 查询。
 - **文件内查找**：Ctrl+F，整文件高亮匹配、计数、Enter / Shift+Enter 上下一个、Aa 区分大小写、`词` 整词、`.*` 正则、Esc 关闭；代码区右侧的标记条显示全部命中位置，当前命中高亮。
-- **全项目搜索**：Ctrl+Shift+F（或顶部 ⌕ 按钮），走 48 行分块的 FTS 内容索引（Java / Mapper XML / 配置 / Markdown），常用词约 **40–170 ms**（此前全量扫描约 2 秒），按文件分组显示行号与预览；支持 `Aa` / `词` / `.*` / 文件 glob / 范围（如 `backend-api/`）、搜索历史、结果内过滤，并显示「已索引 / 扫描」状态。点击结果会打开文件并继续高亮全部命中。
+- **全项目搜索**：Ctrl+Shift+F（或顶部 ⌕ 按钮），走 48 行分块的 FTS 内容索引（Java / Mapper XML / 配置 / Markdown / SQL），常用词约 **40–170 ms**（此前全量扫描约 2 秒），中间子串（如 `ectById`）用标识符 LIKE 候选约 **100 ms**；按文件名/命中数排序，支持分页「加载更多」、`Aa` / `词` / `.*` / 文件 glob / 范围、搜索历史、结果内过滤，并显示「已索引 / 扫描」状态。点击结果会打开文件并继续高亮全部命中。
 - **预览与 Peek**：`Alt+点击` 标识符在弹层里查看定义处的上下文（带行号、目标行高亮，可一键打开文件），不打断当前标签。
 - **代码折叠**：行号左侧 `▾/▸` 折叠花括号块（跳过注释与字符串）；跳转进入折叠区域会自动展开。
 - **项目树过滤**：项目树顶部输入框按文件名即时过滤（走服务端快速打开），点击直接打开。
@@ -51,7 +51,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
   - Ctrl+Alt+H 调用层次（调用者 / 被调用），面板与类型层次都支持逐层懒展开（▸）
   - Alt+←/→ 历史
   - Ctrl+P 快速打开（↑/↓/Enter）
-  - 面包屑、大纲、悬停签名 + Javadoc 摘要
+  - 面包屑、大纲、悬停签名 + Javadoc 摘要（面包屑滚动时固定在顶部）
 - **两种引擎**（状态栏「名称 / 精确」按钮切换，记忆在 localStorage）：
   - **名称级**：SQLite 索引，快；重载/泛型是近似。
   - **精确**：JDK 21 `javac` Tree API（`engine/CodeEngine.java`，按需编译到 `$DSH_HOME/code-view/index/engine-classes`）；按 Maven 模块启动一个 JVM，自动生成 classpath（`mvn -o dependency:build-classpath`）并用同级模块源码做 `-sourcepath`。首次查询需要分析模块（秒级），失败自动回退名称级。
@@ -63,7 +63,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **配置绑定展开**：`@ConfigurationProperties(prefix = "app.payment")` 的字段在索引期展开成具体键（kebab-case，如 `app.payment.max-retries`），`code_impact config:app.payment.max-retries` 能定位到字段声明；查询写 camelCase（`app.payment.maxRetries`）会自动归一化。`Environment.getProperty("app.dynamic.key")` 这类代码里的读取点也会记录（kind `getProperty`）。
 - **引用加速**：每个文件在索引里保存去重后的标识符列表（FTS5），`Shift+F12` 先查 FTS 得到候选文件、只扫描这些文件再给出精确行号；示例后端从约 365 ms 降到 **28 ms**。同时给 `types/members/calls/annotations` 补了 `file_id` 索引，单文件重建与原地全量重建保持线性（8,103 文件全量重解析约 12–23 秒，含内容索引与压实）。
 - **内容搜索索引**：源文件按 48 行切块（含 1 行重叠），覆盖 Java / Mapper XML / application 配置 / Markdown / `.sql`；每块只索引去重词元；长标识符（默认 ≥16 字符，可用 `DSH_CODE_VIEW_SEGMENT_MIN` 调整）额外索引 camelCase/下划线词段，因此 `Payment` 能命中 `CustomerDeptPaymentRecordReq`。示例后端 `selectById` **2,038 ms → 43 ms**，`Payment` 覆盖 294/302（其余落在 <16 字符的词内），逐条回源校验无假阳性；删除的配置/文档/ SQL 文件会在下次构建时清理其 chunk。
-- **索引体积**：整库重建结束时对 FTS5 执行 `optimize` 再 `VACUUM`，示例后端索引 **214.8 MB → 160.2 MB**；从零构建约 12–15 秒（含压实）。
+- **索引体积**：整库重建结束时对 FTS5 执行 `optimize` 再 `VACUUM`，示例后端索引 **214.8 MB → ~166 MB**；从零构建约 **20 秒**（含压实）。
 - **Ctrl+点击延迟**：导航只等索引结果。精确模式下精确定义与索引并行，700 ms 内没返回就先按索引跳转，精确结果在后台缓存 60 秒供后续点击使用；实现/映射查询只保留 350 ms 优化窗口；悬停固定走索引，避免鼠标移动把精确引擎占满。
 - **热更新**：`tooling/watch.mjs` 重建 `client.js`；Host 侧模块 resolve hook 让 `host/` 下任意文件改动自动重载。
 
@@ -170,7 +170,7 @@ node tooling/index.mjs --root . --json
 
 ### 页面设置
 
-顶部 `⚙`（或「更多操作 → 设置」）打开设置面板，保存到 `$DSH_HOME/code-view/settings.json`，优先于 bundle 配置：
+顶部 `⚙`（或「更多操作 → 设置」）打开页内设置面板，DSH 设置面板里也有 **代码索引设置** 分区；两处写同一份 `$DSH_HOME/code-view/settings.json`，优先于 bundle 配置：
 
 - **排除目录**：逗号分隔，立即生效（项目树与后续构建都使用新集合）
 - **后台增量刷新**：分钟数，0 表示只手动刷新，立即生效
@@ -292,7 +292,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Project root**: no directory by default; pick one with the in-page folder picker. The choice is stored in `$DSH_HOME/code-view/roots.json` and restored on restart. The root chip in the header switches directories at any time.
 - **Project tree**: lazy-loaded levels, file/folder icons, `target/logs/archives/node_modules/.git/.idea` excluded, collapse-all; the current file is highlighted, expanded into view and scrolled to.
 - **File tabs**: multiple tabs, de-duplicated, close with `×` / middle click / `Ctrl+W`; open tabs and the active file are remembered per root. A single click in the tree opens an italic **preview tab** (replacing the previous preview); double-click pins it.
-- **Document outlines**: YAML/JSON keys and SQL tables/views/indexes, nested in the outline panel.
+- **Document outlines**: YAML/JSON keys and SQL tables/views/indexes, nested in the outline panel; the panel has a filter box for long files.
 - **Non-code files use the right preview**: Markdown, Office (doc/docx/ppt/pptx), PDF, Excel/CSV and images are handed to DSH's right-side preview (`ctx.sidebarRight.openResource`) instead of being rendered by this plugin.
 - **File formats**: Java, XML/HTML (tags/attributes), SQL, JSON, YAML, properties/ini/conf, Markdown, shell/cmd, Dockerfile, `.gitignore`/`.editorconfig` and plain text all get syntax highlighting; binaries show a size placeholder instead of garbage.
 - **Lombok**: `getXxx()` / `setXxx()` / `isXxx()` resolve to the backing field (including inherited fields and types imported through wildcards).
@@ -303,7 +303,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Editing and saving**: the **Edit** action in the title bar opens an editor with line numbers; `Ctrl+S` saves. Saves check the file mtime first and refuse to overwrite external changes (409); files over 8000 lines stay read-only.
 - **Git changes**: the **Changes** panel lists working-tree modifications (`M/A/D/U`, added/removed counts); clicking a file jumps to its first changed line. Only read-only git commands are executed.
 - **Find in file**: `Ctrl+F`, whole-file highlights, match counter, `Enter` / `Shift+Enter` for next/previous, `Aa` for case sensitivity, `词` for whole word, `.*` for regex, `Esc` to close; a right-edge marker strip shows every hit and the current one.
-- **Search the project**: `Ctrl+Shift+F` (or the `⌕` button) runs a 48-line chunked FTS content index (Java / mapper XML / config / Markdown), typically **40–170 ms** for common terms (it used to be a full scan around 2 s). Matches are grouped by file with line numbers and previews, with `Aa` / whole word / regex / file glob / scope (e.g. `backend-api/`), search history, an in-result filter and an **indexed / scan** badge. Clicking a result opens the file and highlights every occurrence.
+- **Search the project**: `Ctrl+Shift+F` (or the `⌕` button) runs a 48-line chunked FTS content index over Java / mapper XML / config / Markdown / SQL, typically **40–170 ms** for common terms; a middle substring such as `ectById` uses the identifier LIKE candidates (~100 ms). Results are ranked by file-name/matches, support a **Load more** page, case / whole word / regex / file glob / scope, search history and an in-result filter, with an indexed/scan badge. Clicking a result opens the file and highlights every occurrence.
 - **Preview tabs and Peek**: `Alt+Click` a token opens its definition context in a popover (line numbers, target line highlighted, one click to open the file) without replacing the current tab.
 - **Code folding**: the `▾/▸` gutter control folds brace blocks (comments and strings are skipped); a jump into a folded region expands it automatically.
 - **Tree filter**: an input in the project tree filters files by name through the server quick-open and opens them on click.
@@ -326,7 +326,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
   - `Ctrl+Alt+H`: call hierarchy (callers / callees), with lazy `▸` expansion in both the call and type hierarchy panels
   - `Alt+←/→`: history
   - `Ctrl+P`: quick open (`↑`/`↓`/`Enter`)
-  - Breadcrumbs, outline, hover signature and Javadoc summary
+  - Breadcrumbs, outline, hover signature and Javadoc summary (breadcrumbs stay fixed while scrolling)
 - **Two engines** (toggle **Name / Precise** in the status bar, remembered in localStorage):
   - **Name-level**: SQLite index, fast; overloads and generics are approximate.
   - **Precise**: JDK 21 `javac` Tree API (`engine/CodeEngine.java`, compiled on demand into `$DSH_HOME/code-view/index/engine-classes`). One JVM per Maven module; the classpath is generated with `mvn -o dependency:build-classpath` and sibling module sources are passed as `-sourcepath`. The first query analyses the module (seconds); failures fall back to the name-level engine.
@@ -338,7 +338,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Configuration binding expansion**: fields of a `@ConfigurationProperties(prefix = "app.payment")` class become concrete keys at index time (kebab-case, e.g. `app.payment.max-retries`), so `code_impact config:app.payment.max-retries` points at the field; a camelCase query is normalized automatically. Code-level reads such as `Environment.getProperty("app.dynamic.key")` are recorded too (kind `getProperty`).
 - **Faster references**: each file stores its de-duplicated identifiers in FTS5, so Shift+F12 asks the index which files can contain the name and only scans those; on the sample backend it went from ~365 ms to **28 ms**. `file_id` indexes on `types/members/calls/annotations` keep single-file re-indexing and in-place rebuilds linear (a full 8,103-file re-parse takes ~12–23 s including the content index and compaction).
 - **Content search index**: source files are sliced into 48-line chunks (one line of overlap), covering Java / mapper XML / application config / Markdown / `.sql`; each chunk indexes its distinct tokens, and long identifiers (default ≥16 characters, tunable with `DSH_CODE_VIEW_SEGMENT_MIN`) also contribute their camelCase/underscore segments, so `Payment` matches `CustomerDeptPaymentRecordReq`. On the sample backend `selectById` went from **2,038 ms to 43 ms**, `Payment` covers 294/302 occurrences (the rest live inside <16-character words), and an every-hit check against the sources reports no false positives. Chunks for deleted config/doc/SQL files are pruned on the next build.
-- **Index size**: after a full rebuild the index runs FTS5 `optimize` and `VACUUM`; on the sample backend it went from **214.8 MB to 160.2 MB**. A from-scratch build takes ~12–15 s including compaction.
+- **Index size**: after a full rebuild the index runs FTS5 `optimize` and `VACUUM`; on the sample backend it went from **214.8 MB to ~166 MB**. A from-scratch build takes about **20 s** including compaction.
 - **Ctrl+Click latency**: navigation only waits for the index. In precise mode the precise definition runs in parallel with the index; if it is not back within 700 ms the jump uses the index result and the precise answer is cached for 60 s. Implementation/mapper refinement gets a 350 ms window, and hover always uses the index so mouse movement cannot saturate the precise engine.
 - **Hot reload**: `tooling/watch.mjs` rebuilds `client.js`; a Host-side resolve hook reloads any change under `host/`.
 
@@ -440,8 +440,8 @@ Set `DSH_CODE_VIEW_WORKERS=0` to disable worker parsing.
 
 ### Page settings
 
-The `⚙` button (or **More actions → Settings**) opens the settings panel. It saves to
-`$DSH_HOME/code-view/settings.json` and overrides the bundle config:
+The `⚙` button (or **More actions → Settings**) opens the in-page settings panel; the DSH Settings panel also has a **Code index settings** section. Both write the same
+`$DSH_HOME/code-view/settings.json` and override the bundle config:
 
 - **Excluded folders** (comma separated) — applies immediately to the tree and later builds
 - **Background refresh** in minutes (`0` = manual only) — applies immediately
