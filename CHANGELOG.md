@@ -11,6 +11,12 @@ tag (`.github/workflows/publish.yml`).
 - Header chart button opens an **Agent report** popup: all agent tool calls (`pwsh`/`read`/`grep` included), success rate, duration, output tokens, `code_*` share, tool breakdown, project profile, recent calls, 7/30/90/all ranges, CSV export and clear.
 - Token savings are estimated only for `code_*` calls; records live in `$DSH_HOME/code-view/report.db` (180-day retention), page-run panels are excluded.
 
+### Enforcement and write tools
+
+- New `code_edit` / `code_write` tools write one indexed file, check mtime, and refresh the index.
+- `enforceCodeFirst` (default on) blocks native `read` / `grep` / shell reads and indexed-file `edit` / `write` with a concrete replacement; shell for mvn/git/logs/binaries/non-indexed files stays allowed.
+- The nudge is embedded in the tool result (shell discovery included) instead of a separate user message.
+
 ## 1.6.0 - 2026-12-11
 
 ### Reading and navigation

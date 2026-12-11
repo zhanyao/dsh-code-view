@@ -7,7 +7,7 @@
  */
 import { promises as fs, realpathSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gitDiff, gitStatus } from './git.js'
 import { mergeCheck } from './merge-check.js'
 import { buildReview } from './review.js'
@@ -645,6 +645,97 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         next: end < lines.length ? { line: end + 1 } : null,
         lines: slice,
         text,
+      }
+    },
+  })
+
+  register('code_edit', {
+    name: 'code_edit',
+    description: 'Replace text in one indexed file and refresh the index. Use this instead of native edit for Java/XML/config/Markdown/SQL: it re-indexes the file and reports the replacement count. Prefer code_search/code_read first to locate the exact oldText.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'File path (absolute or relative to the project root)' },
+        oldText: { type: 'string', description: 'Exact text to replace' },
+        newText: { type: 'string', description: 'Replacement text (may be empty to delete)' },
+        replaceAll: { type: 'boolean', description: 'Replace every occurrence; defaults to the first one' },
+        expectedMtime: { type: 'number', description: 'Refuse the write when the file mtime differs (milliseconds)' },
+      },
+      required: ['path', 'oldText', 'newText'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = root() || sessionCwd(exec)
+      const file = withinRoot(base, args.path)
+      const oldText = String(args.oldText ?? '')
+      const newText = String(args.newText ?? '')
+      if (!oldText) fail('oldText is required', 'bad-request')
+      let stat = null
+      try { stat = await fs.stat(file) } catch { fail('file not found', 'not-found') }
+      if (args.expectedMtime !== undefined && Math.abs(Number(args.expectedMtime) - stat.mtimeMs) > 1) {
+        fail('file changed on disk since it was read', 'conflict')
+      }
+      const before = await fs.readFile(file, 'utf8')
+      const matches = before.split(oldText).length - 1
+      if (matches === 0) fail('oldText was not found in ' + relativeTo(base, file), 'not-found')
+      const after = args.replaceAll === true ? before.split(oldText).join(newText) : before.replace(oldText, newText)
+      await fs.writeFile(file, after, 'utf8')
+      try { await active.builder.reindexFile(file) } catch { /* the next scan catches up */ }
+      noteFile({ path: file, tool: 'code_edit', root: base, line: 1 })
+      const changed = args.replaceAll === true ? matches : 1
+      return {
+        ok: true,
+        path: file,
+        rel: relativeTo(base, file),
+        replacements: changed,
+        text: 'edited ' + relativeTo(base, file) + ' (' + changed + ' replacement' + (changed === 1 ? '' : 's') + '); index refreshed',
+      }
+    },
+  })
+
+  register('code_write', {
+    name: 'code_write',
+    description: 'Create or overwrite one indexed file and refresh the index. Use it instead of native write for Java/XML/config/Markdown/SQL so the index and verification tools stay aligned.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'File path (absolute or relative to the project root)' },
+        content: { type: 'string', description: 'Complete file content' },
+        overwrite: { type: 'boolean', description: 'Required when the file already exists' },
+        expectedMtime: { type: 'number', description: 'Refuse an overwrite when the file mtime differs (milliseconds)' },
+      },
+      required: ['path', 'content'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = root() || sessionCwd(exec)
+      const file = withinRoot(base, args.path)
+      const content = String(args.content ?? '')
+      let existing = null
+      try { existing = await fs.stat(file) } catch { existing = null }
+      if (existing && args.overwrite !== true) fail('file exists; pass overwrite:true to replace it', 'conflict')
+      if (existing && args.expectedMtime !== undefined && Math.abs(Number(args.expectedMtime) - existing.mtimeMs) > 1) {
+        fail('file changed on disk since it was read', 'conflict')
+      }
+      await fs.mkdir(dirname(file), { recursive: true })
+      await fs.writeFile(file, content, 'utf8')
+      try { await active.builder.reindexFile(file) } catch { /* the next scan catches up */ }
+      noteFile({ path: file, tool: 'code_write', root: base, line: 1 })
+      return {
+        ok: true,
+        path: file,
+        rel: relativeTo(base, file),
+        bytes: Buffer.byteLength(content, 'utf8'),
+        created: !existing,
+        text: (existing ? 'wrote ' : 'created ') + relativeTo(base, file) + '; index refreshed',
       }
     },
   })

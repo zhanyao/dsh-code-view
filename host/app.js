@@ -23,6 +23,7 @@ import { installAgentSkill } from './skill.js'
 import { CODE_VIEW_PROMPT } from './instructions.js'
 import { installCodeViewNudge } from './nudge.js'
 import { registerAgentTools, workingSetSnapshot } from './agent-tools.js'
+import { installCodeFirstGuard } from './enforce.js'
 
 /** Bumped on every behaviour change; surfaced by /code-view/ping. */
 export const HOST_VERSION = 4
@@ -437,6 +438,7 @@ export async function createApp({ ctx, config, version, dir }) {
     exportDocs: autoExportDocs,
     agentInstructions: config?.agentInstructions !== false,
     agentNudges: config?.agentNudges !== false,
+    enforceCodeFirst: config?.enforceCodeFirst !== false,
   }
   const applyExclude = list => {
     const next = new Set(list)
@@ -457,6 +459,7 @@ export async function createApp({ ctx, config, version, dir }) {
     if (typeof stored.exportDocs === 'boolean') settings.exportDocs = stored.exportDocs
     if (typeof stored.agentInstructions === 'boolean') settings.agentInstructions = stored.agentInstructions
     if (typeof stored.agentNudges === 'boolean') settings.agentNudges = stored.agentNudges
+    if (typeof stored.enforceCodeFirst === 'boolean') settings.enforceCodeFirst = stored.enforceCodeFirst
   } catch { /* defaults until the first save */ }
   const persistSettings = async () => {
     await fs.writeFile(settingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8')
@@ -606,6 +609,18 @@ export async function createApp({ ctx, config, version, dir }) {
     } catch (error) {
       log('agent tools registration failed: %s', error?.message)
     }
+  }
+
+  try {
+    const disposeGuard = installCodeFirstGuard({
+      ctx,
+      getSession: () => session,
+      getRoots: () => state.roots,
+      enabled: () => settings.enforceCodeFirst !== false,
+    })
+    if (typeof disposeGuard === 'function') disposers.push(disposeGuard)
+  } catch (error) {
+    log('code-first guard registration failed: %s', error?.message)
   }
 
   const emptyIndex = () => ({ state: 'idle', done: 0, total: 0, parsed: 0, removed: 0, startedAt: 0, finishedAt: 0, error: null, generation: 0, stats: { files: 0, types: 0, members: 0 } })
@@ -775,6 +790,7 @@ export async function createApp({ ctx, config, version, dir }) {
       if (typeof body.exportDocs === 'boolean') settings.exportDocs = body.exportDocs
       if (typeof body.agentInstructions === 'boolean') settings.agentInstructions = body.agentInstructions
       if (typeof body.agentNudges === 'boolean') settings.agentNudges = body.agentNudges
+      if (typeof body.enforceCodeFirst === 'boolean') settings.enforceCodeFirst = body.enforceCodeFirst
       await persistSettings()
       sendJson(res, 200, { ok: true, settings })
     } catch (error) {

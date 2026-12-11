@@ -5,7 +5,7 @@
 <a id="chinese"></a>
 ## 中文
 
-`dsh-code-view` 把项目索引以只读工具的形式提供给 DSH Agent。目标是在 Java 导航上比
+`dsh-code-view` 把项目索引以代码工具的形式提供给 DSH Agent（读/搜工具只读，`code_edit` / `code_write` 写单个索引文件并刷新索引）。目标是在 Java 导航上比
 `read` + `grep` 使用更少的工具调用和更少的上下文，同时保留精确行读取。
 
 ### 工具
@@ -30,7 +30,7 @@
 | `code_merge_check` | 语义级合并预检：索引目标分支，找出合并后会编译失败的调用点 | 双向断链清单 + 签名变化 |
 | `code_context` | 组装带预算的上下文包 | 目标方法体、类型头、imports、Mapper、测试 |
 
-所有工具只读。工具优先使用会话工作区（含 `pom.xml` / `build.gradle`）作为项目根；没有构建文件时回退到页面手动选择的根。
+读/搜工具只读；`code_edit` / `code_write` 写单个索引文件并刷新索引。默认 `enforceCodeFirst` 会拦截原生 `read` / `grep` / shell 读搜以及索引文件的 `edit` / `write`，并返回具体替代调用；shell 仍用于 mvn、git、日志、二进制和非索引语言。工具优先使用会话工作区（含 `pom.xml` / `build.gradle`）作为项目根；没有构建文件时回退到页面手动选择的根。
 
 ### 什么时候使用
 
@@ -166,7 +166,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 
 ### 安全
 
-- 只读：不写文件、不执行命令、不访问网络。
+- 读/搜只读；`code_edit` / `code_write` 只写项目根内的一个文件并刷新索引；不执行任意命令、不访问网络。
 - 路径必须解析到已选项目根目录内。
 - callers/callees 的精确解析依赖可选的 javac 引擎；不可用时返回
   `engine-unavailable`，不会猜测。
@@ -203,7 +203,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 <a id="english"></a>
 ## English
 
-`dsh-code-view` exposes the project index to DSH agents as read-only tools. The
+`dsh-code-view` exposes the project index to DSH agents as code tools (read/search tools are read-only; `code_edit` / `code_write` write one indexed file and refresh the index). The
 goal is fewer tool calls and less prompt context than `read` + `grep` for Java
 navigation, while keeping exact line reads available.
 
@@ -229,7 +229,7 @@ navigation, while keeping exact line reads available.
 | `code_merge_check` | Semantic merge pre-check: index the target branch and find call sites that break after the merge | Breaks in both directions plus signature changes |
 | `code_context` | Assemble a budgeted context pack | Target body, type header, imports, mapper, tests |
 
-All tools are read-only. They prefer the session workspace (when it contains a `pom.xml` or `build.gradle`) as the project root and fall back to the manually selected root otherwise.
+Read/search tools are read-only; `code_edit` / `code_write` write one indexed file and refresh the index. `enforceCodeFirst` (default on) blocks native `read` / `grep` / shell reads and indexed-file `edit` / `write` with a concrete replacement; shell remains for mvn, git, logs, binaries and non-indexed languages. Tools prefer the session workspace (when it contains a `pom.xml` or `build.gradle`) as the project root and fall back to the manually selected root otherwise.
 
 ### When to use them
 
@@ -378,7 +378,7 @@ Use them to compare a task with the `read` + `grep` baseline.
 
 ### Safety
 
-- Read-only: no file writes, no command execution, no network.
+- Read/search tools are read-only; `code_edit` / `code_write` write one file inside the project root and refresh the index. No arbitrary command execution, no network.
 - Paths must resolve inside the selected project root.
 - Callers/callees answer from the index first; the optional javac engine is a
   fallback, so the tools still work without a JDK.

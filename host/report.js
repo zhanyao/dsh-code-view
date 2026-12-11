@@ -22,6 +22,7 @@ const MAX_BASELINE_TOKENS = 2000000
 const ZERO_BASELINE = new Set([
   'code_status', 'code_sync', 'code_verify', 'code_test', 'code_audit',
   'code_review', 'code_conventions', 'code_diff', 'code_merge_check',
+  'code_edit', 'code_write',
 ])
 
 /** Estimate tokens without a model tokenizer: ASCII ~4 chars, CJK ~1.5 chars. */

@@ -26,6 +26,7 @@ read-only.
 |---|---|---|
 | `<project>/.dsh-code-view/index/` | SQLite index (also excluded from Git) | background indexing |
 | `<project>/.dsh-code-view/manifest.json` | schema/plugin version | index setup |
+| `<project>/**/*.java`, mapper XML, config, Markdown, SQL | one indexed file | only when an agent calls `code_edit` / `code_write` (or the page saves an edit); mtime-checked and immediately re-indexed |
 | `$DSH_HOME/code-view/roots.json` | last selected root | user picks a directory |
 | `$DSH_HOME/code-view/settings.json` | page/settings-panel preferences | Save |
 | `$DSH_HOME/code-view/host.log`, `client.log` | diagnostics | errors/hot-reload issues |
