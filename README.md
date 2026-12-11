@@ -1,6 +1,7 @@
 # dsh-code-view
 
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/zhanyao/dsh-code-view)
+[![npm](https://img.shields.io/npm/v/@zhanyao666/dsh-code-view.svg)](https://www.npmjs.com/package/@zhanyao666/dsh-code-view)
 
 [中文](#chinese) | [English](#english)
 
@@ -67,7 +68,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 
 插件把项目索引暴露给 DSH Agent（`code_status` / `code_sync` / `code_conventions` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_path` / `code_flow` / `code_impact` / `code_verify` / `code_test` / `code_audit` / `code_review` / `code_merge_check` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。`code_impact` 支持 `table:<表名>`，从 Mapper SQL 反查表被哪些语句和 Java 方法使用；也支持 `config:<键名>`，把 `application*.yml/properties` 的定义（含各 profile）与 `@Value` / `@ConfigurationProperties` / `@ConditionalOnProperty` 的读取点对应起来；还支持 `endpoint:<METHOD> <path>`，列出服务端 Controller 方法、调用同一 URL 的 Feign 客户端，以及调用这些客户端的 Java 方法。`code_search { kind: "concept" }` 走 SQLite FTS5，匹配 Javadoc 与注释文本：中文按二元组切分，"退款" 可以命中 "计算退款金额的核心逻辑"。`code_search { kind: "text" }` 是 grep 的替代：支持正则 / 大小写 / 整词 / glob / 范围，返回 `文件:行:列 + 预览` 分组，并且和页面共用同一套内容索引。`code_verify` 用 javac 编译受影响的 Maven 模块（classpath 由 `mvn -o dependency:build-classpath` 缓存），返回目标文件的编译错误与警告，不写工作区、不跑测试；`code_test` 补上"测试通过"这半边——按调用关系（`src/test` 下的调用方）加 `XTest` 命名选出测试类，跑 `mvn -o test -Dtest=...` 并解析 Surefire 的通过/失败数。`code_flow` 从一个接口或方法出发，输出 Controller → Service → Mapper 的压缩调用树，并在 Mapper 节点上标出 SQL 表。`code_conventions` 汇总项目自己的写法（类型后缀、方法前缀、响应包装、包分层、Controller 是否直接调 Mapper、异常体系、测试占比），让 Agent 写出的代码贴合现有风格。`code_audit` 跑一组确定性规则：分层违规、重复接口路径、配置键"读了没定义 / 定义了没人读"、重复 Mapper statement、没人调用的 public 方法，以及代理失效类问题——`@Transactional` / `@Async` 标在 private 方法上、`@Transactional` / `@Async` / `@Cacheable` 自调用、`@Scheduled` 方法不是 public。`code_review` 把一次改动的审阅合成一次调用：改动符号与调用者数量、公开签名/接口路径/配置键变化、编译诊断、以及改动文件相关的审计发现。`code_merge_check` 在临时 worktree 里索引目标分支，找出合并后会编译失败的调用点（双向）以及签名变化。工具调用时优先使用**会话工作区**（含 `pom.xml` / `build.gradle` 时）作为项目根，没有构建文件则回退到页面手动选择的根；页面仍可手动切换目录。
 
-插件会向系统提示注入一段简短的 Java/非 Java 路由说明（`agentInstructions: false` 可关闭），并在模型对 Java 文件使用 grep/read 时追加一次建议（10 分钟冷却，不阻断；`agentNudges: false` 可关闭），并安装用户级 skill（`$DSH_HOME/skills/dsh-code-view/SKILL.md`）提示 Agent 何时使用这些工具；用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
+插件会向系统提示注入一段简短的 Java/非 Java 路由说明（`agentInstructions: false` 可关闭），并在模型对 Java 文件使用 grep/read 时追加一次建议（10 分钟冷却，不阻断；`agentNudges: false` 可关闭），并安装用户级 skill（`$DSH_HOME/skills/dsh-code-view/SKILL.md`）提示 Agent 何时使用这些工具；用法与预算见 [docs/AGENT.md](https://github.com/zhanyao/dsh-code-view/blob/main/docs/AGENT.md)。
 
 ## 性能基准
 
@@ -243,6 +244,13 @@ GitHub Actions（`.github/workflows/ci.yml`）在 `windows-latest` 上依次跑 
 
 ### 安装
 
+从 npm 安装（与 GitHub 版本同一份内容，推荐）：
+
+```powershell
+dsh plugin --profile desktop add @zhanyao666/dsh-code-view
+dsh plugin --profile web add @zhanyao666/dsh-code-view
+```
+
 从 GitHub 安装（Desktop / Web profile 二选一）：
 
 ```powershell
@@ -323,7 +331,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 
 The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_sync`, `code_conventions`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_path`, `code_flow`, `code_impact`, `code_verify`, `code_audit`, `code_review`, `code_merge_check`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. `code_impact` also accepts `table:<name>` to resolve a database table to the mapper SQL and Java methods that touch it, `config:<key>` to join `application*.yml`/`properties` definitions (all profiles) with `@Value` / `@ConfigurationProperties` / `@ConditionalOnProperty` readers, and `endpoint:<METHOD> <path>` to list the server controller method, the Feign clients that call the same URL, and the Java methods that call those clients. `code_search { kind: "concept" }` uses SQLite FTS5 over Javadoc and comments: CJK is indexed as bigrams, so "退款" matches "计算退款金额的核心逻辑". `code_search { kind: "text" }` is the grep replacement: regex / case / whole word / glob / scope, returning `file:line:col + preview` groups from the same content index the page uses. `code_verify` compiles the affected Maven module with javac (classpath cached from `mvn -o dependency:build-classpath`) and reports errors/warnings for the requested files; it never writes into the workspace and never runs tests. `code_flow` renders a compressed controller → service → mapper tree for one endpoint or method, marking the SQL tables a mapper node reaches. `code_conventions` summarises how this project writes code (type suffixes, method prefixes, response wrapper, package layering, direct controller→mapper calls, exception style, test ratio) so generated code fits in. `code_audit` runs deterministic rules: layering violations, duplicate endpoint paths, config keys that are read but undefined (or defined but unread), duplicate mapper statement ids, public methods nobody calls, and proxy failures — `@Transactional`/`@Async` on private methods, `@Transactional`/`@Async`/`@Cacheable` self-invocation and non-public `@Scheduled` methods. `code_review` folds a change's review into one call: touched symbols with caller counts, public signature / endpoint / config key changes, compile diagnostics and audit hits for the changed files. Tools prefer the **session workspace** as the project root when it contains `pom.xml` / `build.gradle`; otherwise they fall back to the manually selected root. The page can still switch directories manually.
 
-The plugin also injects a short routing section into the system prompt and adds a one-time advisory note when grep/read touches Java (10-minute cooldown; disable with `agentNudges: false`) (disable with `agentInstructions: false`) and installs a user-level skill (`$DSH_HOME/skills/dsh-code-view/SKILL.md`) telling agents when to use the tools. See [docs/AGENT.md](docs/AGENT.md).
+The plugin also injects a short routing section into the system prompt and adds a one-time advisory note when grep/read touches Java (10-minute cooldown; disable with `agentNudges: false`) (disable with `agentInstructions: false`) and installs a user-level skill (`$DSH_HOME/skills/dsh-code-view/SKILL.md`) telling agents when to use the tools. See [docs/AGENT.md](https://github.com/zhanyao/dsh-code-view/blob/main/docs/AGENT.md).
 
 ## Benchmarks
 
@@ -480,6 +488,13 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `test:unit` → `build` → `te
 This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display plugin information on that site.
 
 ### Installation
+
+Install from npm (same content as the GitHub release, recommended):
+
+```powershell
+dsh plugin --profile desktop add @zhanyao666/dsh-code-view
+dsh plugin --profile web add @zhanyao666/dsh-code-view
+```
 
 Install from GitHub (choose the Desktop or Web profile):
 

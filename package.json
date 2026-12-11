@@ -1,7 +1,7 @@
 {
-  "name": "dsh-code-view",
+  "name": "@zhanyao666/dsh-code-view",
   "version": "1.4.3",
-  "private": true,
+  "private": false,
   "type": "module",
   "description": "IDEA-style Java code viewer and agent code-reading index for DeepSeek Harness: navigation, search, editing, Git diff, Spring endpoints, MyBatis, and read-only code tools.",
   "exports": {
@@ -66,6 +66,9 @@
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
 
