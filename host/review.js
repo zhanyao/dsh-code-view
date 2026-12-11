@@ -76,6 +76,16 @@ function touchedSymbols(symbols, hunks) {
     if (!hit) continue
     touched.set(hit.fqn + '#' + hit.name, hit)
   }
+  // A diff can arrive as one whole-file hunk (line endings, a formatter run or
+  // `core.autocrlf` on some runners) or as no hunk at all. In both cases the
+  // nearest-declaration mapping above has nothing to anchor to, so attribute
+  // the change to every method instead of reporting "no touched symbols".
+  if (touched.size === 0) {
+    const wholeFile = !hunks || hunks.length === 0
+      || hunks.some(hunk => (hunk.line || 1) <= 1)
+      || (hunks.reduce((sum, hunk) => sum + (hunk.count || 1), 0) >= Math.max(20, flat.length * 2))
+    if (wholeFile) for (const symbol of flat) if (symbol.member) touched.set(symbol.fqn + '#' + symbol.name, symbol)
+  }
   return [...touched.values()].slice(0, MAX_TOUCHED)
 }
 
