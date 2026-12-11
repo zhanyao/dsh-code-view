@@ -476,7 +476,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_search', {
     name: 'code_search',
-    description: 'Search the Java project index: symbols, files, Spring endpoints, MyBatis mappers, documentation text (kind "concept", works for Chinese comments), annotations, or plain source text (kind "text", the grep replacement). Returns locations and small metadata, never file bodies. Prefer this over grep.',
+    description: 'Search the Java project index: symbols, files, Spring endpoints, MyBatis mappers, documentation text (kind "concept", works for Chinese comments), annotations, or plain source text (kind "text", the grep replacement). Returns locations and small metadata, never file bodies. Prefer this over grep and over shell Get-ChildItem/Select-String for repository Java, mapper XML, config, Markdown and SQL.',
     parameters: {
       type: 'object',
       properties: {
@@ -567,7 +567,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_outline', {
     name: 'code_outline',
-    description: 'List the types, methods and fields of one file with line numbers, without method bodies. Use it before reading a Java file.',
+    description: 'List the types, methods and fields of one file with line numbers, without method bodies. Use it before reading a Java file; prefer it over shell Get-Content for indexed source.',
     parameters: {
       type: 'object',
       properties: {
@@ -602,7 +602,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_read', {
     name: 'code_read',
-    description: 'Read one symbol body or a bounded line range with line numbers. Use symbol/path instead of reading a whole file; the result is capped and reports truncation.',
+    description: 'Read one symbol body or a bounded line range with line numbers. Use symbol/path instead of reading a whole file; the result is capped and reports truncation. Prefer it over shell Get-Content/cat for indexed files.',
     parameters: {
       type: 'object',
       properties: {

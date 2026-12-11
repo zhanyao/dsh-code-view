@@ -293,7 +293,7 @@ export function createReport({ file, log = () => {} }) {
         methodology: {
           tokenEstimator: 'ceil(ascii_chars / 4 + non_ascii_chars / 1.5)',
           fileBaseline: 'ceil(file_bytes / 4), capped at 20 files / 400k tokens per file',
-          note: 'Token savings are estimates of avoided reads, not billing data. Only agent tool calls are counted; panels run from the page are excluded.',
+          note: 'Only agent code_* calls are counted; native read/grep/pwsh calls and page-run panels are excluded. Token savings are estimates of avoided reads, not billing data.',
         },
       }
     } catch (error) {

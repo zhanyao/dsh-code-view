@@ -28,10 +28,18 @@ export function installCodeViewNudge({ ctx, log }) {
       if (name.startsWith('code_')) return decision
       const args = exec.arguments || {}
       const path = String(args.path || args.file || '')
+      const command = String(args.command || args.cmd || args.script || '')
       const body = textBlocks(result)
       const javaRead = name === 'read' && /\.java$/i.test(path)
       const javaGrep = (name === 'grep' || name === 'rg' || name === 'search') && /\.java(\b|:|$)/i.test(body + ' ' + path)
-      if (!javaRead && !javaGrep) return decision
+      // Shell is the dominant discovery path for some agents; Get-ChildItem /
+      // Select-String / Get-Content bypass the grep/read hint, so nudge those
+      // when the command is clearly searching repository source.
+      const shellName = /^(?:pwsh|powershell|bash|sh|shell|exec|run_command|terminal)$/i.test(name)
+      const shellDiscovery = shellName &&
+        /(?:get-childitem|select-string|get-content|grep|rg\b|find\b|cat\b|type\b|sed\b|awk\b)/i.test(command) &&
+        /(?:\.java\b|\.xml\b|\.ya?ml\b|\.properties\b|src[\\/]|backend|controller|service|mapper|java\b)/i.test(command)
+      if (!javaRead && !javaGrep && !shellDiscovery) return decision
 
       const now = Date.now()
       const previous = lastAdvice.get(agent) || 0
@@ -43,7 +51,9 @@ export function installCodeViewNudge({ ctx, log }) {
         id: 'dsh-code-view-' + randomUUID(),
         content: [{
           type: 'text',
-          text: 'This result came from Java code. Prefer the indexed tools: `code_search` (find), `code_outline` + `code_read` (read a method), `code_context` (call chain), `code_nav` (references/implementations), and `code_status` once if you have not checked the index. Keep `read`/`grep` for non-Java files and exact line ranges.',
+          text: shellDiscovery
+            ? 'You just searched or read repository source with shell. For Java, mapper XML, application config, Markdown and SQL, prefer the indexed tools first: `code_search` (find text/symbols), `code_outline` + `code_read` (read a method), `code_context` (call chain), `code_nav` (references/implementations). Shell remains right for `mvn`, git, logs, binaries, non-indexed languages, or when `code_status` reports no root/index building. If the shell command already found the files, switch to `code_*` for the actual reading.'
+            : 'This result came from Java code. Prefer the indexed tools: `code_search` (find), `code_outline` + `code_read` (read a method), `code_context` (call chain), `code_nav` (references/implementations), and `code_status` once if you have not checked the index. Keep `read`/`grep` for non-Java files and exact line ranges.',
         }],
         source: { kind: 'dsh-code-view', form: 'notice', summary: SUMMARY },
       }

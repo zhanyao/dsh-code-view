@@ -466,11 +466,16 @@ export async function createApp({ ctx, config, version, dir }) {
   // separate database so index rebuilds/VACUUM never touch it.
   const report = createReport({ file: join(configDirectory(config), 'report.db'), log })
   const reportToolCall = entry => {
-    let rootPath = state.roots[0] || ''
+    let rootPath = ''
     try {
-      const cwd = entry?.exec?.agent?.session?.header?.cwd
-      if (typeof cwd === 'string' && cwd.trim() !== '') rootPath = resolve(cwd)
-      else if (rootPath) rootPath = resolve(rootPath)
+      // Prefer the selected index root. The session cwd can be a parent
+      // workspace (e.g. haitun-AI vs haitun-AI-server/backend-ai-server) and
+      // would otherwise scatter the report across unrelated roots.
+      if (state.roots[0]) rootPath = resolve(state.roots[0])
+      else {
+        const cwd = entry?.exec?.agent?.session?.header?.cwd
+        if (typeof cwd === 'string' && cwd.trim() !== '') rootPath = resolve(cwd)
+      }
     } catch { /* keep the configured root */ }
     const sessionId = entry?.exec?.agent?.session?.id || entry?.exec?.agent?.session?.header?.id || ''
     report.record({ ...entry, root: rootPath, sessionId, source: entry?.exec?.agent ? 'agent' : 'ui' })
