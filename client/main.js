@@ -688,6 +688,42 @@ const STYLES = `
 .cv-about-link { color:var(--cv-accent); font-size:11.5px; text-decoration:none; }
 .cv-about-link:hover { text-decoration:underline; }
 .cv-about-meta { padding:0 16px 10px; font-size:10.5px; color:var(--cv-faint); }
+.cv-report { width:min(980px, 94vw); max-height:88vh; display:flex; flex-direction:column; }
+.cv-report-head { display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--cv-border-soft); flex-wrap:wrap; }
+.cv-report-title { font-size:13px; font-weight:600; }
+.cv-report-root { font-size:11px; color:var(--cv-faint); max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-report-message { padding:6px 14px; font-size:11px; color:var(--cv-muted); }
+.cv-report-body { overflow:auto; padding:0 14px 14px; }
+.cv-report-empty { padding:24px 14px; color:var(--cv-muted); font-size:12px; text-align:center; }
+.cv-report-kpis { display:grid; grid-template-columns:repeat(6,minmax(90px,1fr)); gap:8px; margin:12px 0 6px; }
+.cv-report-kpi { background:var(--cv-panel-2); border:1px solid var(--cv-border-soft); border-radius:7px; padding:8px 10px; display:flex; flex-direction:column; gap:2px; }
+.cv-report-kpi-value { font-size:17px; font-weight:600; }
+.cv-report-kpi-label { font-size:10px; color:var(--cv-faint); text-transform:uppercase; letter-spacing:.3px; }
+.cv-report-meta { font-size:11px; color:var(--cv-muted); margin:2px 0 10px; }
+.cv-report-columns { display:flex; gap:10px; margin-bottom:10px; }
+.cv-report-card { flex:1; min-width:0; background:var(--cv-panel); border:1px solid var(--cv-border-soft); border-radius:8px; padding:10px; }
+.cv-report-section-title { font-size:11px; font-weight:600; color:var(--cv-muted); margin-bottom:8px; }
+.cv-report-chart { width:100%; height:150px; display:block; }
+.cv-report-legend { font-size:10px; color:var(--cv-faint); margin-top:4px; }
+.cv-report-tool { display:flex; align-items:center; gap:8px; font-size:11px; padding:2px 0; }
+.cv-report-tool-name { flex:0 0 120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cv-text); }
+.cv-report-tool-bar { flex:1 1 auto; height:6px; background:var(--cv-panel-2); border-radius:4px; overflow:hidden; }
+.cv-report-tool-bar span { display:block; height:100%; background:var(--cv-accent); border-radius:4px; }
+.cv-report-tool-count { flex:0 0 42px; text-align:right; color:var(--cv-muted); font-size:10.5px; }
+.cv-report-profile { display:grid; grid-template-columns:repeat(8,1fr); gap:8px; margin:10px 0; }
+.cv-report-profile-item { background:var(--cv-panel-2); border:1px solid var(--cv-border-soft); border-radius:6px; padding:6px 8px; display:flex; flex-direction:column; }
+.cv-report-profile-item span:first-child { font-size:13px; font-weight:600; }
+.cv-report-profile-item span:last-child { font-size:9.5px; color:var(--cv-faint); }
+.cv-report-table { width:100%; border-collapse:collapse; font-size:11px; }
+.cv-report-table th { text-align:left; font-weight:600; color:var(--cv-faint); font-size:10px; padding:4px 6px; border-bottom:1px solid var(--cv-border); }
+.cv-report-table td { padding:4px 6px; border-bottom:1px solid var(--cv-border-soft); color:var(--cv-text); vertical-align:top; }
+.cv-report-subject { color:var(--cv-muted); max-width:360px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-report-method { font-size:10px; color:var(--cv-faint); line-height:1.5; margin-top:8px; }
+@media (max-width: 820px) {
+  .cv-report-kpis { grid-template-columns:repeat(3,1fr); }
+  .cv-report-columns { flex-direction:column; }
+  .cv-report-profile { grid-template-columns:repeat(4,1fr); }
+}
 .cv-settings-form { display:flex; flex-direction:column; gap:12px; padding:14px 16px; }
 .cv-settings-row { display:flex; flex-direction:column; gap:6px; }
 .cv-settings-label { font-size:12px; color: var(--cv-muted); }
@@ -1550,6 +1586,12 @@ function IconSettings({ size = 15 }) {
       d: 'M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2',
       fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round',
     }))
+}
+
+function IconChart({ size = 15 }) {
+  return h('svg', { className: 'cv-icon', width: size, height: size, viewBox: '0 0 16 16' },
+    h('path', { d: 'M2.5 13.5V9.2M6.2 13.5V5.6M9.9 13.5V7.4M13.6 13.5V2.8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }),
+    h('path', { d: 'M1.8 13.8h12.6', fill: 'none', stroke: 'currentColor', strokeWidth: 1.1, opacity: .6 }))
 }
 
 function IconRefresh({ size = 15 }) {
@@ -2961,6 +3003,7 @@ function Page(props) {
   const [peek, setPeek] = React.useState(null)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
   const [aboutOpen, setAboutOpen] = React.useState(false)
+  const [reportOpen, setReportOpen] = React.useState(false)
   const [settingsForm, setSettingsForm] = React.useState(null)
   const [settingsSaving, setSettingsSaving] = React.useState(false)
   const [quick, setQuick] = React.useState(null)
@@ -4426,6 +4469,7 @@ function Page(props) {
         : (activeTab && !activeTab.external && !activeTab.binary && !activeTab.imageUrl && Array.isArray(activeTab.lines) && (!activeTab.totalLines || activeTab.totalLines <= activeTab.lines.length)
             ? h('button', { key: 'edit', className: 'cv-action-btn', title: '编辑（Ctrl+S 保存）', onClick: toggleEdit }, '编辑')
             : null),
+      h('button', { key: 'report', className: 'cv-icon-btn', title: 'Agent 报表', onClick: () => setReportOpen(true) }, h(IconChart, { size: 15 })),
       h('button', { key: 'settings', className: 'cv-icon-btn', title: t('settingsTitle'), onClick: () => void openSettings() }, h(IconSettings, { size: 15 })),
       h('button', { key: 'side', className: 'cv-icon-btn' + (sideVisible ? ' is-on' : ''), title: '侧栏', onClick: () => setSideOpen(open => !open) }, h(IconOutline, { size: 15 })),
       h('button', { key: 'more', className: 'cv-icon-btn', title: '更多操作', onClick: event => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); setHeadMenu(current => current ? null : { x: Math.max(8, rect.right - 250), y: rect.bottom + 6 }) } }, '⋯'),
@@ -4459,6 +4503,7 @@ function Page(props) {
         { label: '重载项目根', run: () => { void loadRoot() } },
         { label: '导出索引文档', run: async () => { try { const result = await api('/export-docs', {}); setToast('已导出 ' + ((result.modules || []).length) + ' 个模块') } catch (failure) { setToast('导出失败: ' + String(failure.message || failure)) } } },
         { sep: true },
+        { label: 'Agent 报表', hint: '调用与节省', run: () => setReportOpen(true) },
         { label: '设置', hint: '索引与 Agent', run: () => void openSettings() },
         { label: '关于 dsh-code-view', hint: '版本与链接', run: () => setAboutOpen(true) },
         { label: '护眼模式', hint: eye ? '开' : '关', active: eye, run: () => setEye(value => !value) },
@@ -4715,6 +4760,12 @@ function Page(props) {
       t,
       onClose: () => setAboutOpen(false),
     }) : null,
+    reportOpen ? h(ReportModal, {
+      key: 'report',
+      rootPath: root && root.path ? root.path : '',
+      t,
+      onClose: () => setReportOpen(false),
+    }) : null,
     candidates ? h('div', { key: 'cand', className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) setCandidates(null) } },
       h('div', { className: 'cv-modal' }, [
         h('div', { key: 'title', className: 'cv-modal-title' }, t('candidates')),
@@ -4796,6 +4847,174 @@ class ErrorBoundary extends React.Component {
 
 function PageBoundary(props) {
   return h(ErrorBoundary, null, h(Page, props))
+}
+
+function formatNumber(value) {
+  const number = Number(value) || 0
+  if (number >= 1000000) return (number / 1000000).toFixed(1) + 'M'
+  if (number >= 1000) return (number / 1000).toFixed(1) + 'k'
+  return String(Math.round(number))
+}
+
+function ReportModal({ rootPath, t, onClose }) {
+  useEscape(onClose)
+  const [days, setDays] = React.useState(30)
+  const [data, setData] = React.useState(null)
+  const [loading, setLoading] = React.useState(true)
+  const [error, setError] = React.useState('')
+  const [message, setMessage] = React.useState('')
+  const load = React.useCallback(async nextDays => {
+    setLoading(true)
+    setError('')
+    try {
+      const value = await api('/report', { days: nextDays, root: rootPath || '' })
+      setData(value || null)
+    } catch (failure) {
+      setError(String(failure.message || failure))
+    } finally {
+      setLoading(false)
+    }
+  }, [rootPath])
+  React.useEffect(() => { void load(30) }, [load])
+  const changeDays = value => { setDays(value); void load(value) }
+  const exportCsv = async () => {
+    try {
+      const result = await api('/report/export', { days, root: data && data.scope === 'root' ? (rootPath || '') : '' })
+      const blob = new Blob([result.csv || ''], { type: 'text/csv;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = result.filename || 'dsh-code-view-report.csv'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (failure) {
+      setMessage(String(failure.message || failure))
+    }
+  }
+  const clear = async () => {
+    if (!window.confirm('清空本机的 Agent 报表数据？此操作不可撤销。')) return
+    try {
+      await api('/report/clear', {})
+      setMessage('报表数据已清空')
+      void load(days)
+    } catch (failure) {
+      setMessage(String(failure.message || failure))
+    }
+  }
+  const summary = data?.summary || {}
+  const profile = data?.profile || null
+  const tools = (data?.tools || []).slice(0, 8)
+  const daily = data?.daily || []
+  const recent = (data?.recent || []).slice(0, 30)
+  const maxSaved = Math.max(1, ...daily.map(row => Number(row.savedTokens) || 0))
+  const chartWidth = 640
+  const chartHeight = 120
+  const barStep = daily.length > 0 ? chartWidth / daily.length : chartWidth
+  const maxCalls = Math.max(1, ...tools.map(row => Number(row.calls) || 0))
+  const kpis = [
+    ['调用', formatNumber(summary.calls)],
+    ['成功率', ((Number(summary.successRate) || 0) * 100).toFixed(1) + '%'],
+    ['平均耗时', Math.round(Number(summary.avgMs) || 0) + ' ms'],
+    ['输出 tokens', formatNumber(summary.outputTokens)],
+    ['估算节省', formatNumber(summary.savedTokens)],
+    ['节省比例', ((Number(summary.savedRatio) || 0) * 100).toFixed(1) + '%'],
+  ]
+  const body = loading
+    ? h('div', { key: 'loading', className: 'cv-report-empty' }, '正在汇总本机记录…')
+    : error
+      ? h('div', { key: 'error', className: 'cv-report-empty cv-err' }, error)
+      : !data
+        ? h('div', { key: 'none', className: 'cv-report-empty' }, '还没有报表数据。')
+        : h('div', { key: 'body', className: 'cv-report-body' }, [
+            h('div', { key: 'kpis', className: 'cv-report-kpis' }, kpis.map(([label, value]) => h('div', { key: label, className: 'cv-report-kpi' }, [
+              h('span', { key: 'v', className: 'cv-report-kpi-value' }, value),
+              h('span', { key: 'l', className: 'cv-report-kpi-label' }, label),
+            ]))),
+            h('div', { key: 'meta', className: 'cv-report-meta' },
+              (summary.sessions || 0) + ' 个会话 · ' + (summary.activeDays || 0) + ' 个活跃日 · ' + (summary.totalMs ? Math.round(summary.totalMs / 1000) + ' 秒工具耗时' : '暂无耗时') +
+              (data.scope === 'all' && rootPath ? ' · 当前项目暂无记录，已展示全部项目' : '')),
+            h('div', { key: 'charts', className: 'cv-report-columns' }, [
+              h('div', { key: 'chart', className: 'cv-report-card' }, [
+                h('div', { key: 't', className: 'cv-report-section-title' }, '每日估算节省 tokens'),
+                daily.length === 0
+                  ? h('div', { key: 'empty', className: 'cv-report-empty' }, '本时间段还没有调用')
+                  : h('svg', { key: 'svg', className: 'cv-report-chart', viewBox: '0 0 ' + chartWidth + ' ' + (chartHeight + 20) }, [
+                      ...daily.map((row, index) => {
+                        const height = Math.max(1, Math.round((Number(row.savedTokens) || 0) / maxSaved * chartHeight))
+                        return h('rect', {
+                          key: row.day + index,
+                          x: index * barStep + 2,
+                          y: chartHeight - height,
+                          width: Math.max(2, barStep - 4),
+                          height,
+                          rx: 2,
+                          fill: 'var(--cv-accent)',
+                          opacity: .72,
+                        })
+                      }),
+                      h('line', { key: 'axis', x1: 0, y1: chartHeight, x2: chartWidth, y2: chartHeight, stroke: 'var(--cv-border)', strokeWidth: 1 }),
+                    ]),
+                h('div', { key: 'legend', className: 'cv-report-legend' }, '柱高 = 估算节省；悬停时间范围由上方筛选控制'),
+              ]),
+              h('div', { key: 'tools', className: 'cv-report-card' }, [
+                h('div', { key: 't', className: 'cv-report-section-title' }, '工具分布'),
+                tools.length === 0
+                  ? h('div', { key: 'empty', className: 'cv-report-empty' }, '暂无')
+                  : tools.map(row => h('div', { key: row.tool, className: 'cv-report-tool' }, [
+                      h('span', { key: 'n', className: 'cv-report-tool-name' }, row.tool),
+                      h('span', { key: 'bar', className: 'cv-report-tool-bar' },
+                        h('span', { style: { width: Math.max(2, Math.round(row.calls / maxCalls * 100)) + '%' } })),
+                      h('span', { key: 'c', className: 'cv-report-tool-count' }, formatNumber(row.calls)),
+                    ])),
+              ]),
+            ]),
+            profile ? h('div', { key: 'profile', className: 'cv-report-profile' }, [
+              ['文件', profile.files], ['类型', profile.types], ['方法', profile.members], ['调用点', profile.calls],
+              ['表引用', profile.tableRefs], ['配置读取', profile.configRefs],
+              ['索引', (Number(profile.indexBytes) / 1048576).toFixed(1) + ' MB'], ['构建', profile.buildMs ? Math.round(profile.buildMs / 1000) + ' s' : '—'],
+            ].map(([label, value]) => h('div', { key: label, className: 'cv-report-profile-item' }, [
+              h('span', { key: 'v' }, typeof value === 'number' ? formatNumber(value) : value),
+              h('span', { key: 'l' }, label),
+            ]))) : null,
+            h('div', { key: 'recent', className: 'cv-report-card' }, [
+              h('div', { key: 't', className: 'cv-report-section-title' }, '最近调用'),
+              recent.length === 0
+                ? h('div', { key: 'empty', className: 'cv-report-empty' }, '暂无')
+                : h('table', { key: 'table', className: 'cv-report-table' }, [
+                    h('thead', { key: 'head' }, h('tr', null, ['时间', '工具', '耗时', '节省', '目标'].map(label => h('th', { key: label }, label)))),
+                    h('tbody', { key: 'rows' }, recent.map((row, index) => h('tr', { key: index }, [
+                      h('td', { key: 'time' }, new Date(row.at).toLocaleString()),
+                      h('td', { key: 'tool' }, row.tool),
+                      h('td', { key: 'ms' }, Math.round(row.ms) + ' ms'),
+                      h('td', { key: 'saved' }, formatNumber(row.savedTokens)),
+                      h('td', { key: 'subject', className: 'cv-report-subject', title: row.subject }, row.subject || '—'),
+                    ]))),
+                  ]),
+            ]),
+            h('div', { key: 'method', className: 'cv-report-method' },
+              '估算口径：输出 token = ASCII/4 + 非 ASCII/1.5；基线 = 相关文件字节/4（最多 20 个文件）。节省量是“避免读取”的估算，不是账单数据。'),
+          ])
+  return h('div', { className: 'cv-mask', role: 'dialog', 'aria-modal': 'true', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
+    h('div', { className: 'cv-modal cv-report' }, [
+      h('div', { key: 'head', className: 'cv-report-head' }, [
+        h('span', { key: 'title', className: 'cv-report-title' }, 'Agent 报表'),
+        h('span', { key: 'root', className: 'cv-report-root', title: rootPath || '' }, rootPath || '全部项目'),
+        h('span', { key: 'spacer', className: 'cv-head-spacer' }),
+        ...[7, 30, 90, 0].map(value => h('button', {
+          key: 'd' + value,
+          className: 'cv-find-btn' + (days === value ? ' is-on' : ''),
+          onClick: () => changeDays(value),
+        }, value === 0 ? '全部' : value + ' 天')),
+        h('button', { key: 'reload', className: 'cv-icon-btn', title: '刷新', onClick: () => void load(days) }, h(IconRefresh, { size: 14 })),
+        h('button', { key: 'export', className: 'cv-find-btn', onClick: () => void exportCsv() }, '导出 CSV'),
+        h('button', { key: 'clear', className: 'cv-find-btn', onClick: () => void clear() }, '清空'),
+        h('button', { key: 'close', className: 'cv-icon-btn', 'aria-label': t('close'), onClick: onClose }, h(IconClose, { size: 13 })),
+      ]),
+      message ? h('div', { key: 'msg', className: 'cv-report-message' }, message) : null,
+      body,
+    ]))
 }
 
 function AboutModal({ t, onClose }) {

@@ -4,6 +4,13 @@ All notable changes to dsh-code-view. Versions follow the package version in
 `package.json`; a release is cut only when the maintainer bumps it and pushes a
 tag (`.github/workflows/publish.yml`).
 
+## Unreleased
+
+### Report
+
+- Header chart button opens an **Agent report** popup: calls, success rate, duration, output tokens, estimated saved tokens, tool breakdown, project profile, recent calls, 7/30/90/all ranges, CSV export and clear.
+- Records only agent `code_*` calls in `$DSH_HOME/code-view/report.db` (180-day retention); page-run panels are excluded. Savings are estimates of avoided file reads, not billing data.
+
 ## 1.6.0 - 2026-12-11
 
 ### Reading and navigation

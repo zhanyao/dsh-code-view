@@ -37,7 +37,8 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **Git diff 视图**：变更面板每行 `Δ` 打开该文件的统一 diff，增删行着色。
 - **类型层次**：Ctrl+H 查看当前类型的父类型/子类型，点击跳转。
 - **对话引用**：右键「复制为对话引用」复制 `@相对路径`，可直接粘贴到 DSH 输入框。
-- **Agent 工作集**：顶部「更多操作 → Agent 工作集」列出本次会话里 Agent 读过/改过的文件（工具名、行号、时间），点击跳到该位置；「跟随 Agent 阅读」开启后，页面会自动打开 Agent 最新读取的文件。数据来自 `code_*` 工具的调用，只存在宿主进程内。
+- **Agent 工作集**：顶部「更多操作 → Agent 工作集」列出本次会话里 Agent 读过/改过的文件（工具名、行号、时间），点击跳到该位置；「跟随 Agent 阅读」开启后，页面会自动
+- **Agent 报表**：右上角图表按钮打开弹窗，统计本机 `code_*` 调用（次数 / 成功率 / 耗时 / 输出 token / 估算节省）、工具分布、项目画像与最近调用；支持 7 / 30 / 90 / 全部、CSV 导出和清空。只统计 Agent 调用（页内面板不计入）；“节省”是按避免读取相关文件估算，不是账单数据。打开 Agent 最新读取的文件。数据来自 `code_*` 工具的调用，只存在宿主进程内。
 - **Agent 分析面板**：「更多操作 → Agent 调用链 / 影响面 / 改动审阅 / 代码检查 / 项目约定」在页面里直接跑 `code_flow`、`code_impact`、`code_review`、`code_audit`、`code_conventions`，结果以等宽文本弹窗展示，其中的 `文件:行号` 可点击直接跳转——和模型调用的是同一套实现，界面与 Agent 不会出现口径差异。
 - **书签**：Ctrl+F11 在当前行切换书签，Shift+F11 打开全部书签（按文件分组、可过滤），持久化在 localStorage，行号处显示标记。
 - **Search Everywhere**：Ctrl+Shift+S，统一检索文件、类、方法与 Mapper XML statement，支持 `Class.method` 限定与 `/` 文件、`#` 符号、`>` 动作前缀；↑/↓ 选择、回车跳转。
@@ -225,6 +226,9 @@ GitHub Actions（`.github/workflows/ci.yml`）在 **ubuntu / windows / macOS** �
 | GET | `/code-view/ping` | 版本、根目录、索引进度 |
 | GET | `/code-view/version` | 客户端构建号（热更新兜底） |
 | GET | `/code-view/status` | 索引状态与统计 |
+| GET/POST | `/code-view/report` | Agent 报表（调用、耗时、估算节省、项目画像） |
+| POST | `/code-view/report/export` | 导出报表 CSV |
+| POST | `/code-view/report/clear` | 清空本机报表数据 |
 | GET | `/code-view/engine` | 精确引擎状态（JDK、最近错误、已分析模块） |
 | POST | `/code-view/roots` | 设置项目根（并持久化） |
 | POST | `/code-view/browse` | 文件夹选择器 |
@@ -322,6 +326,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Type hierarchy**: `Ctrl+H` lists the current type's parents and children; click one to jump.
 - **Chat reference**: the context menu copies `@relative/path`, ready to paste into the DSH composer.
 - **Agent working set**: **More actions → Agent working set** lists the files the agent read or changed in this session (tool, line, time) and jumps to them on click; **Follow agent** auto-opens the file the agent is reading right now. The data comes from `code_*` tool calls and lives only in the host process.
+- **Agent report**: the chart button in the top-right opens a popup with local `code_*` call counts, success rate, duration, output tokens, **estimated** saved tokens, tool breakdown, project profile and recent calls; filter 7 / 30 / 90 days or all, export CSV, or clear. Only agent calls are counted (page-run panels are excluded); “saved” is an avoided-reading estimate, not billing data.
 - **Agent analysis panels**: **More actions → Agent call chain / Impact / Change review / Code audit / Conventions** run `code_flow`, `code_impact`, `code_review`, `code_audit` and `code_conventions` from the page and show the text result in a monospace modal; `file:line` references inside the result are clickable — the same implementations the model calls, so the page and the agent never disagree.
 - **Bookmarks**: `Ctrl+F11` toggles a bookmark on the current line; `Shift+F11` lists all bookmarks grouped by file with filtering. They persist in localStorage and show a gutter marker.
 - **Search Everywhere**: `Ctrl+Shift+S` searches files, classes, methods, mapper XML statements and commands in one list; supports `Class.method` qualification and `/` file, `#` symbol, `>` action prefixes; Enter opens the highlighted result.
@@ -492,6 +497,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `test:lint` → `test:unit` →
 | GET | `/code-view/ping` | Version, root, index progress |
 | GET | `/code-view/version` | Client build id (hot-reload fallback) |
 | GET | `/code-view/status` | Index state and stats |
+| GET/POST | `/code-view/report` | Agent report (calls, latency, estimated savings, project profile) |
+| POST | `/code-view/report/export` | Export the report as CSV |
+| POST | `/code-view/report/clear` | Clear local report data |
 | GET | `/code-view/engine` | Precise engine state (JDK, last error, analysed modules) |
 | POST | `/code-view/roots` | Set and persist the project root |
 | POST | `/code-view/browse` | Folder picker listing |

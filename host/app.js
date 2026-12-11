@@ -8,12 +8,13 @@
  * picks a directory from the page, and the choice persists under DSH_HOME.
  */
 
-import { promises as fs, readFileSync, renameSync } from 'node:fs'
+import { promises as fs, readFileSync, renameSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { createBuilder } from './index/builder.js'
 import { createQuery } from './index/query.js'
 import { openStore } from './index/store.js'
+import { createReport } from './report.js'
 import { gitDiff, gitStatus } from './git.js'
 import { createJavacService, findModuleRoot } from './javac/engine.js'
 import { exportIndexDocuments } from './index/export.js'
@@ -460,6 +461,20 @@ export async function createApp({ ctx, config, version, dir }) {
   const persistSettings = async () => {
     await fs.writeFile(settingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8')
   }
+
+  // Local-only report data: tool calls and estimated avoided reads. Kept in a
+  // separate database so index rebuilds/VACUUM never touch it.
+  const report = createReport({ file: join(configDirectory(config), 'report.db'), log })
+  const reportToolCall = entry => {
+    let rootPath = state.roots[0] || ''
+    try {
+      const cwd = entry?.exec?.agent?.session?.header?.cwd
+      if (typeof cwd === 'string' && cwd.trim() !== '') rootPath = resolve(cwd)
+      else if (rootPath) rootPath = resolve(rootPath)
+    } catch { /* keep the configured root */ }
+    const sessionId = entry?.exec?.agent?.session?.id || entry?.exec?.agent?.session?.header?.id || ''
+    report.record({ ...entry, root: rootPath, sessionId, source: entry?.exec?.agent ? 'agent' : 'ui' })
+  }
   const rootSessions = new Map()
   const getSessionForRoot = async requested => {
     let key
@@ -512,7 +527,7 @@ export async function createApp({ ctx, config, version, dir }) {
 
   if (ctx.tools && typeof ctx.tools.register === 'function') {
     try {
-      const toolDisposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot, getRoots: () => state.roots, javac, findModuleRoot, log })
+      const toolDisposers = registerAgentTools({ ctx, getSession: () => session, getSessionForRoot, getRoots: () => state.roots, javac, findModuleRoot, onToolCall: reportToolCall, log })
       state.agentTools = Array.isArray(toolDisposers.names) ? toolDisposers.names : []
       state.toolDefinitions = toolDisposers.definitions || null
       for (const dispose of toolDisposers) {
@@ -562,6 +577,82 @@ export async function createApp({ ctx, config, version, dir }) {
         version: pkg?.version || '',
         repository: pkg?.repository?.url || '',
       })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/report', async (req, res) => {
+    const method = String(req.method || 'GET').toUpperCase()
+    if (method === 'GET' && !guard(req, res, 'GET')) return
+    if (method !== 'GET' && !guard(req, res, 'POST')) return
+    try {
+      const body = method === 'POST' ? await readJson(req) : {}
+      const days = Math.max(0, Math.min(365, Number(body.days ?? 30) || 0))
+      let root = ''
+      if (typeof body.root === 'string' && body.root.trim() !== '') {
+        try { root = resolve(body.root) } catch { root = String(body.root) }
+      }
+      const tool = String(body.tool || '')
+      const profile = (() => {
+        if (!session || !session.store || !session.store.db) return null
+        const count = sql => {
+          try { return Number(session.store.db.prepare(sql).get()?.n || 0) } catch { return 0 }
+        }
+        let indexBytes = 0
+        try { indexBytes = statSync(session.store.file).size } catch { /* optional */ }
+        const state = session.builder && typeof session.builder.status === 'function' ? session.builder.status() : {}
+        let indexedAt = 0
+        try { indexedAt = Number(session.store.getMeta('indexedAt') || 0) } catch { /* optional */ }
+        let schema = ''
+        try { schema = String(session.store.getMeta('schemaVersion') || '') } catch { /* optional */ }
+        return {
+          files: count('SELECT COUNT(*) AS n FROM files'),
+          types: count('SELECT COUNT(*) AS n FROM types'),
+          members: count('SELECT COUNT(*) AS n FROM members'),
+          calls: count('SELECT COUNT(*) AS n FROM calls'),
+          tableRefs: count('SELECT COUNT(*) AS n FROM table_refs'),
+          configRefs: count('SELECT COUNT(*) AS n FROM config_refs'),
+          indexBytes,
+          indexState: state && state.state ? state.state : '',
+          buildMs: state && state.startedAt && state.finishedAt ? Math.max(0, state.finishedAt - state.startedAt) : 0,
+          indexedAt,
+          schema,
+        }
+      })()
+      let payload = report.query({ days, root, tool, profile })
+      // Session cwd and the selected root can differ (workspace vs project).
+      // Never show an empty report just because the scope spelling differs.
+      if (root && payload.summary && Number(payload.summary.calls || 0) === 0) {
+        payload = { ...report.query({ days, root: '', tool, profile }), scope: 'all', requestedRoot: root }
+      } else {
+        payload = { ...payload, scope: root ? 'root' : 'all' }
+      }
+      sendJson(res, 200, { ok: true, ...payload })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/report/export', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      let root = ''
+      if (typeof body.root === 'string' && body.root.trim() !== '') {
+        try { root = resolve(body.root) } catch { root = String(body.root) }
+      }
+      const csv = report.exportCsv({ days: Math.max(0, Math.min(365, Number(body.days ?? 30) || 0)), root, tool: String(body.tool || '') })
+      sendJson(res, 200, { ok: true, csv, filename: 'dsh-code-view-report.csv' })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/report/clear', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      sendJson(res, 200, { ok: true, removed: report.clear() })
     } catch (error) {
       sendError(res, 500, 'internal', String(error?.message ?? error))
     }
@@ -1148,6 +1239,7 @@ export async function createApp({ ctx, config, version, dir }) {
       }
       rootSessions.clear()
       javac.dispose()
+      report.close()
       if (session) session.dispose()
       session = null
     },

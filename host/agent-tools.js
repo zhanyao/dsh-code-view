@@ -169,7 +169,7 @@ function textForItems(items) {
   return items.map(item => `${item.kind.padEnd(7)} ${item.name}  ${item.detail ? '— ' + item.detail : ''}  (${item.path}:${item.line})`).join('\n')
 }
 
-export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoots, javac, findModuleRoot, log }) {
+export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoots, javac, findModuleRoot, onToolCall, log }) {
   if (!ctx || !ctx.tools || typeof ctx.tools.register !== 'function') return []
 
   const disposers = []
@@ -216,9 +216,15 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
           const value = await execute(args || {}, exec || {})
           const text = value && typeof value === 'object' && value.text ? value.text : asText(value)
           record(name, started, false, text)
+          if (typeof onToolCall === 'function') {
+            try { onToolCall({ name, args: args || {}, exec: exec || {}, value, text, ms: Date.now() - started, ok: true }) } catch { /* analytics must not fail a tool */ }
+          }
           return value
         } catch (error) {
           record(name, started, true, error && error.message)
+          if (typeof onToolCall === 'function') {
+            try { onToolCall({ name, args: args || {}, exec: exec || {}, value: null, text: String(error && error.message || error), ms: Date.now() - started, ok: false }) } catch { /* analytics must not fail a tool */ }
+          }
           throw error
         }
       },
