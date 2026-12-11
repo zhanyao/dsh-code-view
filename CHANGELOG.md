@@ -4,7 +4,7 @@ All notable changes to dsh-code-view. Versions follow the package version in
 `package.json`; a release is cut only when the maintainer bumps it and pushes a
 tag (`.github/workflows/publish.yml`).
 
-## Unreleased
+## 1.6.0 - 2026-12-11
 
 ### Reading and navigation
 
