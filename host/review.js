@@ -108,7 +108,25 @@ export async function buildReview({ query, base, paths, limit = 8 }) {
     if (/\.java$/i.test(file.rel)) {
       let currentText = ''
       try { currentText = await fs.readFile(file.path, 'utf8') } catch { /* unreadable */ }
-      const symbols = await query.fileSymbols(file.path)
+      let symbols = await query.fileSymbols(file.path)
+      if (!symbols || !symbols.types || symbols.types.length === 0) {
+        // The indexed path and git's path can disagree (8.3 short names, case,
+        // separators). Parse the file directly so hunks still map to symbols.
+        try {
+          const parsed = parseJava(currentText)
+          symbols = {
+            types: (parsed.types || []).map(type => ({
+              kind: type.kind,
+              name: type.name,
+              fqn: type.fqn,
+              line: type.line,
+              children: (parsed.members || [])
+                .filter(member => member.owner === type.fqn)
+                .map(member => ({ name: member.name, kind: member.kind, line: member.line })),
+            })),
+          }
+        } catch { /* keep the empty symbol list */ }
+      }
       const touched = touchedSymbols(symbols, file.hunks)
       for (const symbol of touched) {
         const impact = await query.impactOf({ type: symbol.fqn, member: symbol.name, depth: 1 })
