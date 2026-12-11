@@ -1,6 +1,6 @@
 /**
  * Semantic merge check: index another branch, then compare the two symbol
- * tables. What makes this different from a text diff is the call graph 鈥?a
+ * tables. What makes this different from a text diff is the call graph — a
  * removed or re-typed method is reported together with the call sites on the
  * other side that still call it, which is exactly what breaks at merge time.
  *

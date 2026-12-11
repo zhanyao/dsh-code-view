@@ -30,8 +30,9 @@ non-indexed ranges, non-Java files, and regex over many files.
    wrapper, layers, exceptions) before writing new code.
    \`code_sync\` — after editing files, update the index (git-driven; a non-git project falls back to one incremental scan; no watching).
 2. \`code_search { query, kind }\` — find symbols, files, endpoints, mappers,
-   annotations (\`kind: "annotation"\`) or documentation text
-   (\`kind: "concept"\`, Chinese included).
+   annotations (\`kind: "annotation"\`), documentation text
+   (\`kind: "concept"\`, Chinese included) or source text (\`kind: "text"\`, the
+   grep replacement; supports regex/case/whole-word/glob).
 3. \`code_outline { path }\` — see types/methods/fields with line numbers.
 4. \`code_read { path, symbol | line, maxLines }\` — read only the snippet you need.
 5. \`code_context { path, line | symbol }\` — get the target body plus type header,

@@ -926,50 +926,228 @@ export function createQuery({ store, log }) {
     }
     return { locations: [] }
   }
-  /** Plain-text search across indexed Java and mapper XML files. */
-  async function searchContent({ query, caseSensitive = false, limit = 300 }) {
-    const needleRaw = String(query || '')
-    if (needleRaw.length < 2) return { groups: [], truncated: false, scanned: 0 }
-    const needle = caseSensitive ? needleRaw : needleRaw.toLowerCase()
+  /**
+   * Plain-text search across indexed Java and mapper XML files.
+   *
+   * A 16-line chunk index (content_fts) narrows the scan to the chunks that can
+   * contain the query; regex, whole-word, case and glob filters are applied to
+   * the candidate lines. When the chunk index is incomplete (old index, FTS5
+   * missing) or the query has no indexable token (e.g. punctuation only), the
+   * old full scan runs as a correctness fallback.
+   */
+  const SEARCH_WORD = /[A-Za-z0-9_$]/
+  const CONTENT_CHUNK_LINES = 48
+
+  let contentChunkSearch = null
+  let contentIndexStatus = null
+  let contentExtraPaths = null
+  try {
+    contentChunkSearch = db.prepare(`SELECT c.path AS path, c.start_line AS start_line FROM content_chunks c
+      WHERE c.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?) ORDER BY c.path, c.start_line LIMIT ?`)
+    contentIndexStatus = db.prepare(`SELECT
+      ((SELECT COUNT(*) FROM files) + (SELECT COUNT(*) FROM xml_files)) AS expected,
+      (SELECT COUNT(DISTINCT path) FROM content_chunks WHERE kind IN ('java', 'xml')) AS actual`)
+    contentExtraPaths = db.prepare("SELECT DISTINCT path FROM content_chunks WHERE kind NOT IN ('java', 'xml')")
+  } catch { /* FTS5 unavailable: keep the full scan */ }
+
+  function globRegExp(glob) {
+    const text = String(glob || '').trim()
+    if (!text) return null
+    const source = text.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
+    try { return new RegExp('(?:^|[/\\\\])' + source + '$', 'i') } catch { return null }
+  }
+
+  /** Tokens a prefix query can use: identifiers and CJK runs. */
+  function contentFragments(needle) {
+    const parts = String(needle).match(/[A-Za-z0-9_$]{2,}|[\u3400-\u9fff]{2,}/g) || []
+    return [...new Set(parts)].slice(0, 6)
+  }
+
+  function contentFtsExpr(needle) {
+    const parts = contentFragments(needle)
+    if (parts.length === 0) return []
+    const exprs = []
+    const whole = parts.map(part => '"' + part.replace(/"/g, '""') + '"*').join(' AND ')
+    exprs.push(whole)
+    // A query that is itself a partial camel run (`DeptPayment`) is answered by
+    // the camel segments indexed for long identifiers.
+    const camel = [...new Set(parts.flatMap(part => String(part).split(/(?=[A-Z][a-z])|[_$]+/)).filter(part => part.length >= 3))].slice(0, 8)
+    const camelExpr = camel.map(part => '"' + part.replace(/"/g, '""') + '"*').join(' AND ')
+    if (camelExpr && camelExpr !== whole) exprs.push(camelExpr)
+    return exprs
+  }
+
+  function literalHits(line, needle, caseSensitive, wholeWord) {
+    const hay = caseSensitive ? line : line.toLowerCase()
+    const hits = []
+    let from = 0
+    while (hits.length < 50) {
+      const at = hay.indexOf(needle, from)
+      if (at < 0) break
+      if (!wholeWord
+        || (!SEARCH_WORD.test(line[at - 1] || '') && !SEARCH_WORD.test(line[at + needle.length] || ''))) {
+        hits.push({ col: at + 1 })
+      }
+      from = at + Math.max(1, needle.length)
+    }
+    return hits
+  }
+
+  function regexHits(re, line) {
+    re.lastIndex = 0
+    const hits = []
+    let match
+    while ((match = re.exec(line)) !== null && hits.length < 50) {
+      if (match[0] === '') { re.lastIndex += 1; continue }
+      hits.push({ col: match.index + 1 })
+    }
+    return hits
+  }
+
+  function contentMatcher({ query, caseSensitive, wholeWord, regex }) {
+    const raw = String(query || '')
+    if (regex) {
+      try {
+        const source = wholeWord ? '\\b(?:' + raw + ')\\b' : raw
+        const re = new RegExp(source, caseSensitive ? 'g' : 'gi')
+        return line => regexHits(re, line)
+      } catch {
+        return null
+      }
+    }
+    const needle = caseSensitive ? raw : raw.toLowerCase()
+    if (!needle) return null
+    return line => literalHits(line, needle, caseSensitive, wholeWord)
+  }
+
+  async function searchContent({ query, caseSensitive = false, wholeWord = false, regex = false, glob = '', scope = '', limit = 300 } = {}) {
+    const raw = String(query || '')
+    if (raw.trim().length < 2) return { groups: [], truncated: false, scanned: 0, indexed: false }
+    const matcher = contentMatcher({ query: raw, caseSensitive, wholeWord, regex })
+    if (!matcher) return { groups: [], truncated: false, scanned: 0, indexed: false, invalid: true }
     const cap = Math.max(1, Math.min(2000, Number(limit) || 300))
-    const groups = []
+    const pathFilter = globRegExp(glob)
+    const scopeText = String(scope || '').trim().toLowerCase().replace(/\\/g, '/')
+    const inScope = path => !scopeText || String(path).toLowerCase().replace(/\\/g, '/').includes(scopeText)
+    const allow = path => inScope(path) && (!pathFilter || pathFilter.test(path))
+    const groups = new Map()
+    const seen = new Set()
+    const texts = new Map()
     let total = 0
-    let truncated = false
     let scanned = 0
-    const visit = async row => {
-      if (total >= cap) { truncated = true; return }
-      let content
-      try { content = await readTextCached(row.path) } catch { return }
-      if (content.includes('\u0000')) return
-      scanned += 1
-      const lines = content.split(/\r\n|\r|\n/)
-      const matches = []
-      for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i]
-        const hay = caseSensitive ? line : line.toLowerCase()
-        let from = 0
-        while (total + matches.length < cap) {
-          const at = hay.indexOf(needle, from)
-          if (at < 0) break
-          matches.push({ line: i + 1, col: at + 1, preview: line.trim().slice(0, 200) })
-          from = at + Math.max(1, needle.length)
+    let truncated = false
+    let indexed = false
+
+    const textOf = async path => {
+      if (texts.has(path)) return texts.get(path)
+      const text = await readTextCached(path)
+      texts.set(path, text)
+      return text
+    }
+
+    const collect = async (path, lines, from, to) => {
+      for (let i = from; i < to && total < cap; i += 1) {
+        for (const hit of matcher(lines[i])) {
+          const key = path + ':' + (i + 1) + ':' + hit.col
+          if (seen.has(key)) continue
+          seen.add(key)
+          let group = groups.get(path)
+          if (!group) { group = { path, name: basename(path), matches: [] }; groups.set(path, group) }
+          group.matches.push({ line: i + 1, col: hit.col, preview: lines[i].trim().slice(0, 200) })
+          total += 1
+          if (total >= cap) { truncated = true; return }
         }
-        if (total + matches.length >= cap) { truncated = true; break }
       }
-      total += matches.length
-      if (matches.length) groups.push({ path: row.path, name: basename(row.path), matches })
     }
-    for (const row of statements.filePaths.all()) {
-      await visit(row)
-      if (total >= cap) break
+
+    // Fast path: candidate chunks from the content index.
+    if (!regex && contentChunkSearch && contentIndexStatus) {
+      try {
+        const status = contentIndexStatus.get()
+        const complete = status && status.expected > 0 && status.actual >= status.expected
+        const exprs = contentFtsExpr(raw)
+        if (complete && exprs.length > 0) {
+          indexed = true
+          const chunkLimit = Math.min(20000, Math.max(1200, cap * 8))
+          // Union the candidate chunks of every expression: the camel-segment
+          // form can match chunks the whole-token prefix misses and vice versa.
+          const candidates = new Map()
+          for (const expr of exprs) {
+            let rows = []
+            try { rows = contentChunkSearch.all(expr, chunkLimit) } catch { rows = [] }
+            for (const row of rows) candidates.set(row.path + '#' + row.start_line, row)
+            if (candidates.size >= chunkLimit) break
+          }
+          const rows = [...candidates.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.start_line - b.start_line))
+          if (rows.length === 0) {
+            // An FTS miss only proves no *token* starts with the query; a middle
+            // substring could still match, so fall back instead of returning [].
+            indexed = false
+          } else {
+            for (const row of rows) {
+              if (!allow(row.path)) continue
+              let text
+              try { text = await textOf(row.path) } catch { continue }
+              if (text.includes('\u0000')) continue
+              scanned += 1
+              const lines = text.split(/\r\n|\r|\n/)
+              const from = Math.max(0, row.start_line - 1)
+              // One extra line covers a match that straddles the chunk boundary.
+              const to = Math.min(lines.length, from + CONTENT_CHUNK_LINES + 1)
+              await collect(row.path, lines, from, to)
+              if (truncated) break
+            }
+          }
+        }
+      } catch { indexed = false }
     }
-    if (total < cap) {
-      for (const row of store.statements.allXmlFiles.all()) {
-        await visit(row)
+
+    // Fallback: full scan (also covers regex queries, which FTS cannot answer).
+    if (!indexed) {
+      const files = statements.filePaths.all()
+      const seenPaths = new Set()
+      for (const row of files) {
         if (total >= cap) break
+        seenPaths.add(row.path)
+        if (!allow(row.path)) continue
+        let text
+        try { text = await textOf(row.path) } catch { continue }
+        if (text.includes('\u0000')) continue
+        scanned += 1
+        const lines = text.split(/\r\n|\r|\n/)
+        await collect(row.path, lines, 0, lines.length)
+      }
+      if (total < cap) {
+        for (const row of store.statements.allXmlFiles.all()) {
+          if (total >= cap) break
+          if (seenPaths.has(row.path)) continue
+          if (!allow(row.path)) continue
+          let text
+          try { text = await textOf(row.path) } catch { continue }
+          if (text.includes('\u0000')) continue
+          scanned += 1
+          const lines = text.split(/\r\n|\r|\n/)
+          await collect(row.path, lines, 0, lines.length)
+        }
+      }
+      // Config and Markdown are indexed too, but only the full scan needs their
+      // paths explicitly (the chunk index covers them on the fast path).
+      if (total < cap && contentExtraPaths) {
+        for (const row of contentExtraPaths.all()) {
+          if (total >= cap) break
+          if (seenPaths.has(row.path)) continue
+          if (!allow(row.path)) continue
+          let text
+          try { text = await textOf(row.path) } catch { continue }
+          if (text.includes('\u0000')) continue
+          scanned += 1
+          const lines = text.split(/\r\n|\r|\n/)
+          await collect(row.path, lines, 0, lines.length)
+        }
       }
     }
-    return { groups, truncated, scanned }
+
+    return { groups: [...groups.values()], truncated, scanned, indexed }
   }
 
   function lineAt(text, index) {
@@ -2712,3 +2890,4 @@ export function createQuery({ store, log }) {
 
   return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, testsFor, searchDocs, flowOf, conventions, endpointImpact, springMappings, audit, parseMappings, searchAnnotations }
 }
+

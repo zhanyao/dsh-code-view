@@ -141,9 +141,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   const fullWarmup = () => process.env.DSH_CODE_VIEW_WARMUP === 'always'
   const workers = new Set()
 
-  function writeEntry(entry, parsed) {
+  function writeEntry(entry, parsed, text = '') {
     const rel = relative(roots[0], entry.path).split(sep).join('/')
-    store.writeFile(entry.path, rel, entry.size, entry.mtime, parsed, true, knownPaths.has(entry.path))
+    store.writeFile(entry.path, rel, entry.size, entry.mtime, parsed, true, knownPaths.has(entry.path), text)
     progress.parsed += 1
   }
 
@@ -158,8 +158,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       for (const entry of list) {
         if (stopped) break
         try {
-          const parsed = parseJava(decode(await fs.readFile(entry.path)))
-          writeEntry(entry, parsed)
+          const text = decode(await fs.readFile(entry.path))
+          const parsed = parseJava(text)
+          writeEntry(entry, parsed, text)
           batch += 1
           if (batch >= COMMIT_EVERY) {
             store.commit()
@@ -208,7 +209,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
             try {
               for (const result of message.results) {
                 progress.done += 1
-                if (result.parsed) writeEntry(result, result.parsed)
+                if (result.parsed) writeEntry(result, result.parsed, result.text)
               }
               store.commit()
             } catch (error) {
@@ -288,6 +289,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
 
     await indexXml()
     await indexConfigFiles()
+    await indexMarkdownFiles()
     if (progress.parsed > 0 || progress.removed > 0) {
       try { progress.docsFts = store.rebuildDocs() } catch { progress.docsFts = false }
     }
@@ -325,8 +327,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     for (const entry of pending) {
       if (stopped) break
       try {
-        const parsed = parseMapperXml(decode(await fs.readFile(entry.path)))
-        store.writeXmlFile(entry.path, entry.size, entry.mtime, parsed)
+        const source = decode(await fs.readFile(entry.path))
+        const parsed = parseMapperXml(source)
+        store.writeXmlFile(entry.path, entry.size, entry.mtime, parsed, source)
         progress.xmlParsed += 1
       } catch (error) {
         log('mapper xml failed', entry.path, error?.message)
@@ -345,12 +348,49 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       try {
         const text = decode(await fs.readFile(entry.path))
         for (const row of parseConfigFile(entry.path, text)) rows.push({ ...row, path: entry.path })
+        store.writeContentFile(entry.path, 'config', text)
         progress.configFiles = (progress.configFiles || 0) + 1
       } catch (error) {
         log('config file failed', entry.path, error?.message)
       }
     }
     store.writeConfigFiles(rows)
+  }
+
+  /**
+   * Markdown is reading material too: index the repository docs so content
+   * search covers README/设计文档, not just Java and mapper XML. Bounded so a
+   * docs-heavy repository cannot dominate a build.
+   */
+  async function indexMarkdownFiles() {
+    progress.phase = 'markdown'
+    const MAX_FILES = 800
+    const MAX_BYTES = 512 * 1024
+    let count = 0
+    for (const root of roots) {
+      const stack = [{ dir: root, depth: 0 }]
+      while (stack.length > 0 && count < MAX_FILES && !stopped) {
+        const { dir, depth } = stack.pop()
+        let entries = []
+        try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { continue }
+        for (const entry of entries) {
+          if (stopped || count >= MAX_FILES) break
+          if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.dsh-code-view') continue
+          const full = join(dir, entry.name)
+          if (entry.isDirectory()) {
+            if (depth < 8) stack.push({ dir: full, depth: depth + 1 })
+          } else if (/\.(md|markdown)$/i.test(entry.name)) {
+            try {
+              let text = decode(await fs.readFile(full))
+              if (text.length > MAX_BYTES) text = text.slice(0, MAX_BYTES)
+              store.writeContentFile(full, 'markdown', text)
+              count += 1
+            } catch { /* skip unreadable docs */ }
+          }
+        }
+      }
+    }
+    progress.markdownFiles = count
   }
 
   /**
@@ -382,7 +422,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       const parsed = parseJava(text)
       const rel = relative(root, normalized).split(sep).join('/')
       const existed = Boolean(store.statements.fileByPath.get(normalized))
-      store.writeFile(normalized, rel, stat.size, Math.floor(stat.mtimeMs), parsed, false, existed)
+      store.writeFile(normalized, rel, stat.size, Math.floor(stat.mtimeMs), parsed, false, existed, text)
       try { store.rebuildDocs() } catch { /* optional */ }
       progress.parsed += 1
       progress.finishedAt = Date.now()
@@ -395,6 +435,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
 
   async function run(options = {}) {
     if (running) return running
+    const forcedFull = options.full === true || store.getMeta('needsFullReparse') === '1'
     running = (async () => {
       progress.generation += 1
       try { store.db.exec('PRAGMA synchronous = OFF') } catch { /* optional */ }
@@ -414,6 +455,11 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         log('index build failed', error)
       } finally {
         try { store.db.exec('PRAGMA synchronous = NORMAL') } catch { /* optional */ }
+        // A full rebuild rewrites every row; reclaim the pages the previous
+        // generation left behind (~60 MB on a large project).
+        if (!progress.error && forcedFull) {
+          try { progress.vacuumed = store.reclaim() } catch { progress.vacuumed = false }
+        }
         lastFinished = Date.now()
         running = null
         if (typeof onIndexFinish === 'function') {

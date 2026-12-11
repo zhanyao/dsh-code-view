@@ -218,6 +218,13 @@ async function main() {
   if (!annotationSearch.items.length) throw new Error('annotation search returned nothing')
   if (!String(annotationSearch.items[0].name).startsWith('@')) throw new Error('annotation items should carry the @ prefix')
 
+  // Text search is the grep replacement: the chunk index answers it.
+  const textSearch = await call('code_search', { query: 'selectById', kind: 'text', limit: 40 })
+  if (!textSearch.ok) throw new Error('text search failed: ' + textSearch.text)
+  if (!textSearch.items.length) throw new Error('text search returned nothing')
+  if (textSearch.indexed !== true) throw new Error('text search should use the chunk index')
+  if (!/:\d+:\d+/.test(textSearch.text.split('\n')[1] || '')) throw new Error('text search should print path:line:col rows')
+
   // Audit rules must run and report their shape.
   const audit = await call('code_audit', { limit: 2 })
   if (!Array.isArray(audit.rules) || audit.rules.length === 0) throw new Error('audit returned no rules')

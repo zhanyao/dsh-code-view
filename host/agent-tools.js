@@ -462,13 +462,18 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_search', {
     name: 'code_search',
-    description: 'Search the Java project index: symbols, files, Spring endpoints, MyBatis mappers, or documentation text (kind "concept", works for Chinese comments). Returns locations and small metadata, never file bodies. Prefer this over grep for names.',
+    description: 'Search the Java project index: symbols, files, Spring endpoints, MyBatis mappers, documentation text (kind "concept", works for Chinese comments), annotations, or plain source text (kind "text", the grep replacement). Returns locations and small metadata, never file bodies. Prefer this over grep.',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Name, path fragment, endpoint path, mapper id, Class.method, annotation (@Transactional), or a concept such as "退款金额计算"' },
-        kind: { type: 'string', enum: ['symbol', 'file', 'endpoint', 'mapper', 'concept', 'annotation', 'all'], description: 'Result kind; defaults to all' },
-        limit: { type: 'integer', description: 'Max results, 1-80; defaults to 20' },
+        query: { type: 'string', description: 'Name, path fragment, endpoint path, mapper id, Class.method, annotation (@Transactional), source text, or a concept such as "退款金额计算"' },
+        kind: { type: 'string', enum: ['symbol', 'file', 'endpoint', 'mapper', 'concept', 'annotation', 'text', 'all'], description: 'Result kind; defaults to all' },
+        limit: { type: 'integer', description: 'Max results, 1-80 for structured kinds (text: up to 600 lines); defaults to 20' },
+        caseSensitive: { type: 'boolean', description: 'kind "text": match case; defaults to false' },
+        wholeWord: { type: 'boolean', description: 'kind "text": match whole words only' },
+        regex: { type: 'boolean', description: 'kind "text": treat query as a regular expression (falls back to a full scan)' },
+        glob: { type: 'string', description: 'kind "text": only files whose name/path matches this glob, e.g. "*Service.java"' },
+        scope: { type: 'string', description: 'kind "text": only files whose path contains this fragment, e.g. "backend-api/"' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -502,6 +507,29 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         const result = await active.query.searchAnnotations({ name: term, limit })
         items = result.items || []
         if (items.length === 0) return { ok: true, query: term, kind, items: [], text: 'No annotation matches.' }
+      } else if (kind === 'text') {
+        const result = await active.query.searchContent({
+          query: term,
+          caseSensitive: args.caseSensitive === true,
+          wholeWord: args.wholeWord === true,
+          regex: args.regex === true,
+          glob: String(args.glob || ''),
+          scope: String(args.scope || ''),
+          limit: Math.max(1, Math.min(600, Number(args.limit) || 200)),
+        })
+        if (result.invalid) return { ok: false, reason: 'bad-regex', query: term, kind, items: [], text: 'Invalid regular expression.' }
+        const groups = (result.groups || []).slice(0, 80)
+        const rows = []
+        for (const group of groups) {
+          for (const match of group.matches.slice(0, 20)) {
+            rows.push({ kind: 'text', name: basename(group.path), detail: clip(match.preview, 160), path: group.path, line: match.line, col: match.col })
+          }
+        }
+        const header = `text search: ${rows.length} match(es) in ${groups.length} file(s)${result.indexed ? ' · indexed' : ' · scan'}${result.truncated ? ' · truncated' : ''}`
+        const text = rows.length
+          ? [header, ...rows.map(row => `${relativeTo(root(), row.path)}:${row.line}:${row.col}  ${row.detail}`)].join('\n')
+          : 'No text matches.'
+        return { ok: true, query: term, kind, items: rows, indexed: result.indexed === true, truncated: result.truncated === true, text }
       } else {
         const result = await active.query.everywhere({ query: term, limit: MAX_SEARCH_LIMIT })
         items = flattenItems(result.items || [], MAX_SEARCH_LIMIT)

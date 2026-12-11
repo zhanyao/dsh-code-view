@@ -31,8 +31,9 @@ parentPort.on('message', async message => {
   for (const entry of files) {
     try {
       const buffer = await fs.readFile(entry.path)
-      const parsed = parseJava(decode(buffer))
-      batch.push({ path: entry.path, size: entry.size, mtime: entry.mtime, parsed })
+      const text = decode(buffer)
+      const parsed = parseJava(text)
+      batch.push({ path: entry.path, size: entry.size, mtime: entry.mtime, parsed, text })
     } catch (error) {
       batch.push({ path: entry.path, size: entry.size, mtime: entry.mtime, error: String(error?.message || error) })
     }

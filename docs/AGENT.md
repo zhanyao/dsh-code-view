@@ -15,7 +15,7 @@
 | `code_status` | 查看根目录 / 索引状态 / 工具指标 | 根目录、索引状态、统计 |
 | `code_sync` | 按需更新索引（不监听文件） | 重建了哪些文件、索引状态 |
 | `code_conventions` | 归纳项目约定：类型后缀、方法前缀、响应包装、分层、异常、测试占比 | 带计数的统计摘要 |
-| `code_search` | 查找符号、文件、Spring 接口、Mapper statement、注解、文档文本（`kind: "concept"`） | 位置 + 少量元数据 |
+| `code_search` | 查找符号、文件、Spring 接口、Mapper statement、注解、文档文本（`kind: "concept"`）、源码文本（`kind: "text"`，grep 替代，支持 regex/整词/glob/范围） | 位置 + 少量元数据 |
 | `code_outline` | 查看文件的类型/方法/字段（带注解） | 带行号的骨架 |
 | `code_read` | 读取一个符号或有限行区间 | 带行号的代码片段 |
 | `code_nav` | 定义 / 引用 / 实现 / 调用者 / 被调用 / 类型层次 | 位置与使用统计 |
@@ -37,6 +37,7 @@
 - **找定义** → `code_search`（symbol）或 `code_nav`（definition），不要先 grep。
 - **动手写代码前** → `code_conventions`：看这个项目用什么响应包装、什么类后缀、Controller 会不会直接调 Mapper。
 - **按含义找代码** → `code_search { kind: "concept" }`：匹配 Javadoc/注释（中文按二元组切分，"退款" 能命中 "计算退款金额"）。
+- **找源码文本（grep 的替代）** → `code_search { kind: "text" }`：走分块内容索引，覆盖 Java / Mapper XML / 配置 / Markdown，支持 `regex` / `caseSensitive` / `wholeWord` / `glob` / `scope`，返回 `文件:行:列 + 预览`；比 grep 快且 token 少。
 - **读一个方法** → 先 `code_outline`，再 `code_read`；默认不要读整个 Java 文件。
 - **解释调用流程** → `code_context`（可配合 `code_nav` 的 callers/callees），或直接用 `code_path` 拿整条链。
 - **审查改动** → 先 `code_diff`，再对变更符号 `code_read`。
@@ -147,7 +148,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 
 ### 预算与截断
 
-- `code_search`：默认 20 条，最多 80。
+- `code_search`：默认 20 条，最多 80；`kind: "text"` 默认 200 行、最多 600 行（按 `文件:行:列` 输出）。
 - `code_read`：默认 120 行，最多 400。
 - `code_context`：默认约 14,000 字符，最多 40,000；传 `include: ['precise']`
   可改用 javac 引擎解析 callers。
@@ -213,7 +214,7 @@ navigation, while keeping exact line reads available.
 | `code_status` | Check root / index readiness / tool metrics | Root, index state, counts |
 | `code_sync` | Update the index on demand (no file watching) | Which files were rebuilt, index state |
 | `code_conventions` | Distil project conventions: suffixes, prefixes, response wrapper, layers, exceptions, test ratio | Counted summary |
-| `code_search` | Find symbols, files, Spring endpoints, mapper statements, annotations or documentation text (`kind: "concept"`) | Locations + small metadata |
+| `code_search` | Find symbols, files, Spring endpoints, mapper statements, annotations, documentation text (`kind: "concept"`) or source text (`kind: "text"`, the grep replacement with regex/whole-word/glob/scope) | Locations + small metadata |
 | `code_outline` | See a file's types/methods/fields (annotations included) | Skeleton with line numbers |
 | `code_read` | Read one symbol body or a bounded range | Line-numbered snippet |
 | `code_nav` | Definition / references / implementations / callers / callees / type hierarchy | Locations and usage counts |
@@ -235,6 +236,7 @@ All tools are read-only. They prefer the session workspace (when it contains a `
 - **Find a definition** → `code_search` (symbol) or `code_nav` (definition), not grep.
 - **Before writing code** → `code_conventions`: which response wrapper, which class suffixes, whether controllers call mappers directly.
 - **Find code by meaning** → `code_search { kind: "concept" }` matches Javadoc/comments (CJK is indexed as bigrams, so "退款" hits "计算退款金额").
+- **Find source text (replace grep)** → `code_search { kind: "text" }` uses the chunked content index over Java / mapper XML / config / Markdown, supports `regex` / `caseSensitive` / `wholeWord` / `glob` / `scope`, and returns `file:line:col + preview` rows; faster than grep and far fewer tokens.
 - **Read a method** → `code_outline` first, then `code_read`; do not read a whole Java file by default.
 - **Explain a call flow** → `code_context` (optionally with `code_nav` callers/callees), or `code_path` for the whole chain in one call.
 - **Review edits** → `code_diff` first, then `code_read` on the changed symbols.
@@ -348,7 +350,7 @@ blocks the call and fires at most once per agent per ten minutes. Disable with
 
 ## Budgets and truncation
 
-- `code_search`: default 20 results, max 80.
+- `code_search`: default 20 results, max 80; `kind: "text"` returns up to 200 lines by default (600 max) as `file:line:col` rows.
 - `code_read`: default 120 lines, max 400.
 - `code_context`: default ~14,000 characters, max 40,000; add `include: ['precise']` to resolve callers with the javac engine instead of the index.
 - `code_context` adds callees/callers from the index by default (pass `include` to

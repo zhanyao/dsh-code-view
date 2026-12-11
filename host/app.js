@@ -651,7 +651,7 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!active) return
     try {
       const body = await readJson(req)
-      active.builder.ensure()
+      ensureIndexSoon(active)
       const result = await active.query.everywhere({ query: String(body.query || ''), limit: Number(body.limit) || 60 })
       sendJson(res, 200, { ok: true, ...result })
     } catch (error) {
@@ -665,7 +665,7 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!active) return
     try {
       const body = await readJson(req)
-      active.builder.ensure()
+      ensureIndexSoon(active)
       const result = await active.query.endpoints({ refresh: body.refresh === true })
       sendJson(res, 200, { ok: true, ...result })
     } catch (error) {
@@ -778,6 +778,28 @@ export async function createApp({ ctx, config, version, dir }) {
 
   const preciseOps = new Set(['define', 'implementations', 'references', 'hover'])
 
+  // Navigation must not kick off a repository scan: previously every click
+  // after one idle minute started an incremental build (config + Markdown
+  // walks included) and the first Ctrl+Click of the minute felt stuck.
+  let lastEnsureAt = 0
+  const ensureIndexSoon = active => {
+    const now = Date.now()
+    if (now - lastEnsureAt < 5 * 60_000) return
+    lastEnsureAt = now
+    try { active.builder.ensure() } catch { /* builder starts on its own */ }
+  }
+
+  // Precise results are stable for a file revision; caching them keeps the
+  // second Ctrl+Click on the same token instant even when the engine is warm.
+  const preciseCache = new Map()
+  const PRECISE_TTL = 60_000
+  const preciseKey = (name, path, body) => name + ':' + path + ':' + (Number(body.line) || 0) + ':' + (Number(body.column) || 0)
+
+  const runPrecise = async (name, path, body) => {
+    const moduleRoot = (await findModuleRoot(path)) || state.roots[0]
+    return javac.query(moduleRoot, { op: name, path, line: Number(body.line) || 0, column: Number(body.column) || 0 })
+  }
+
   const normalizePrecise = (name, precise) => {
     const result = { ...precise }
     delete result.ms
@@ -800,26 +822,49 @@ export async function createApp({ ctx, config, version, dir }) {
         const body = await readJson(req)
         const path = resolve(String(body.path))
         await resolveTarget(state.roots, path)
-        active.builder.ensure()
-        if (body.engine === 'javac' && preciseOps.has(name)) {
-          try {
-            const moduleRoot = (await findModuleRoot(path)) || state.roots[0]
-            const precise = await javac.query(moduleRoot, { op: name, path, line: Number(body.line) || 0, column: Number(body.column) || 0 })
-            const locations = (precise && precise.locations) || []
-            const selfOnly = locations.length === 1 && locations[0].path && resolve(String(locations[0].path)).toLowerCase() === path.toLowerCase() && Number(locations[0].line) === Number(body.line)
-            const useful = precise && precise.ok && !selfOnly && (locations.length > 0
-              || (precise.groups && precise.groups.length > 0)
-              || (precise.signature && precise.signature.length > 0))
-            if (useful) {
-              sendJson(res, 200, { ok: true, engine: 'javac', ...normalizePrecise(name, precise) })
-              return
-            }
-          } catch (error) {
-            log('javac query failed: %s', error?.message)
+        ensureIndexSoon(active)
+        // Start the index answer immediately; it also covers the case where the
+        // precise engine is cold, dead or simply slower than a jump should be.
+        const indexPromise = handler(active.query, body).catch(() => null)
+        if (body.engine !== 'javac' || !preciseOps.has(name)) {
+          const result = await indexPromise
+          if (result) sendJson(res, 200, { ok: true, engine: 'index', ...result })
+          else sendJson(res, 200, { ok: true, engine: 'index', locations: [], groups: [] })
+          return
+        }
+        const key = preciseKey(name, path, body)
+        const cached = preciseCache.get(key)
+        if (cached && Date.now() - cached.at < PRECISE_TTL) {
+          sendJson(res, 200, { ok: true, engine: 'javac', ...normalizePrecise(name, cached.value) })
+          return
+        }
+        const precisePromise = runPrecise(name, path, body).then(value => {
+          if (value && value.ok) preciseCache.set(key, { at: Date.now(), value })
+          return value
+        }).catch(error => {
+          log('javac query failed: %s', error?.message)
+          return null
+        })
+        const precise = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(null), 700)
+          precisePromise.then(value => { clearTimeout(timer); resolve(value) })
+        })
+        if (precise) {
+          const locations = (precise && precise.locations) || []
+          const selfOnly = locations.length === 1 && locations[0].path && resolve(String(locations[0].path)).toLowerCase() === path.toLowerCase() && Number(locations[0].line) === Number(body.line)
+          const useful = precise && precise.ok && !selfOnly && (locations.length > 0
+            || (precise.groups && precise.groups.length > 0)
+            || (precise.signature && precise.signature.length > 0))
+          if (useful) {
+            sendJson(res, 200, { ok: true, engine: 'javac', ...normalizePrecise(name, precise) })
+            return
           }
         }
-        const result = await handler(active.query, body)
-        sendJson(res, 200, { ok: true, engine: 'index', ...result })
+        // Engine still cold: answer from the index now and let the precise
+        // analysis finish in the background so the next jump is warm.
+        const result = await indexPromise
+        if (result) sendJson(res, 200, { ok: true, engine: 'index', ...result })
+        else sendJson(res, 200, { ok: true, engine: 'index', locations: [], groups: [] })
       } catch (error) {
         sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
       }
@@ -907,10 +952,14 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!active) return
     try {
       const body = await readJson(req)
-      active.builder.ensure()
+      ensureIndexSoon(active)
       const result = await active.query.searchContent({
         query: String(body.query || ''),
         caseSensitive: body.caseSensitive === true,
+        wholeWord: body.wholeWord === true,
+        regex: body.regex === true,
+        glob: String(body.glob || ''),
+        scope: String(body.scope || ''),
         limit: Number(body.limit) || 300,
       })
       sendJson(res, 200, { ok: true, ...result })
@@ -926,7 +975,7 @@ export async function createApp({ ctx, config, version, dir }) {
       const body = await readJson(req)
       const file = resolve(String(body.path))
       await resolveTarget(state.roots, file)
-      active.builder.ensure()
+      ensureIndexSoon(active)
       const result = await active.query.mapperAt({ path: file, line: Number(body.line) || 0, column: Number(body.column) || 0 })
       sendJson(res, 200, { ok: true, engine: 'index', ...result })
     } catch (error) {
@@ -942,7 +991,7 @@ export async function createApp({ ctx, config, version, dir }) {
       const body = await readJson(req)
       const file = resolve(String(body.path))
       await resolveTarget(state.roots, file)
-      active.builder.ensure()
+      ensureIndexSoon(active)
       const result = await active.query.implementationsAt({ path: file, line: Number(body.line) || 0, column: Number(body.column) || 0 })
       sendJson(res, 200, { ok: true, engine: 'index', ...result })
     } catch (error) {

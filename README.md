@@ -15,7 +15,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **索引位置**：SQLite 索引固定放在项目根目录的 `.dsh-code-view/index/`（类似 `.git`）。可选地把索引导出成 AI 可读文档（默认关闭）：`exportDocs: true` 或点「⋯ → 导出索引文档」，支持 `jsonl` / `tsv` / `json`，大模块会自动按包拆分到 `symbols/<模块>/`；`.dsh-code-view/` 会写入 `.git/info/exclude`，不会进入版本库。目录内的 `manifest.json` 记录兼容 schema 与插件主版本；主版本或兼容 schema 变化时会自动清空生成物并重建索引，不需要手工删目录。
 - **项目根**：默认没有目录；页内文件夹选择器选完后写入 `$DSH_HOME/code-view/roots.json`，**重启自动恢复最近一次目录**；顶部根名 chip 可随时更换。
 - **项目树**：懒加载、目录/文件图标、排除 `target/logs/archives/node_modules/.git/.idea`、折叠全部；当前文件高亮并自动展开定位。
-- **文件标签页**：多标签、去重、`×`/中键/`Ctrl+W` 关闭、按根记忆打开列表与活动文件。
+- **文件标签页**：多标签、去重、`×`/中键/`Ctrl+W` 关闭、按根记忆打开列表与活动文件；树中单击文件打开斜体**预览标签**（替换上一个预览），双击固定。
 - **文档大纲**：YAML/JSON 的 key、SQL 的表/视图/索引，按层级显示在右侧大纲。
 - **非代码文件交给右侧预览**：Markdown、Office(doc/docx/ppt/pptx)、PDF、Excel/CSV、图片在点击时不再由本插件渲染，直接调用 DSH 右侧预览（`ctx.sidebarRight.openResource`）。
 - **文件格式**：Java、XML/HTML（标签/属性）、SQL、JSON、YAML、properties/ini/conf、Markdown、Shell/cmd、Dockerfile、.gitignore/.editorconfig、纯文本都有对应高亮；二进制文件显示大小占位，不渲染乱码。
@@ -26,8 +26,10 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **右键菜单**：在文件标签、代码区、左侧项目树上右键，可复制文件名 / 相对路径 / 绝对路径 / 文件内容；已打开的文件还能关闭标签、关闭其他标签。
 - **编辑保存**：文本文件标题栏「编辑」进入编辑模式（带行号），Ctrl+S 保存；保存前校验 mtime，磁盘已被改动会拒绝（409）而不是覆盖；超过 8000 行的文件只读。
 - **Git 变更**：侧栏「变更」页列出工作区改动（M/A/D/U、±行数），点击跳到该文件首个改动行；只执行只读 git 查询。
-- **文件内查找**：Ctrl+F，整文件高亮匹配、计数、Enter / Shift+Enter 上下一个、Aa 区分大小写、Esc 关闭。
-- **全项目搜索**：Ctrl+Shift+F（或顶部 ⌕ 按钮），扫描索引内的 Java 与 Mapper XML，按文件分组显示行号与预览，点击跳到对应行。
+- **文件内查找**：Ctrl+F，整文件高亮匹配、计数、Enter / Shift+Enter 上下一个、Aa 区分大小写、`词` 整词、`.*` 正则、Esc 关闭；代码区右侧的标记条显示全部命中位置，当前命中高亮。
+- **全项目搜索**：Ctrl+Shift+F（或顶部 ⌕ 按钮），走 48 行分块的 FTS 内容索引（Java / Mapper XML / 配置 / Markdown），常用词约 **40–170 ms**（此前全量扫描约 2 秒），按文件分组显示行号与预览；支持 `Aa` / `词` / `.*` / 文件 glob / 范围（如 `backend-api/`）、搜索历史、结果内过滤，并显示「已索引 / 扫描」状态。点击结果会打开文件并继续高亮全部命中。
+- **预览与 Peek**：`Alt+点击` 标识符在弹层里查看定义处的上下文（带行号、目标行高亮，可一键打开文件），不打断当前标签。
+- **代码折叠**：行号左侧 `▾/▸` 折叠花括号块（跳过注释与字符串）；跳转进入折叠区域会自动展开。
 - **项目树过滤**：项目树顶部输入框按文件名即时过滤（走服务端快速打开），点击直接打开。
 - **Git diff 视图**：变更面板每行 `Δ` 打开该文件的统一 diff，增删行着色。
 - **类型层次**：Ctrl+H 查看当前类型的父类型/子类型，点击跳转。
@@ -55,12 +57,15 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **MyBatis-Plus 表映射**：`BaseMapper<Entity>` 的泛型参数在索引里保留（`type_supers`），表名取实体上的 `@TableName`，没有则用类名的 snake_case；项目自定义的包装（如 `KelpBaseMapper<T> extends BaseMapper<T>`）会沿继承链解析。这样没有 XML 的 CRUD 调用（`selectById`/`insert`/`updateById`……）也能进 `code_flow` 的表节点和 `code_impact table:表名` 的影响面。实测示例后端 428 个 mapper → 414 张表，原先 2,812 条“无表”调用降到 163 条。
 - **Mapper SQL 覆盖**：XML 里的 `<include refid>` 片段表会归到引用它的 statement；`${schema}.t_order` 这类动态表名取字面量 `t_order`（纯占位符与 `t_order_${x}` 保持不解析）；`@Select/@Insert/@Update/@Delete` 注解 SQL 的表也进入同一张 `table_refs`，`code_impact table:表名` 能反查到注解方法。
 - **配置绑定展开**：`@ConfigurationProperties(prefix = "app.payment")` 的字段在索引期展开成具体键（kebab-case，如 `app.payment.max-retries`），`code_impact config:app.payment.max-retries` 能定位到字段声明；查询写 camelCase（`app.payment.maxRetries`）会自动归一化。
-- **引用加速**：每个文件在索引里保存去重后的标识符列表（FTS5），`Shift+F12` 先查 FTS 得到候选文件、只扫描这些文件再给出精确行号；示例后端从约 365 ms 降到 **28 ms**。同时给 `types/members/calls/annotations` 补了 `file_id` 索引，单文件重建与原地全量重建保持线性（8,103 文件全量重解析约 14 秒）。
+- **引用加速**：每个文件在索引里保存去重后的标识符列表（FTS5），`Shift+F12` 先查 FTS 得到候选文件、只扫描这些文件再给出精确行号；示例后端从约 365 ms 降到 **28 ms**。同时给 `types/members/calls/annotations` 补了 `file_id` 索引，单文件重建与原地全量重建保持线性（8,103 文件全量重解析约 12–23 秒，含内容索引与压实）。
+- **内容搜索索引**：源文件按 48 行切块（含 1 行重叠），每块只索引去重词元；长标识符（默认 ≥16 字符，可用 `DSH_CODE_VIEW_SEGMENT_MIN` 调整）额外索引 camelCase/下划线词段，因此 `Payment` 能命中 `CustomerDeptPaymentRecordReq`。示例后端 `selectById` **2,038 ms → 43 ms**，`Payment` 覆盖 294/302（其余落在 <16 字符的词内），逐条回源校验无假阳性。
+- **索引体积**：整库重建结束时对 FTS5 执行 `optimize` 再 `VACUUM`，示例后端索引 **214.8 MB → 160.2 MB**；从零构建约 12–15 秒（含压实）。
+- **Ctrl+点击延迟**：导航只等索引结果。精确模式下精确定义与索引并行，700 ms 内没返回就先按索引跳转，精确结果在后台缓存 60 秒供后续点击使用；实现/映射查询只保留 350 ms 优化窗口；悬停固定走索引，避免鼠标移动把精确引擎占满。
 - **热更新**：`tooling/watch.mjs` 重建 `client.js`；Host 侧模块 resolve hook 让 `host/` 下任意文件改动自动重载。
 
 ### Agent 工具
 
-插件把项目索引暴露给 DSH Agent（`code_status` / `code_sync` / `code_conventions` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_path` / `code_flow` / `code_impact` / `code_verify` / `code_test` / `code_audit` / `code_review` / `code_merge_check` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。`code_impact` 支持 `table:<表名>`，从 Mapper SQL 反查表被哪些语句和 Java 方法使用；也支持 `config:<键名>`，把 `application*.yml/properties` 的定义（含各 profile）与 `@Value` / `@ConfigurationProperties` / `@ConditionalOnProperty` 的读取点对应起来；还支持 `endpoint:<METHOD> <path>`，列出服务端 Controller 方法、调用同一 URL 的 Feign 客户端，以及调用这些客户端的 Java 方法。`code_search { kind: "concept" }` 走 SQLite FTS5，匹配 Javadoc 与注释文本：中文按二元组切分，"退款" 可以命中 "计算退款金额的核心逻辑"。`code_verify` 用 javac 编译受影响的 Maven 模块（classpath 由 `mvn -o dependency:build-classpath` 缓存），返回目标文件的编译错误与警告，不写工作区、不跑测试；`code_test` 补上"测试通过"这半边——按调用关系（`src/test` 下的调用方）加 `XTest` 命名选出测试类，跑 `mvn -o test -Dtest=...` 并解析 Surefire 的通过/失败数。`code_flow` 从一个接口或方法出发，输出 Controller → Service → Mapper 的压缩调用树，并在 Mapper 节点上标出 SQL 表。`code_conventions` 汇总项目自己的写法（类型后缀、方法前缀、响应包装、包分层、Controller 是否直接调 Mapper、异常体系、测试占比），让 Agent 写出的代码贴合现有风格。`code_audit` 跑一组确定性规则：分层违规、重复接口路径、配置键"读了没定义 / 定义了没人读"、重复 Mapper statement、没人调用的 public 方法，以及代理失效类问题——`@Transactional` / `@Async` 标在 private 方法上、`@Transactional` / `@Async` / `@Cacheable` 自调用、`@Scheduled` 方法不是 public。`code_review` 把一次改动的审阅合成一次调用：改动符号与调用者数量、公开签名/接口路径/配置键变化、编译诊断、以及改动文件相关的审计发现。`code_merge_check` 在临时 worktree 里索引目标分支，找出合并后会编译失败的调用点（双向）以及签名变化。工具调用时优先使用**会话工作区**（含 `pom.xml` / `build.gradle` 时）作为项目根，没有构建文件则回退到页面手动选择的根；页面仍可手动切换目录。
+插件把项目索引暴露给 DSH Agent（`code_status` / `code_sync` / `code_conventions` / `code_search` / `code_outline` / `code_read` / `code_nav` / `code_path` / `code_flow` / `code_impact` / `code_verify` / `code_test` / `code_audit` / `code_review` / `code_merge_check` / `code_diff` / `code_context`），用于比 `read` + `grep` 更省 token 的 Java 导航与上下文读取。`code_impact` 支持 `table:<表名>`，从 Mapper SQL 反查表被哪些语句和 Java 方法使用；也支持 `config:<键名>`，把 `application*.yml/properties` 的定义（含各 profile）与 `@Value` / `@ConfigurationProperties` / `@ConditionalOnProperty` 的读取点对应起来；还支持 `endpoint:<METHOD> <path>`，列出服务端 Controller 方法、调用同一 URL 的 Feign 客户端，以及调用这些客户端的 Java 方法。`code_search { kind: "concept" }` 走 SQLite FTS5，匹配 Javadoc 与注释文本：中文按二元组切分，"退款" 可以命中 "计算退款金额的核心逻辑"。`code_search { kind: "text" }` 是 grep 的替代：支持正则 / 大小写 / 整词 / glob / 范围，返回 `文件:行:列 + 预览` 分组，并且和页面共用同一套内容索引。`code_verify` 用 javac 编译受影响的 Maven 模块（classpath 由 `mvn -o dependency:build-classpath` 缓存），返回目标文件的编译错误与警告，不写工作区、不跑测试；`code_test` 补上"测试通过"这半边——按调用关系（`src/test` 下的调用方）加 `XTest` 命名选出测试类，跑 `mvn -o test -Dtest=...` 并解析 Surefire 的通过/失败数。`code_flow` 从一个接口或方法出发，输出 Controller → Service → Mapper 的压缩调用树，并在 Mapper 节点上标出 SQL 表。`code_conventions` 汇总项目自己的写法（类型后缀、方法前缀、响应包装、包分层、Controller 是否直接调 Mapper、异常体系、测试占比），让 Agent 写出的代码贴合现有风格。`code_audit` 跑一组确定性规则：分层违规、重复接口路径、配置键"读了没定义 / 定义了没人读"、重复 Mapper statement、没人调用的 public 方法，以及代理失效类问题——`@Transactional` / `@Async` 标在 private 方法上、`@Transactional` / `@Async` / `@Cacheable` 自调用、`@Scheduled` 方法不是 public。`code_review` 把一次改动的审阅合成一次调用：改动符号与调用者数量、公开签名/接口路径/配置键变化、编译诊断、以及改动文件相关的审计发现。`code_merge_check` 在临时 worktree 里索引目标分支，找出合并后会编译失败的调用点（双向）以及签名变化。工具调用时优先使用**会话工作区**（含 `pom.xml` / `build.gradle` 时）作为项目根，没有构建文件则回退到页面手动选择的根；页面仍可手动切换目录。
 
 插件会向系统提示注入一段简短的 Java/非 Java 路由说明（`agentInstructions: false` 可关闭），并在模型对 Java 文件使用 grep/read 时追加一次建议（10 分钟冷却，不阻断；`agentNudges: false` 可关闭），并安装用户级 skill（`$DSH_HOME/skills/dsh-code-view/SKILL.md`）提示 Agent 何时使用这些工具；用法与预算见 [docs/AGENT.md](docs/AGENT.md)。
 
@@ -74,6 +79,7 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 | 读一个方法 | 887 | 132,865 | 0.01x | 1 vs 1 |
 | 字段引用 | 180 | 889 | 0.20x | 1 vs 2 |
 | 上下文包 | 1,583 | 132,865 | 0.012x | 1 vs 1 |
+| 文本搜索（`selectById`，200 行） | 8,246 | 12,086 | 0.68x | 1 vs 1 |
 
 查询速度（同一台机器，索引就绪，实测）：
 
@@ -87,12 +93,13 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 | 调用链 `code_path` | 1–5 ms | 需逐个文件阅读 | — |
 | 影响面 `code_impact` | 5–20 ms | 需逐个读调用方 | — |
 | 请求调用链 `code_flow` | 5–11 ms | 需逐个读中间文件 | — |
+| 文本搜索 `selectById` | **43 ms**（分块内容索引） | 180–212 ms | 4x |
 
 单文件 `read` 本身只要 1–4 ms，但必须先 `grep` 定位；工具把定位 + 读取合并成一次查询，同时返回的 token 少 1–2 个数量级。`code_context` 默认自动装配 callers，首次会做一次引用扫描（约 20–70 ms）；只需 callees 时传 `include: ['callees']` 可跳过。
 
 同一台机器、索引就绪时的工具耗时：
 
-- 定位 **26 ms**，读方法 **1–4 ms**，引用 **28 ms**，上下文包 **90 ms**（含 callers 扫描）
+- 定位 **26 ms**，读方法 **1–4 ms**，引用 **28 ms**，上下文包 **90 ms**（含 callers 扫描），文本搜索 **43 ms**
 - 引用结果带 15 秒缓存与短 TTL 文本缓存；上下文包的 callees 走一次批量查询
 
 ## 稳定性与兼容性
@@ -212,7 +219,7 @@ GitHub Actions（`.github/workflows/ci.yml`）在 `windows-latest` 上依次跑 
 | POST | `/code-view/hover` | 签名 + Javadoc |
 | POST | `/code-view/quick-open` | 文件名搜索 |
 | POST | `/code-view/symbols` | 全局符号搜索 |
-| POST | `/code-view/search` | 全文搜索（Java/XML） |
+| POST | `/code-view/search` | 全文搜索（Java/XML/配置/Markdown；`regex`/`wholeWord`/`caseSensitive`/`glob`/`scope`） |
 | POST | `/code-view/git` | Git 状态与 hunk 行号 |
 | POST | `/code-view/external-class` | 读取依赖类源码（sources jar 或 javap） |
 | POST | `/code-view/reindex` | 重建（`{ full: true }` 全量） |
@@ -225,6 +232,9 @@ GitHub Actions（`.github/workflows/ci.yml`）在 `windows-latest` 上依次跑 
 - 名称级解析在重载、泛型、接口分派、Lombok 上仍是近似；多义弹候选。
 - 镜像模块（同一仓库的多份模块副本）存在同名声明；优先取路径最近的副本。
 - 引用结果包含 import 与声明本身；注释内命中会标记（名称级）。
+- 内容搜索按词元前缀 + camel 词段匹配：`ectById` 这类纯中间子串只有在索引无候选时才回退全量扫描，`regex` 始终全量扫描。
+- 折叠按花括号扫描生成区间，不识别 XML 标签或 lambda 表达式边界。
+- 预览标签不写入历史；双击固定后才像普通标签一样记录。
 - 保存统一写 UTF-8；超过 8000 行的文件只读。
 
 ### 收录声明
@@ -261,7 +271,7 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Index location**: the SQLite index lives in `.dsh-code-view/index/` at the project root (like `.git`). Portable AI-readable documents are optional (off by default): enable `exportDocs: true` or use **⋯ → Export index documents**; formats are `jsonl`, `tsv` or `json`, and large modules split by package under `symbols/<module>/`. The directory is added to `.git/info/exclude`. Its `manifest.json` records the compatibility schema and plugin major; when either changes the plugin clears generated state and rebuilds automatically.
 - **Project root**: no directory by default; pick one with the in-page folder picker. The choice is stored in `$DSH_HOME/code-view/roots.json` and restored on restart. The root chip in the header switches directories at any time.
 - **Project tree**: lazy-loaded levels, file/folder icons, `target/logs/archives/node_modules/.git/.idea` excluded, collapse-all; the current file is highlighted, expanded into view and scrolled to.
-- **File tabs**: multiple tabs, de-duplicated, close with `×` / middle click / `Ctrl+W`; open tabs and the active file are remembered per root.
+- **File tabs**: multiple tabs, de-duplicated, close with `×` / middle click / `Ctrl+W`; open tabs and the active file are remembered per root. A single click in the tree opens an italic **preview tab** (replacing the previous preview); double-click pins it.
 - **Document outlines**: YAML/JSON keys and SQL tables/views/indexes, nested in the outline panel.
 - **Non-code files use the right preview**: Markdown, Office (doc/docx/ppt/pptx), PDF, Excel/CSV and images are handed to DSH's right-side preview (`ctx.sidebarRight.openResource`) instead of being rendered by this plugin.
 - **File formats**: Java, XML/HTML (tags/attributes), SQL, JSON, YAML, properties/ini/conf, Markdown, shell/cmd, Dockerfile, `.gitignore`/`.editorconfig` and plain text all get syntax highlighting; binaries show a size placeholder instead of garbage.
@@ -272,8 +282,10 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **Context menu**: right-click a file tab, the code area or a project-tree file to copy the file name, relative path, absolute path or contents; open files also offer close and close-others.
 - **Editing and saving**: the **Edit** action in the title bar opens an editor with line numbers; `Ctrl+S` saves. Saves check the file mtime first and refuse to overwrite external changes (409); files over 8000 lines stay read-only.
 - **Git changes**: the **Changes** panel lists working-tree modifications (`M/A/D/U`, added/removed counts); clicking a file jumps to its first changed line. Only read-only git commands are executed.
-- **Find in file**: `Ctrl+F`, whole-file highlights, match counter, `Enter` / `Shift+Enter` for next/previous, `Aa` for case sensitivity, `Esc` to close.
-- **Search the project**: `Ctrl+Shift+F` (or the `⌕` button) searches indexed Java and mapper XML, groups matches by file with line numbers and previews, and jumps on click.
+- **Find in file**: `Ctrl+F`, whole-file highlights, match counter, `Enter` / `Shift+Enter` for next/previous, `Aa` for case sensitivity, `词` for whole word, `.*` for regex, `Esc` to close; a right-edge marker strip shows every hit and the current one.
+- **Search the project**: `Ctrl+Shift+F` (or the `⌕` button) runs a 48-line chunked FTS content index (Java / mapper XML / config / Markdown), typically **40–170 ms** for common terms (it used to be a full scan around 2 s). Matches are grouped by file with line numbers and previews, with `Aa` / whole word / regex / file glob / scope (e.g. `backend-api/`), search history, an in-result filter and an **indexed / scan** badge. Clicking a result opens the file and highlights every occurrence.
+- **Preview tabs and Peek**: `Alt+Click` a token opens its definition context in a popover (line numbers, target line highlighted, one click to open the file) without replacing the current tab.
+- **Code folding**: the `▾/▸` gutter control folds brace blocks (comments and strings are skipped); a jump into a folded region expands it automatically.
 - **Tree filter**: an input in the project tree filters files by name through the server quick-open and opens them on click.
 - **Git diff view**: the `Δ` button on a changed file opens a unified diff with colored additions and deletions.
 - **Type hierarchy**: `Ctrl+H` lists the current type's parents and children; click one to jump.
@@ -301,12 +313,15 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
 - **MyBatis-Plus table mapping**: the `BaseMapper<Entity>` argument is kept in the index (`type_supers`); the table comes from `@TableName` on the entity, or the snake_case class name. Project wrappers such as `KelpBaseMapper<T> extends BaseMapper<T>` are followed up the chain, so CRUD calls without any XML (`selectById`, `insert`, `updateById`, …) reach the table node in `code_flow` and show up in `code_impact table:<name>`. On the sample backend 428 mappers resolve to 414 tables and "mapper calls without a table" drops from 2,812 to 163.
 - **Mapper SQL coverage**: tables in `<include refid>` fragments are attributed to the statement that includes them; a dynamic name such as `${schema}.t_order` keeps its literal `t_order` (pure placeholders and `t_order_${x}` stay unresolved); and `@Select`/`@Insert`/`@Update`/`@Delete` annotation SQL is indexed into the same `table_refs`, so `code_impact table:<name>` finds annotation methods too.
 - **Configuration binding expansion**: fields of a `@ConfigurationProperties(prefix = "app.payment")` class become concrete keys at index time (kebab-case, e.g. `app.payment.max-retries`), so `code_impact config:app.payment.max-retries` points at the field; a camelCase query is normalized automatically.
-- **Faster references**: each file stores its de-duplicated identifiers in FTS5, so Shift+F12 asks the index which files can contain the name and only scans those; on the sample backend it went from ~365 ms to **28 ms**. `file_id` indexes on `types/members/calls/annotations` keep single-file re-indexing and in-place rebuilds linear (a full 8,103-file re-parse takes ~14 s).
+- **Faster references**: each file stores its de-duplicated identifiers in FTS5, so Shift+F12 asks the index which files can contain the name and only scans those; on the sample backend it went from ~365 ms to **28 ms**. `file_id` indexes on `types/members/calls/annotations` keep single-file re-indexing and in-place rebuilds linear (a full 8,103-file re-parse takes ~12–23 s including the content index and compaction).
+- **Content search index**: source files are sliced into 48-line chunks (one line of overlap) and each chunk indexes its distinct tokens; long identifiers (default ≥16 characters, tunable with `DSH_CODE_VIEW_SEGMENT_MIN`) also contribute their camelCase/underscore segments, so `Payment` matches `CustomerDeptPaymentRecordReq`. On the sample backend `selectById` went from **2,038 ms to 43 ms**, `Payment` covers 294/302 occurrences (the rest live inside <16-character words), and an every-hit check against the sources reports no false positives.
+- **Index size**: after a full rebuild the index runs FTS5 `optimize` and `VACUUM`; on the sample backend it went from **214.8 MB to 160.2 MB**. A from-scratch build takes ~12–15 s including compaction.
+- **Ctrl+Click latency**: navigation only waits for the index. In precise mode the precise definition runs in parallel with the index; if it is not back within 700 ms the jump uses the index result and the precise answer is cached for 60 s. Implementation/mapper refinement gets a 350 ms window, and hover always uses the index so mouse movement cannot saturate the precise engine.
 - **Hot reload**: `tooling/watch.mjs` rebuilds `client.js`; a Host-side resolve hook reloads any change under `host/`.
 
 ### Agent tools
 
-The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_sync`, `code_conventions`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_path`, `code_flow`, `code_impact`, `code_verify`, `code_audit`, `code_review`, `code_merge_check`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. `code_impact` also accepts `table:<name>` to resolve a database table to the mapper SQL and Java methods that touch it, `config:<key>` to join `application*.yml`/`properties` definitions (all profiles) with `@Value` / `@ConfigurationProperties` / `@ConditionalOnProperty` readers, and `endpoint:<METHOD> <path>` to list the server controller method, the Feign clients that call the same URL, and the Java methods that call those clients. `code_search { kind: "concept" }` uses SQLite FTS5 over Javadoc and comments: CJK is indexed as bigrams, so "退款" matches "计算退款金额的核心逻辑". `code_verify` compiles the affected Maven module with javac (classpath cached from `mvn -o dependency:build-classpath`) and reports errors/warnings for the requested files; it never writes into the workspace and never runs tests. `code_flow` renders a compressed controller → service → mapper tree for one endpoint or method, marking the SQL tables a mapper node reaches. `code_conventions` summarises how this project writes code (type suffixes, method prefixes, response wrapper, package layering, direct controller→mapper calls, exception style, test ratio) so generated code fits in. `code_audit` runs deterministic rules: layering violations, duplicate endpoint paths, config keys that are read but undefined (or defined but unread), duplicate mapper statement ids, public methods nobody calls, and proxy failures — `@Transactional`/`@Async` on private methods, `@Transactional`/`@Async`/`@Cacheable` self-invocation and non-public `@Scheduled` methods. `code_review` folds a change's review into one call: touched symbols with caller counts, public signature / endpoint / config key changes, compile diagnostics and audit hits for the changed files. Tools prefer the **session workspace** as the project root when it contains `pom.xml` / `build.gradle`; otherwise they fall back to the manually selected root. The page can still switch directories manually.
+The plugin exposes its index to DSH agents as read-only tools (`code_status`, `code_sync`, `code_conventions`, `code_search`, `code_outline`, `code_read`, `code_nav`, `code_path`, `code_flow`, `code_impact`, `code_verify`, `code_audit`, `code_review`, `code_merge_check`, `code_diff`, `code_context`) for cheaper Java navigation and context reads than `read` + `grep`. `code_impact` also accepts `table:<name>` to resolve a database table to the mapper SQL and Java methods that touch it, `config:<key>` to join `application*.yml`/`properties` definitions (all profiles) with `@Value` / `@ConfigurationProperties` / `@ConditionalOnProperty` readers, and `endpoint:<METHOD> <path>` to list the server controller method, the Feign clients that call the same URL, and the Java methods that call those clients. `code_search { kind: "concept" }` uses SQLite FTS5 over Javadoc and comments: CJK is indexed as bigrams, so "退款" matches "计算退款金额的核心逻辑". `code_search { kind: "text" }` is the grep replacement: regex / case / whole word / glob / scope, returning `file:line:col + preview` groups from the same content index the page uses. `code_verify` compiles the affected Maven module with javac (classpath cached from `mvn -o dependency:build-classpath`) and reports errors/warnings for the requested files; it never writes into the workspace and never runs tests. `code_flow` renders a compressed controller → service → mapper tree for one endpoint or method, marking the SQL tables a mapper node reaches. `code_conventions` summarises how this project writes code (type suffixes, method prefixes, response wrapper, package layering, direct controller→mapper calls, exception style, test ratio) so generated code fits in. `code_audit` runs deterministic rules: layering violations, duplicate endpoint paths, config keys that are read but undefined (or defined but unread), duplicate mapper statement ids, public methods nobody calls, and proxy failures — `@Transactional`/`@Async` on private methods, `@Transactional`/`@Async`/`@Cacheable` self-invocation and non-public `@Scheduled` methods. `code_review` folds a change's review into one call: touched symbols with caller counts, public signature / endpoint / config key changes, compile diagnostics and audit hits for the changed files. Tools prefer the **session workspace** as the project root when it contains `pom.xml` / `build.gradle`; otherwise they fall back to the manually selected root. The page can still switch directories manually.
 
 The plugin also injects a short routing section into the system prompt and adds a one-time advisory note when grep/read touches Java (10-minute cooldown; disable with `agentNudges: false`) (disable with `agentInstructions: false`) and installs a user-level skill (`$DSH_HOME/skills/dsh-code-view/SKILL.md`) telling agents when to use the tools. See [docs/AGENT.md](docs/AGENT.md).
 
@@ -320,6 +335,7 @@ On a sample Java backend (7,948 Java files), `test/agent-benchmark.mjs` compares
 | Read one method | 887 | 132,865 | 0.01x | 1 vs 1 |
 | Field references | 180 | 889 | 0.20x | 1 vs 2 |
 | Context pack | 1,583 | 132,865 | 0.012x | 1 vs 1 |
+| Text search (`selectById`, 200 rows) | 8,246 | 12,086 | 0.68x | 1 vs 1 |
 
 Query speed (same machine, warm index, measured):
 
@@ -333,6 +349,7 @@ Query speed (same machine, warm index, measured):
 | Call chain `code_path` | 1–5 ms | one file read per hop | — |
 | Impact `code_impact` | 5–20 ms | reads every caller by hand | — |
 | Request flow `code_flow` | 5–11 ms | reads every intermediate file | — |
+| Text search `selectById` | **43 ms** (chunked content index) | 180–212 ms | 4x |
 
 A single-file `read` costs 1–2 ms, but needs a preceding `grep`; the tools combine
 locate + read into one query and return 1–2 orders of magnitude fewer tokens.
@@ -440,7 +457,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `test:unit` → `build` → `te
 | POST | `/code-view/hover` | Signature and Javadoc |
 | POST | `/code-view/quick-open` | File-name search |
 | POST | `/code-view/symbols` | Global symbol search |
-| POST | `/code-view/search` | Plain-text content search (Java/XML) |
+| POST | `/code-view/search` | Plain-text content search (Java/XML/config/Markdown; `regex` / `wholeWord` / `caseSensitive` / `glob` / `scope`) |
 | POST | `/code-view/git` | Git status with hunk ranges |
 | POST | `/code-view/external-class` | Read a dependency class source (sources jar or javap) |
 | POST | `/code-view/reindex` | Rebuild the index (`{ full: true }` for a full rebuild) |
@@ -453,6 +470,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `test:unit` → `build` → `te
 - Name-level resolution remains approximate for overloads, generics, interface dispatch and Lombok; ambiguous cases show candidates.
 - Mirrored modules (multiple copies of the same module in one repository) contain duplicate declarations; the copy nearest to the current file wins.
 - Reference results include imports and the declaration itself; comment hits are marked (name-level engine).
+- Content search matches token prefixes plus camel segments: a pure middle substring such as `ectById` only falls back to a full scan when the index has no candidates, and `regex` always scans.
+- Folding derives ranges from a brace scan; it does not understand XML tags or lambda expression boundaries.
+- Preview tabs are not recorded in history; double-click pins a tab before it behaves like a normal one.
 - Saving always writes UTF-8; files over 8000 lines are read-only.
 
 ### Listing authorization

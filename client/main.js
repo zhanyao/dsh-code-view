@@ -37,12 +37,12 @@ const DICT = {
     emptyKeys: [['Ctrl+P', '快速打开'], ['Ctrl+Click', '跳转定义'], ['Shift+F12', '查找引用'], ['Ctrl+Shift+F', '全项目搜索']],
     loading: '加载中…', close: '关闭', refresh: '刷新', collapse: '折叠全部', lines: '行',
     searchPlaceholder: '按文件名搜索…', noResult: '没有匹配的文件', quickOpen: '快速打开',
-    outline: '大纲', references: '引用', candidates: '选择声明', noDefinition: '这里没有可跳转的定义',
+    outline: '大纲', references: '引用', candidates: '选择声明', noDefinition: '这里没有可跳转的定义', peekOpen: '打开文件',
     noReferences: '没有找到引用', indexBuilding: '索引中', indexReady: '索引就绪',
     indexIdle: '索引未开始', indexFull: '全量', indexPhaseXml: 'XML', indexPhaseConfig: '配置', indexPendingFull: '待全量重建',
     failed: '加载失败', symbols: '个符号', files: '个文件',
     openedPreview: '已在右侧预览打开',
-    findPlaceholder: '在当前文件中查找', findPrev: '上一个', findNext: '下一个',
+    findPlaceholder: '在当前文件中查找', findPrev: '上一个', findNext: '下一个', findWholeWord: '整词', findRegex: '正则', findInvalid: '正则无效',
     caseSensitive: '区分大小写', searching: '搜索中…', searchHint: '输入至少 2 个字符',
     noCursor: '先把光标放在标识符上（或 Ctrl+Click 一次）',
     noRoot: '还没有选择项目目录', openFolder: '打开项目目录', pickerTitle: '选择项目目录',
@@ -56,12 +56,12 @@ const DICT = {
     emptyKeys: [['Ctrl+P', 'Quick open'], ['Ctrl+Click', 'Go to definition'], ['Shift+F12', 'Find references']],
     loading: 'Loading…', close: 'Close', refresh: 'Refresh', collapse: 'Collapse all', lines: 'lines',
     searchPlaceholder: 'Search by file name…', noResult: 'No matching files', quickOpen: 'Quick open',
-    outline: 'Outline', references: 'References', candidates: 'Choose declaration', noDefinition: 'No definition here',
+    outline: 'Outline', references: 'References', candidates: 'Choose declaration', noDefinition: 'No definition here', peekOpen: 'Open file',
     noReferences: 'No references found', indexBuilding: 'Indexing', indexReady: 'Index ready',
     indexIdle: 'Index idle', indexFull: 'full', indexPhaseXml: 'XML', indexPhaseConfig: 'config', indexPendingFull: 'full rebuild pending',
     failed: 'Failed to load', symbols: 'symbols', files: 'files',
     openedPreview: 'Opened in the right preview',
-    findPlaceholder: 'Find in file', findPrev: 'Previous', findNext: 'Next',
+    findPlaceholder: 'Find in file', findPrev: 'Previous', findNext: 'Next', findWholeWord: 'Whole word', findRegex: 'Regex', findInvalid: 'Invalid regex',
     caseSensitive: 'Match case', searching: 'Searching…', searchHint: 'Type at least 2 characters',
     noCursor: 'Put the cursor on an identifier first',
     noRoot: 'No project folder selected', openFolder: 'Open project folder', pickerTitle: 'Choose project folder',
@@ -588,11 +588,18 @@ const STYLES = `
   font-family: var(--dsw-alias-font-mono, ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace);
   font-size: 12.8px; line-height: 20px; tab-size: 4; }
 .cv-code { min-width:100%; padding:10px 0 40px; }
+.cv-code-area { flex:1 1 auto; min-height:0; position:relative; display:flex; }
+.cv-find-marks { position:absolute; top:0; right:0; bottom:0; width:8px; pointer-events:none; overflow:hidden; z-index:3; }
+.cv-find-mark { position:absolute; right:2px; width:4px; height:3px; border-radius:1px; background: rgba(255,200,0,.45); }
+.cv-find-mark.is-current { width:6px; background: var(--cv-accent); }
 .cv-line { display:flex; white-space:pre; }
 .cv-line:hover { background: var(--cv-cur-line); }
 .cv-line.is-current { background: var(--cv-cur-line); }
 .cv-line.is-flash { background: var(--cv-accent-soft); }
 .cv-bm { width:14px; flex:0 0 auto; text-align:center; color: var(--cv-accent); font-size:9px; line-height:20px; user-select:none; }
+.cv-fold { width:12px; flex:0 0 auto; text-align:center; color: var(--cv-faint); cursor:pointer; user-select:none; font-size:10px; line-height:20px; }
+.cv-fold.is-empty { cursor:default; }
+.cv-fold:hover { color: var(--cv-text); }
 .cv-line.is-bookmarked .cv-ln { color: var(--cv-accent); }
 .cv-ln { width:58px; flex:0 0 auto; text-align:right; padding-right:16px;
   color: var(--cv-faint); user-select:none; font-variant-numeric: tabular-nums; }
@@ -754,6 +761,25 @@ const STYLES = `
 .cv-hit-active { background: color-mix(in srgb, #ff9f1a 55%, transparent); box-shadow: inset 0 0 0 1px rgba(255,159,26,.7); }
 .cv-search { max-height:64vh; display:flex; flex-direction:column; }
 .cv-search-status { padding:8px 14px; font-size:11.5px; color: var(--cv-muted); border-bottom:1px solid var(--cv-border); }
+.cv-search-opts { display:flex; align-items:center; gap:6px; padding:6px 14px; border-bottom:1px solid var(--cv-border); }
+.cv-search-glob { flex:1 1 auto; min-width:0; height:22px; border:1px solid var(--cv-border); border-radius:5px; background:var(--cv-panel-2); color:var(--cv-text); padding:0 6px; font-size:11px; outline:none; }
+.cv-search-glob:focus { border-color: var(--cv-accent); }
+.cv-search-history { display:flex; flex-wrap:wrap; gap:6px; padding:6px 14px; border-bottom:1px solid var(--cv-border); }
+.cv-search-chip { border:1px solid var(--cv-border); background:var(--cv-panel-2); color:var(--cv-muted); border-radius:10px; padding:2px 9px; font-size:11px; cursor:pointer; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-search-chip:hover { color:var(--cv-text); border-color: var(--cv-accent); }
+.cv-search-filter { margin:6px 14px 0; height:22px; border:1px solid var(--cv-border); border-radius:5px; background:var(--cv-panel-2); color:var(--cv-text); padding:0 6px; font-size:11px; outline:none; }
+.cv-search-filter:focus { border-color: var(--cv-accent); }
+.cv-peek { width:min(760px, 86vw); max-height:70vh; background:var(--cv-code-bg); border:1px solid var(--cv-border); border-radius:10px; box-shadow:0 18px 48px rgba(0,0,0,.35); overflow:hidden; display:flex; flex-direction:column; }
+.cv-peek-head { display:flex; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid var(--cv-border); }
+.cv-peek-title { flex:1 1 auto; font-size:12px; color:var(--cv-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-peek-btn { border:1px solid var(--cv-border); background:var(--cv-panel-2); color:var(--cv-text); border-radius:6px; padding:2px 8px; font-size:11px; cursor:pointer; }
+.cv-peek-btn:disabled { opacity:.45; cursor:default; }
+.cv-peek-empty { padding:18px; color:var(--cv-faint); font-size:12px; }
+.cv-peek-code { margin:0; padding:8px 0; overflow:auto; font-size:12px; line-height:20px; }
+.cv-peek-line { display:flex; padding:0 12px; white-space:pre; }
+.cv-peek-line.is-hit { background: rgba(255,200,0,.12); }
+.cv-peek-num { width:48px; flex:0 0 auto; text-align:right; padding-right:12px; color:var(--cv-faint); user-select:none; }
+.cv-peek-text { color:var(--cv-text); }
 .cv-search-list { max-height:52vh; overflow:auto; }
 .cv-search-group { padding:4px 6px; }
 .cv-search-file { font-size:11.5px; color: var(--cv-muted); padding:4px 6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -1484,9 +1510,9 @@ function TreeRow({ entry, depth, open, active, onToggle, onOpen, onMenu }) {
     style: { paddingLeft: left },
     title: entry.path,
     'data-path': entry.path,
-    onClick: () => (entry.dir ? onToggle(entry) : onOpen(entry)),
+    onClick: () => (entry.dir ? onToggle(entry) : onOpen(entry, true)),
     onContextMenu: event => { if (entry.dir) return; event.preventDefault(); onMenu(event, entry.path) },
-    onDoubleClick: () => (entry.dir ? null : onOpen(entry)),
+    onDoubleClick: () => (entry.dir ? null : onOpen(entry, false)),
   }, [
     entry.dir
       ? h('span', { key: 'chev', className: 'cv-chevron' + (open ? ' is-open' : '') }, h(IconChevron))
@@ -1629,7 +1655,7 @@ function TabBar({ tabs, active, onSelect, onClose, onMenu }) {
     onAuxClick: event => { if (event.button === 1) onClose(tab.path) },
   }, [
     h('span', { key: 'icon', className: 'cv-file-icon' }, h(IconFile, { ext: extname(tab.path), size: 13 })),
-    h('span', { key: 'name', className: 'cv-tab-name' }, tab.name),
+    h('span', { key: 'name', className: 'cv-tab-name', style: tab.preview ? { fontStyle: 'italic' } : undefined }, tab.name),
     tab.editing ? h('span', { key: 'dirty', className: 'cv-tab-dirty' }, '') : null,
     h('span', { key: 'x', className: 'cv-tab-x', title: 'Close', onClick: event => { event.stopPropagation(); onClose(tab.path) } }, h(IconClose, { size: 11 })),
   ])
@@ -1659,7 +1685,7 @@ function Breadcrumbs({ crumbs, onJump }) {
   return h('div', { className: 'cv-bread' }, parts)
 }
 
-const CodeLine = React.memo(function CodeLine({ tokens, lineNumber, current, flash, bookmarked, hits, activeCol, onTokenClick, onTokenHover }) {
+const CodeLine = React.memo(function CodeLine({ tokens, lineNumber, current, flash, bookmarked, hits, activeCol, foldable, collapsed, onToggleFold, onTokenClick, onTokenHover }) {
   const pieces = []
   const push = (token, text, interactive) => {
     if (!text) return
@@ -1696,6 +1722,11 @@ const CodeLine = React.memo(function CodeLine({ tokens, lineNumber, current, fla
     'data-line': lineNumber,
   }, [
 h('span', { key: 'bm', className: 'cv-bm' }, bookmarked ? '●' : ''),
+    h('span', {
+      key: 'fold',
+      className: 'cv-fold' + (foldable ? (collapsed ? ' is-closed' : ' is-open') : ' is-empty'),
+      onClick: foldable ? event => { event.stopPropagation(); onToggleFold() } : undefined,
+    }, foldable ? (collapsed ? '▸' : '▾') : ''),
     h('span', { key: 'ln', className: 'cv-ln' }, lineNumber),
     h('span', { key: 'src', className: 'cv-src' }, spans),
   ])
@@ -2029,10 +2060,20 @@ function MarkdownView({ text }) {
   }
   return h('div', { className: 'cv-md-body' }, blocks)
 }
-function ProjectSearchModal({ state, onQuery, onClose, onOpen }) {
-  const groups = state.groups.slice(0, 40)
-  const total = state.groups.reduce((sum, group) => sum + group.matches.length, 0)
-  const status = state.error || (state.loading ? '搜索中…' : (total ? total + ' 处匹配' + (state.truncated ? '（已截断）' : '') : (state.query.trim().length >= 2 ? '没有匹配' : '输入至少 2 个字符')))
+const settleQuickly = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(null), ms))])
+
+function ProjectSearchModal({ state, onQuery, onOptions, onClose, onOpen, history }) {
+  const [filter, setFilter] = React.useState('')
+  const needle = filter.trim().toLowerCase()
+  const groups = state.groups
+    .map(group => (needle
+      ? { ...group, matches: group.matches.filter(match => match.preview.toLowerCase().includes(needle) || String(match.line) === needle) }
+      : group))
+    .filter(group => group.matches.length > 0)
+    .slice(0, 40)
+  const total = groups.reduce((sum, group) => sum + group.matches.length, 0)
+  const mode = state.loading ? '' : (state.indexed ? ' · 已索引' : ' · 扫描')
+  const status = state.error || (state.loading ? '搜索中…' : (total ? total + ' 处匹配' + mode + (state.truncated ? '（已截断）' : '') : (state.query.trim().length >= 2 ? '没有匹配' : '输入至少 2 个字符')))
   return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
     h('div', { className: 'cv-palette cv-search' }, [
       h('div', { key: 'head', className: 'cv-palette-head' }, [
@@ -2054,6 +2095,39 @@ function ProjectSearchModal({ state, onQuery, onClose, onOpen }) {
           },
         }),
       ]),
+      h('div', { key: 'opts', className: 'cv-search-opts' }, [
+        h('button', { key: 'case', className: 'cv-find-btn' + (state.caseSensitive ? ' is-on' : ''), title: '区分大小写', onClick: () => onOptions({ caseSensitive: !state.caseSensitive }) }, 'Aa'),
+        h('button', { key: 'word', className: 'cv-find-btn' + (state.wholeWord ? ' is-on' : ''), title: '整词匹配', onClick: () => onOptions({ wholeWord: !state.wholeWord }) }, '词'),
+        h('button', { key: 're', className: 'cv-find-btn' + (state.regex ? ' is-on' : ''), title: '正则（回退全量扫描）', onClick: () => onOptions({ regex: !state.regex }) }, '.*'),
+        h('input', {
+          key: 'glob',
+          className: 'cv-search-glob',
+          value: state.glob,
+          placeholder: '文件名过滤，如 *Service.java',
+          onChange: event => onOptions({ glob: event.target.value }),
+        }),
+        h('input', {
+          key: 'scope',
+          className: 'cv-search-glob',
+          value: state.scope || '',
+          placeholder: '范围，如 backend-api/',
+          onChange: event => onOptions({ scope: event.target.value }),
+        }),
+      ]),
+      history && state.query.trim().length < 2 && history.length
+        ? h('div', { key: 'history', className: 'cv-search-history' }, history.map(term => h('button', {
+          key: term,
+          className: 'cv-search-chip',
+          onClick: () => onQuery(term),
+        }, term)))
+        : null,
+      h('input', {
+        key: 'filter',
+        className: 'cv-search-filter',
+        value: filter,
+        placeholder: '在结果中过滤',
+        onChange: event => setFilter(event.target.value),
+      }),
       h('div', { key: 'status', className: 'cv-search-status' }, status),
       h('div', { key: 'list', className: 'cv-palette-list cv-search-list' }, groups.map(group => h('div', {
         key: group.path,
@@ -2069,6 +2143,30 @@ function ProjectSearchModal({ state, onQuery, onClose, onOpen }) {
           h('span', { key: 'preview', className: 'cv-search-preview' }, match.preview),
         ])),
       ])))
+    ]))
+}
+
+function PeekModal({ state, t, onClose, onOpen }) {
+  if (!state) return null
+  const lines = String(state.preview || '').split('\n')
+  return h('div', { className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
+    h('div', { className: 'cv-peek' }, [
+      h('div', { key: 'head', className: 'cv-peek-head' }, [
+        h('span', { key: 'title', className: 'cv-peek-title' }, state.target ? basename(state.target.path) + ':' + state.target.line : basename(state.path)),
+        h('button', { key: 'open', className: 'cv-peek-btn', disabled: !state.target, onClick: () => state.target && onOpen(state.target) }, t('peekOpen')),
+        h('button', { key: 'close', className: 'cv-peek-btn', onClick: onClose }, '×'),
+      ]),
+      state.loading
+        ? h('div', { key: 'load', className: 'cv-peek-empty' }, t('loading'))
+        : (state.error
+            ? h('div', { key: 'err', className: 'cv-peek-empty' }, state.error)
+            : h('pre', { key: 'body', className: 'cv-peek-code' }, lines.map((line, index) => {
+              const number = state.start + index
+              return h('div', { key: index, className: 'cv-peek-line' + (state.target && state.target.line === number ? ' is-hit' : '') }, [
+                h('span', { key: 'n', className: 'cv-peek-num' }, String(number)),
+                h('span', { key: 't', className: 'cv-peek-text' }, line || ' '),
+              ])
+            }))),
     ]))
 }
 
@@ -2547,6 +2645,7 @@ function Page(props) {
   const [references, setReferences] = React.useState(null)
   const [calls, setCalls] = React.useState(null)
   const [candidates, setCandidates] = React.useState(null)
+  const [peek, setPeek] = React.useState(null)
   const [quick, setQuick] = React.useState(null)
   const [toast, setToast] = React.useState('')
   const [treeWidth, setTreeWidth] = React.useState(() => {
@@ -2584,9 +2683,21 @@ function Page(props) {
   const [diffView, setDiffView] = React.useState({ open: false, loading: false, error: '', file: null, text: '' })
   const [typeView, setTypeView] = React.useState({ open: false, loading: false, error: '', data: null })
   const levelsRef = React.useRef({})
-  const [find, setFind] = React.useState({ open: false, query: '', caseSensitive: false, index: 0 })
+  const [find, setFind] = React.useState({ open: false, query: '', caseSensitive: false, wholeWord: false, regex: false, index: 0 })
   const findInputRef = React.useRef(null)
-  const [projectSearch, setProjectSearch] = React.useState({ open: false, query: '', loading: false, groups: [], truncated: false, error: '' })
+  const [projectSearch, setProjectSearch] = React.useState({ open: false, query: '', loading: false, groups: [], truncated: false, error: '', caseSensitive: false, wholeWord: false, regex: false, glob: '', scope: '', indexed: false })
+  const [searchHistory, setSearchHistory] = React.useState(() => {
+    try { const raw = window.localStorage.getItem('dsh.code-view.searchHistory'); return raw ? JSON.parse(raw).slice(0, 12) : [] } catch { return [] }
+  })
+  const rememberSearch = React.useCallback(term => {
+    const value = String(term || '').trim()
+    if (!value) return
+    setSearchHistory(current => {
+      const next = [value, ...current.filter(item => item !== value)].slice(0, 12)
+      try { window.localStorage.setItem('dsh.code-view.searchHistory', JSON.stringify(next)) } catch { /* optional */ }
+      return next
+    })
+  }, [])
   const [git, setGit] = React.useState({ loading: false, error: '', repo: '', branch: '', files: [], at: 0 })
   const editorRef = React.useRef(null)
   const gutterRef = React.useRef(null)
@@ -2596,6 +2707,7 @@ function Page(props) {
   const codeRef = React.useRef(null)
   const lineCountRef = React.useRef(0)
   const [lineWindow, setLineWindow] = React.useState({ start: 0, end: 160 })
+  const [scrollState, setScrollState] = React.useState({ top: 0, height: 0 })
   const updateLineWindow = React.useCallback(() => {
     const container = codeRef.current
     const total = lineCountRef.current
@@ -2605,9 +2717,14 @@ function Page(props) {
     const nextStart = Math.max(0, Math.min(start, Math.max(0, total - visible)))
     const nextEnd = Math.min(total, nextStart + visible)
     setLineWindow(current => (current.start === nextStart && current.end === nextEnd ? current : { start: nextStart, end: nextEnd }))
+    setScrollState(current => (current.top === container.scrollTop && current.height === container.clientHeight
+      ? current
+      : { top: container.scrollTop, height: container.clientHeight }))
   }, [])
 
   const hoverRef = React.useRef({ line: 0, col: 0 })
+  const jumpCache = React.useRef(new Map())
+  const prefetchRef = React.useRef({ key: '', at: 0 })
   const tipTimer = React.useRef(null)
   const tipSeq = React.useRef(0)
   const historyRef = React.useRef({ list: [], index: -1 })
@@ -2667,7 +2784,25 @@ function Page(props) {
     const container = codeRef.current
     if (container) {
       if (!activeTab || !activeTab.editing) {
-        container.scrollTop = Math.max(0, (line - 1) * 20 + 10 - container.clientHeight / 2)
+        const fold = foldStateRef.current
+        let position = line - 1
+        if (fold && fold.folded && fold.folded.size > 0) {
+          let hidden = 0
+          let covered = false
+          for (const [start, end] of fold.folded) {
+            if (start < line && line <= end) covered = true
+            else if (end < line) hidden += end - start
+          }
+          // A jump into a folded block expands it instead of scrolling to a
+          // line that is not rendered.
+          if (covered) {
+            setFolded(new Set())
+            position = line - 1 - hidden
+          } else {
+            position = line - 1 - hidden
+          }
+        }
+        container.scrollTop = Math.max(0, position * 20 + 10 - container.clientHeight / 2)
         updateLineWindow()
       } else {
         const target = container.querySelector('[data-line="' + line + '"]')
@@ -2862,7 +2997,7 @@ function Page(props) {
     history.index = history.list.length - 1
   }, [])
 
-  const openFile = React.useCallback(async (path, line) => {
+  const openFile = React.useCallback(async (path, line, options = {}) => {
     if (openPreview && sessionId) {
       const delegatedExt = extname(path).toLowerCase().replace(/^\./, '')
       if (DELEGATED_EXTENSIONS.has(delegatedExt)) {
@@ -2873,10 +3008,18 @@ function Page(props) {
         }
       }
     }
+    const preview = options.preview === true
     setActive(path)
-    setTabs(previous => (previous.some(tab => tab.path === path)
-      ? previous
-      : [...previous, { path, name: basename(path), loading: true, lines: null }]))
+    setTabs(previous => {
+      const existing = previous.find(tab => tab.path === path)
+      if (existing) {
+        return previous.map(tab => (tab.path === path && !preview && tab.preview ? { ...tab, preview: false } : tab))
+      }
+      // A preview tab replaces the current one instead of growing the strip;
+      // double-click (or opening from search/definition) pins it.
+      const base = preview ? previous.filter(tab => !tab.preview) : previous
+      return [...base, { path, name: basename(path), loading: true, lines: null, preview }]
+    })
     const existing = tabsRef.current.find(tab => tab.path === path)
     if (!existing || existing.lines === null) await loadTabContent(path)
     if (line) setTimeout(() => scrollToLine(line), 40)
@@ -2937,32 +3080,63 @@ function Page(props) {
   const jumpFrom = React.useCallback(async (line, col) => {
     if (!activeTab) return
     setToast('')
+    const cacheKey = activeTab.path + ':' + line + ':' + col + ':' + engine
+    const cached = jumpCache.current.get(cacheKey)
+    if (cached && Date.now() - cached.at < 30_000) {
+      if (cached.target) { openLocation(cached.target); return }
+      if (cached.candidates) { setCandidates(cached.candidates); return }
+    }
+    const remember = value => {
+      jumpCache.current.set(cacheKey, { at: Date.now(), ...value })
+      if (jumpCache.current.size > 60) jumpCache.current.delete(jumpCache.current.keys().next().value)
+    }
     try {
       const ext = extname(activeTab.path).toLowerCase().replace(/^\./,'')
       const isMarkup = ext === 'xml' || ext === 'html' || ext === 'htm'
+      // The index answers in milliseconds; implementations/mapper only refine
+      // the target, so a cold engine must not hold the jump hostage.
       const [result, impl, mapper] = await Promise.all([
         isMarkup ? Promise.resolve({ locations: [] }) : api('/define', { path: activeTab.path, line, column: col, engine }),
-        isMarkup ? Promise.resolve(null) : api('/implementations-at', { path: activeTab.path, line, column: col }).catch(() => null),
-        api('/mapper-at', { path: activeTab.path, line, column: col }).catch(() => null),
+        isMarkup ? Promise.resolve(null) : settleQuickly(api('/implementations-at', { path: activeTab.path, line, column: col }).catch(() => null), 350),
+        settleQuickly(api('/mapper-at', { path: activeTab.path, line, column: col }).catch(() => null), 350),
       ])
       const mapperHits = mapper && Array.isArray(mapper.locations) ? mapper.locations : []
-      if (mapperHits.length === 1) { openLocation(mapperHits[0]); return }
-      if (mapperHits.length > 1) { setCandidates({ items: mapperHits }); return }
+      if (mapperHits.length === 1) { remember({ target: mapperHits[0] }); openLocation(mapperHits[0]); return }
+      if (mapperHits.length > 1) { const candidates = { items: mapperHits }; remember({ candidates }); setCandidates(candidates); return }
       if (result.external && result.external.fqn) {
         await openExternal(result.external, activeTab.path)
         return
       }
       const preferred = impl && impl.prefer && Array.isArray(impl.locations) ? impl.locations : []
-      if (result.confidence !== 'override' && preferred.length === 1) { openLocation(preferred[0]); return }
-      if (result.confidence !== 'override' && preferred.length > 1) { setCandidates({ items: preferred }); return }
-      if (result.locations && result.locations.length === 1) { openLocation(result.locations[0]); return }
-      if (result.candidates && result.candidates.length > 0) { setCandidates({ items: result.candidates }); return }
+      if (result.confidence !== 'override' && preferred.length === 1) { remember({ target: preferred[0] }); openLocation(preferred[0]); return }
+      if (result.confidence !== 'override' && preferred.length > 1) { const candidates = { items: preferred }; remember({ candidates }); setCandidates(candidates); return }
+      if (result.locations && result.locations.length === 1) { remember({ target: result.locations[0] }); openLocation(result.locations[0]); return }
+      if (result.candidates && result.candidates.length > 0) { const candidates = { items: result.candidates }; remember({ candidates }); setCandidates(candidates); return }
       if (result.note) { setToast(String(result.note)); return }
       setToast(t('noDefinition'))
     } catch (failure) {
       setToast(String(failure.message || failure))
     }
   }, [activeTab, engine, openLocation, t])
+
+  /** Alt+Click: show the definition inline instead of replacing the current tab. */
+  const peekFrom = React.useCallback(async (line, col) => {
+    if (!activeTab) return
+    setPeek({ loading: true, path: activeTab.path, line, col, target: null, start: 1, preview: '', error: '' })
+    try {
+      const result = await api('/define', { path: activeTab.path, line, column: col, engine })
+      const target = (result.locations && result.locations[0]) || (result.candidates && result.candidates[0]) || null
+      if (!target) {
+        setPeek(current => (current ? { ...current, loading: false, error: String(result.note || t('noDefinition')) } : current))
+        return
+      }
+      const start = Math.max(1, (target.line || 1) - 10)
+      const page = await api('/read', { path: target.path, offset: start, limit: 24 })
+      setPeek(current => (current ? { ...current, loading: false, target, start, preview: (page.lines || []).join('\n') } : current))
+    } catch (failure) {
+      setPeek(current => (current ? { ...current, loading: false, error: String(failure.message || failure) } : current))
+    }
+  }, [activeTab, engine, t])
 
   const runReferences = React.useCallback(async () => {
     if (!activeTab) return
@@ -3028,9 +3202,9 @@ function Page(props) {
     }
   }, [levels])
 
-  const openEntry = React.useCallback(entry => {
+  const openEntry = React.useCallback((entry, preview = true) => {
     pushHistory({ path: entry.path, line: 1, col: 1 })
-    void openFile(entry.path, 1)
+    void openFile(entry.path, 1, { preview })
   }, [openFile, pushHistory])
 
   const closeTab = React.useCallback(path => {
@@ -3080,12 +3254,73 @@ function Page(props) {
     return tokenizeByLanguage(text, languageOf(activeTab.path))
   }, [activeTab && activeTab.lines, activeTab && activeTab.path])
 
+  // Brace-based folding: comments and strings do not count.
+  const foldRanges = React.useMemo(() => {
+    const ranges = new Map()
+    const stack = []
+    for (let i = 0; i < tokenLines.length; i += 1) {
+      for (const token of tokenLines[i]) {
+        if (token.cls === 'com' || token.cls === 'str' || token.cls === 'chr') continue
+        for (const ch of token.v) {
+          if (ch === '{') stack.push(i + 1)
+          else if (ch === '}') {
+            const start = stack.pop()
+            if (start && i + 1 > start + 1) ranges.set(start, i + 1)
+          }
+        }
+      }
+    }
+    return ranges
+  }, [tokenLines])
+
+  const [folded, setFolded] = React.useState(() => new Set())
+  React.useEffect(() => { setFolded(new Set()) }, [activeTab && activeTab.path])
+  const foldedRanges = React.useMemo(() => {
+    const map = new Map()
+    for (const start of folded) {
+      const end = foldRanges.get(start)
+      if (end) map.set(start, end)
+    }
+    return map
+  }, [folded, foldRanges])
+  const visibleIndex = React.useMemo(() => {
+    const out = []
+    let skipUntil = 0
+    for (let i = 0; i < tokenLines.length; i += 1) {
+      const line = i + 1
+      if (line < skipUntil) continue
+      out.push(i)
+      const end = foldedRanges.get(line)
+      if (end && end > line) skipUntil = end + 1
+    }
+    return out
+  }, [tokenLines, foldedRanges])
+  const foldStateRef = React.useRef({ ranges: new Map(), folded: new Set() })
+  React.useEffect(() => { foldStateRef.current = { ranges: foldRanges, folded: foldedRanges } }, [foldRanges, foldedRanges])
+  const toggleFold = React.useCallback(start => {
+    setFolded(current => {
+      const next = new Set(current)
+      if (next.has(start)) next.delete(start)
+      else next.add(start)
+      return next
+    })
+  }, [])
+
+  React.useEffect(() => {
+    lineCountRef.current = visibleIndex.length
+    updateLineWindow()
+  }, [visibleIndex, updateLineWindow])
+
   React.useEffect(() => {
     lineCountRef.current = tokenLines.length
     setLineWindow({ start: 0, end: Math.min(tokenLines.length, 160) })
     const container = codeRef.current
     if (container) container.scrollTop = 0
-  }, [activeTab && activeTab.path, tokenLines.length])
+    // Capture the viewport height once the pane is laid out, so find markers
+    // can render before the first scroll event.
+    const timer = setTimeout(updateLineWindow, 0)
+    return () => clearTimeout(timer)
+  }, [activeTab && activeTab.path, tokenLines.length, updateLineWindow])
 
   React.useEffect(() => {
     if (!activeTab || !activeTab.path) return
@@ -3098,8 +3333,24 @@ function Page(props) {
 
   const findHits = React.useMemo(() => {
     if (!find.open || !find.query || !activeTab || !activeTab.lines) return []
-    const needle = find.caseSensitive ? find.query : find.query.toLowerCase()
     const hits = []
+    const WORD = /[A-Za-z0-9_$]/
+    if (find.regex) {
+      let re = null
+      try { re = new RegExp(find.query, find.caseSensitive ? 'g' : 'gi') } catch { return [] }
+      for (let i = 0; i < activeTab.lines.length && hits.length < 5000; i += 1) {
+        re.lastIndex = 0
+        let match
+        while (hits.length < 5000) {
+          match = re.exec(activeTab.lines[i])
+          if (!match) break
+          if (match[0] === '') { re.lastIndex += 1; continue }
+          hits.push({ line: i + 1, col: match.index + 1, length: match[0].length })
+        }
+      }
+      return hits
+    }
+    const needle = find.caseSensitive ? find.query : find.query.toLowerCase()
     for (let i = 0; i < activeTab.lines.length && hits.length < 5000; i += 1) {
       const line = activeTab.lines[i]
       const hay = find.caseSensitive ? line : line.toLowerCase()
@@ -3107,19 +3358,21 @@ function Page(props) {
       while (hits.length < 5000) {
         const at = hay.indexOf(needle, from)
         if (at < 0) break
-        hits.push({ line: i + 1, col: at + 1 })
+        const whole = !find.wholeWord
+          || (!WORD.test(line[at - 1] || '') && !WORD.test(line[at + needle.length] || ''))
+        if (whole) hits.push({ line: i + 1, col: at + 1, length: needle.length })
         from = at + Math.max(1, needle.length)
       }
     }
     return hits
-  }, [find.open, find.query, find.caseSensitive, activeTab && activeTab.lines])
+  }, [find.open, find.query, find.caseSensitive, find.wholeWord, find.regex, activeTab && activeTab.lines])
 
   const findRanges = React.useMemo(() => {
     const map = new Map()
     if (!find.open || !find.query) return map
     for (const hit of findHits) {
       const list = map.get(hit.line) || []
-      list.push({ start: hit.col, end: hit.col + find.query.length })
+      list.push({ start: hit.col, end: hit.col + (hit.length || find.query.length) })
       map.set(hit.line, list)
     }
     return map
@@ -3134,6 +3387,16 @@ function Page(props) {
 
   const openFind = React.useCallback(() => setFind(current => ({ ...current, open: true })), [])
   const closeFind = React.useCallback(() => setFind(current => ({ ...current, open: false, index: 0 })), [])
+  // A project-search result opens the file *and* highlights every occurrence,
+  // then positions the cursor on the clicked hit.
+  const findFocusLine = React.useRef(0)
+  React.useEffect(() => {
+    if (!find.open || !findHits.length || !findFocusLine.current) return
+    const line = findFocusLine.current
+    const index = findHits.findIndex(hit => hit.line === line)
+    findFocusLine.current = 0
+    if (index >= 0 && index !== find.index) setFind(current => ({ ...current, index }))
+  }, [findHits, find.open, find.index])
 
   React.useEffect(() => {
     if (!root || !active || !String(active).toLowerCase().startsWith(String(root.path).toLowerCase())) return
@@ -3197,14 +3460,22 @@ function Page(props) {
     const timer = setTimeout(async () => {
       setProjectSearch(current => ({ ...current, loading: true, error: '' }))
       try {
-        const result = await api('/search', { query: term, limit: 300 })
-        if (!cancelled) setProjectSearch(current => ({ ...current, loading: false, groups: result.groups || [], truncated: result.truncated === true }))
+        const result = await api('/search', {
+          query: term,
+          limit: 300,
+          caseSensitive: projectSearch.caseSensitive === true,
+          wholeWord: projectSearch.wholeWord === true,
+          regex: projectSearch.regex === true,
+          glob: projectSearch.glob || '',
+          scope: projectSearch.scope || '',
+        })
+        if (!cancelled) setProjectSearch(current => ({ ...current, loading: false, groups: result.groups || [], truncated: result.truncated === true, indexed: result.indexed === true }))
       } catch (failure) {
         if (!cancelled) setProjectSearch(current => ({ ...current, loading: false, error: String(failure.message || failure) }))
       }
     }, 350)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [projectSearch.open, projectSearch.query])
+  }, [projectSearch.open, projectSearch.query, projectSearch.caseSensitive, projectSearch.wholeWord, projectSearch.regex, projectSearch.glob, projectSearch.scope])
 
   const crumbs = React.useMemo(() => {
     if (!activeTab || !activeTab.outline) return []
@@ -3237,10 +3508,20 @@ function Page(props) {
     tipTimer.current = setTimeout(async () => {
       if (seq !== tipSeq.current || !activeTab) return
       try {
-        const info = await api('/hover', { path: activeTab.path, line, column: col, engine })
+        // Hover is always answered from the index: in precise mode an engine
+        // request per mouse move would queue ahead of the click and make it
+        // feel slow. The precise engine is warmed for the click instead.
+        const info = await api('/hover', { path: activeTab.path, line, column: col, engine: 'index' })
         if (seq !== tipSeq.current) return
         if (!info.signature && !info.doc) return
         setTip({ x, y, signature: info.signature || '', doc: info.doc || '', kind: info.kind || '' })
+        if (engine === 'javac') {
+          const key = activeTab.path + ':' + line + ':' + col
+          if (prefetchRef.current.key !== key) {
+            prefetchRef.current = { key, at: Date.now() }
+            void api('/define', { path: activeTab.path, line, column: col, engine: 'javac' }).catch(() => {})
+          }
+        }
       } catch {
         // Hover is best effort.
       }
@@ -3487,6 +3768,11 @@ function Page(props) {
     if (currentTab && currentTab.external) return
     hoverRef.current = { line, col }
     setCursor({ line, col })
+    if (event.altKey) {
+      event.preventDefault()
+      void peekFrom(line, col)
+      return
+    }
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault()
       void jumpFrom(line, col)
@@ -3646,8 +3932,8 @@ function Page(props) {
   }, [])
 
 
-  const windowStart = Math.max(0, Math.min(lineWindow.start, tokenLines.length))
-  const windowEnd = Math.max(windowStart, Math.min(lineWindow.end, tokenLines.length))
+  const windowStart = Math.max(0, Math.min(lineWindow.start, visibleIndex.length))
+  const windowEnd = Math.max(windowStart, Math.min(lineWindow.end, visibleIndex.length))
   const codePane = activeTab
     ? (activeTab.error || activeTab.binary || activeTab.imageUrl
         ? (activeTab.imageUrl
@@ -3673,29 +3959,49 @@ function Page(props) {
                   h('button', { key: 'prev', className: 'cv-find-btn', title: t('findPrev'), onClick: () => stepHit(-1) }, '↑'),
                   h('button', { key: 'next', className: 'cv-find-btn', title: t('findNext'), onClick: () => stepHit(1) }, '↓'),
                   h('button', { key: 'case', className: 'cv-find-btn' + (find.caseSensitive ? ' is-on' : ''), title: t('caseSensitive'), onClick: () => setFind(current => ({ ...current, caseSensitive: !current.caseSensitive, index: 0 })) }, 'Aa'),
+                  h('button', { key: 'word', className: 'cv-find-btn' + (find.wholeWord ? ' is-on' : ''), title: t('findWholeWord'), onClick: () => setFind(current => ({ ...current, wholeWord: !current.wholeWord, index: 0 })) }, '词'),
+                  h('button', { key: 'regex', className: 'cv-find-btn' + (find.regex ? ' is-on' : ''), title: t('findRegex'), onClick: () => setFind(current => ({ ...current, regex: !current.regex, index: 0 })) }, '.*'),
                   h('button', { key: 'close', className: 'cv-find-btn', title: t('close'), onClick: closeFind }, '×'),
                 ]) : null,
-                h('div', { key: 'code', className: 'cv-code-wrap', ref: codeRef, onScroll: updateLineWindow, onContextMenu: event => openFileMenu(event, activeTab.path) },
-                  h('div', { className: 'cv-code' }, [
-                    windowStart > 0 ? h('div', { key: 'pad-top', style: { height: windowStart * 20 + 'px' } }) : null,
-                    tokenLines.slice(windowStart, windowEnd).map((tokens, offset) => {
-                      const index = windowStart + offset
-                      return h(CodeLine, {
-                        key: index,
-                        tokens,
-                        lineNumber: index + 1,
-                        current: cursor.line === index + 1,
-                        flash: flashLine === index + 1,
-        bookmarked: bookmarkSet.has(index + 1),
-                        hits: findRanges.get(index + 1),
-                        activeCol: currentHit && currentHit.line === index + 1 ? currentHit.col : 0,
-                        onTokenClick: handleTokenClick,
-                        onTokenHover: showTip,
+                h('div', { key: 'code', className: 'cv-code-area' }, [
+                  h('div', { key: 'scroll', className: 'cv-code-wrap', ref: codeRef, onScroll: updateLineWindow, onContextMenu: event => openFileMenu(event, activeTab.path) },
+                    h('div', { className: 'cv-code' }, [
+                      windowStart > 0 ? h('div', { key: 'pad-top', style: { height: windowStart * 20 + 'px' } }) : null,
+                      visibleIndex.slice(windowStart, windowEnd).map((lineIndex, offset) => {
+                        const index = lineIndex
+                        const tokens = tokenLines[index] || []
+                        return h(CodeLine, {
+                          key: index,
+                          tokens,
+                          lineNumber: index + 1,
+                          current: cursor.line === index + 1,
+                          flash: flashLine === index + 1,
+                          bookmarked: bookmarkSet.has(index + 1),
+                          hits: findRanges.get(index + 1),
+                          activeCol: currentHit && currentHit.line === index + 1 ? currentHit.col : 0,
+                          foldable: foldRanges.has(index + 1),
+                          collapsed: folded.has(index + 1),
+                          onToggleFold: () => toggleFold(index + 1),
+                          onTokenClick: handleTokenClick,
+                          onTokenHover: showTip,
+                        })
+                      }),
+                      windowEnd < visibleIndex.length ? h('div', { key: 'pad-bottom', style: { height: (visibleIndex.length - windowEnd) * 20 + 'px' } }) : null,
+                    ])
+                  ),
+                  // Match markers live outside the scroll container so a long line
+                  // (horizontal scroll) does not push them off screen.
+                  findHits.length > 0 && scrollState.height > 0 ? h('div', { key: 'marks', className: 'cv-find-marks' },
+                    findHits.slice(0, 800).map((hit, index) => {
+                      const top = 10 + (hit.line - 1) * 20 - scrollState.top
+                      if (top < 0 || top > scrollState.height - 3) return null
+                      return h('div', {
+                        key: 'm' + index,
+                        className: 'cv-find-mark' + (currentHit && currentHit.line === hit.line ? ' is-current' : ''),
+                        style: { top: top + 'px' },
                       })
-                    }),
-                    windowEnd < tokenLines.length ? h('div', { key: 'pad-bottom', style: { height: (tokenLines.length - windowEnd) * 20 + 'px' } }) : null,
-                  ])
-                )
+                    })) : null,
+                ])
               ])))
     : h(EmptyPane, { t })
 
@@ -3929,11 +4235,34 @@ function Page(props) {
       key: 'psearch',
       state: projectSearch,
       onQuery: value => setProjectSearch(current => ({ ...current, query: value })),
+      onOptions: patch => setProjectSearch(current => ({ ...current, ...patch })),
+      history: searchHistory,
       onClose: () => setProjectSearch(current => ({ ...current, open: false })),
       onOpen: (path, line) => {
+        const term = projectSearch.query.trim()
+        rememberSearch(term)
+        if (term) {
+          findFocusLine.current = line
+          setFind(current => ({
+            ...current,
+            open: true,
+            query: term,
+            caseSensitive: projectSearch.caseSensitive === true,
+            wholeWord: projectSearch.wholeWord === true,
+            regex: projectSearch.regex === true,
+            index: 0,
+          }))
+        }
         setProjectSearch(current => ({ ...current, open: false }))
         openLocation({ path, line }, true)
       },
+    }) : null,
+    peek ? h(PeekModal, {
+      key: 'peek',
+      state: peek,
+      t,
+      onClose: () => setPeek(null),
+      onOpen: target => { setPeek(null); openLocation(target) },
     }) : null,
     candidates ? h('div', { key: 'cand', className: 'cv-mask', onMouseDown: event => { if (event.target === event.currentTarget) setCandidates(null) } },
       h('div', { className: 'cv-modal' }, [

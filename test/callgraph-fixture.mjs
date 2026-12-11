@@ -221,6 +221,26 @@ if (byId && byIdAndCode && findOne && findTwo) {
   check('arity-2 impact should not include byId, got ' + JSON.stringify(callersTwo), !callersTwo.includes('byId'))
 }
 
+// Content search uses the 16-line chunk index; options filter the candidate
+// lines without falling back to the full scan.
+const contentHit = await query.searchContent({ query: 'PaymentImpl' })
+check('content search should find a class name in Java sources, got ' + JSON.stringify(contentHit.groups.map(g => g.name)), contentHit.groups.some(group => group.path.endsWith('PaymentImpl.java')))
+check('content search should use the chunk index, got ' + JSON.stringify(contentHit), contentHit.indexed === true)
+const xmlHit = await query.searchContent({ query: 'order_item' })
+check('content search should cover mapper XML, got ' + JSON.stringify(xmlHit.groups.map(g => g.name)), xmlHit.groups.some(group => group.path.endsWith('OrderMapper.xml')))
+const globHit = await query.searchContent({ query: 'pay', glob: '*Payment.java' })
+check('glob should restrict content search to matching files, got ' + JSON.stringify(globHit.groups.map(g => g.name)), globHit.groups.length > 0 && globHit.groups.every(group => group.path.endsWith('Payment.java')))
+const wholeHit = await query.searchContent({ query: 'pay', wholeWord: true })
+check('whole-word search should still find the method, got ' + JSON.stringify(wholeHit.groups.length), wholeHit.groups.length > 0)
+const regexHit = await query.searchContent({ query: 'pay\\w+', regex: true })
+check('regex search should scan and match, got ' + JSON.stringify(regexHit.groups.length), regexHit.groups.length > 0 && regexHit.indexed === false)
+const configHit = await query.searchContent({ query: 'jdbc:mysql' })
+check('content search should cover config files, got ' + JSON.stringify(configHit.groups.map(g => g.name)), configHit.groups.some(group => group.path.endsWith('application.yml')))
+const markdownHit = await query.searchContent({ query: 'ContentSearchMarker' })
+check('content search should cover Markdown, got ' + JSON.stringify(markdownHit.groups.map(g => g.name)), markdownHit.groups.some(group => group.path.endsWith('README.md')))
+const scopedHit = await query.searchContent({ query: 'Payment', scope: 'service' })
+check('scope should restrict content search, got ' + JSON.stringify(scopedHit.groups.map(g => g.name)), scopedHit.groups.length > 0 && scopedHit.groups.every(group => group.path.toLowerCase().includes('service')))
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

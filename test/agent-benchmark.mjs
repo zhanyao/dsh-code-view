@@ -155,6 +155,16 @@ async function main() {
     report.push({ task: 'context ' + largeMethod.name, mode: 'read whole file', calls: 1, ms: Date.now() - started, chars: text.length, tokens: Math.ceil(text.length / 4) })
   }
 
+  // 5. plain-text search (the grep replacement): the chunk index should answer
+  // a common identifier without scanning every file.
+  {
+    const term = 'selectById'
+    const toolSearch = await call('code_search', { query: term, kind: 'text', limit: 200 })
+    add('text search ' + term, 'tools', toolSearch, 1)
+    const { lines, ms } = await grepBaseline(term, 200)
+    report.push({ task: 'text search ' + term, mode: 'grep', calls: 1, ms, chars: lines.join('\n').length, tokens: Math.ceil(lines.join('\n').length / 4) })
+  }
+
   console.log('task'.padEnd(34), 'mode'.padEnd(16), 'calls', 'ms'.padStart(6), 'tokens'.padStart(8))
   for (const row of report) console.log(String(row.task).padEnd(34), String(row.mode).padEnd(16), String(row.calls).padStart(5), String(row.ms).padStart(6), String(row.tokens).padStart(8))
   for (const task of [...new Set(report.map(row => row.task))]) {

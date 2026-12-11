@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '12'
+const SCHEMA_VERSION = '23'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -148,6 +148,16 @@ CREATE TABLE IF NOT EXISTS docs (
   tokens TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_docs_file ON docs(file_id);
+-- Content search index: source text is sliced into 16-line chunks (one line of
+-- overlap) so a query can jump to candidate chunks instead of scanning every
+-- file. content_fts holds the text (rowid = content_chunks.id).
+CREATE TABLE IF NOT EXISTS content_chunks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  kind TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_content_chunks_path ON content_chunks(path);
 -- Per-file identifiers live in an FTS5 table (rowid = files.id): the reference
 -- search asks which files can even contain a name instead of scanning every
 -- Java file.
@@ -228,6 +238,9 @@ export function openStore(indexDir, roots) {
   try {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS terms_fts USING fts5(terms, tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: references fall back to the full scan */ }
+  try {
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(text, tokenize='unicode61')")
+  } catch { /* FTS5 not compiled in: content search falls back to the full scan */ }
 
   const version = getMeta('schemaVersion')
   if (version !== SCHEMA_VERSION) {
@@ -254,7 +267,7 @@ export function openStore(indexDir, roots) {
   }
 
   /**
-   * Re-point the stored absolute paths when the project moved 閳?the case that
+   * Re-point the stored absolute paths when the project moved 闂?the case that
    * makes a CI-built index reusable: it was written under the CI workspace path
    * and is opened under the developer's checkout path. Only the prefix changes;
    * `rel`, ids and every join stay valid.
@@ -350,11 +363,17 @@ export function openStore(indexDir, roots) {
     insertMapper: db.prepare('INSERT INTO mappers (path, namespace, line, col) VALUES (?, ?, ?, ?)'),
     insertStatement: db.prepare('INSERT INTO mapper_statements (path, namespace, name, kind, line, col) VALUES (?, ?, ?, ?, ?, ?)'),
     deleteXmlFile: db.prepare('DELETE FROM xml_files WHERE id = ?'),
+    filePathById: db.prepare('SELECT path FROM files WHERE id = ? LIMIT 1'),
+    contentChunkIds: db.prepare('SELECT id FROM content_chunks WHERE path = ?'),
+    deleteContentChunks: db.prepare('DELETE FROM content_chunks WHERE path = ?'),
+    insertContentChunk: db.prepare('INSERT INTO content_chunks (path, start_line, kind) VALUES (?, ?, ?) RETURNING id'),
   }
   // FTS5 is optional at build time: without it references fall back to a scan.
   try {
     statements.deleteTermsByFile = db.prepare('DELETE FROM terms_fts WHERE rowid = ?')
     statements.insertTerms = db.prepare('INSERT INTO terms_fts(rowid, terms) VALUES (?, ?)')
+    statements.deleteContentFts = db.prepare('DELETE FROM content_fts WHERE rowid = ?')
+    statements.insertContentFts = db.prepare('INSERT INTO content_fts(rowid, text) VALUES (?, ?)')
   } catch { /* no FTS5 */ }
 
   function getMeta(key) {
@@ -425,8 +444,83 @@ export function openStore(indexDir, roots) {
     }
   }
 
+  const CONTENT_CHUNK_LINES = 48
+
+  /**
+   * 48-line slices with one line of overlap. The FTS row stores the *distinct*
+   * tokens of the chunk (identifiers/words), not the raw text: the index is only
+   * a candidate filter, exact matching still happens on the file text. Indexing
+   * raw lines would push a full re-parse from ~14 s to ~70 s on 8k files.
+   *
+   * Tokens shorter than the segment threshold are indexed whole; longer ones also
+   * contribute their camel/snake segments (`CustomerDeptPaymentRecordReq` ->
+   * `Payment`). The threshold is tunable with DSH_CODE_VIEW_SEGMENT_MIN for size
+   * experiments; lower means better mid-name recall and a bigger index.
+   */
+  function chunkText(text) {
+    const lines = String(text || '').split(/\r\n|\r|\n/)
+    const segmentMin = Math.max(0, Number(process.env.DSH_CODE_VIEW_SEGMENT_MIN || 16) || 16)
+    const chunks = []
+    for (let start = 0; start < lines.length; start += CONTENT_CHUNK_LINES) {
+      const body = lines.slice(start, start + CONTENT_CHUNK_LINES + 1).join('\n')
+      const tokens = new Set(body.match(/[A-Za-z0-9_$]{2,}|[\u3400-\u9fff]{2,}/g) || [])
+      for (const token of [...tokens]) {
+        if (token.length < segmentMin) continue
+        const parts = token.split(/(?=[A-Z][a-z])|[._$]+/).filter(part => part.length >= 4)
+        for (const part of parts) if (part !== token) tokens.add(part)
+      }
+      if (tokens.size === 0) continue
+      chunks.push({ startLine: start + 1, text: [...tokens].join(' ') })
+    }
+    return chunks
+  }
+
+  function clearContent(path) {
+    for (const row of statements.contentChunkIds.all(path)) {
+      if (statements.deleteContentFts) statements.deleteContentFts.run(row.id)
+    }
+    statements.deleteContentChunks.run(path)
+  }
+
+  // Chunk ids are allocated by us (not AUTOINCREMENT) so a batch can be inserted
+  // with one statement: a full rebuild writes ~100k chunks and the per-row
+  // statement overhead was the difference between a 22 s and a 14 s build.
+  let contentSeq = 0
+  try { contentSeq = Number(db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM content_chunks').get().n) } catch { /* optional */ }
+  const contentStatements = new Map()
+  const contentStatement = sql => {
+    let statement = contentStatements.get(sql)
+    if (!statement) { statement = db.prepare(sql); contentStatements.set(sql, statement) }
+    return statement
+  }
+
+  /** (Re)index one file's text for content search. */
+  function writeContent(path, kind, text) {
+    clearContent(path)
+    if (!statements.insertContentFts) return
+    const chunks = chunkText(text)
+    const BATCH = 80
+    for (let offset = 0; offset < chunks.length; offset += BATCH) {
+      const batch = chunks.slice(offset, offset + BATCH)
+      const ids = []
+      const chunkParams = []
+      const ftsParams = []
+      for (const chunk of batch) {
+        const id = contentSeq += 1
+        ids.push(id)
+        chunkParams.push(id, path, chunk.startLine, kind)
+        ftsParams.push(id, chunk.text)
+      }
+      const placeholder = '(?, ?, ?, ?)'
+      contentStatement('INSERT INTO content_chunks (id, path, start_line, kind) VALUES ' + batch.map(() => placeholder).join(','))
+        .run(...chunkParams)
+      contentStatement('INSERT INTO content_fts (rowid, text) VALUES ' + batch.map(() => '(?, ?)').join(','))
+        .run(...ftsParams)
+    }
+  }
+
   /** Insert one parsed file; members are keyed by their owner fqn. */
-  function writeFile(filePath, rel, size, mtime, parsed, inTransaction = false, existed = false) {
+  function writeFile(filePath, rel, size, mtime, parsed, inTransaction = false, existed = false, text = '') {
     const write = () => {
       const inserted = statements.upsertFile.get(filePath, rel, size, mtime, parsed.package || '', null)
       const fileId = Number(inserted.id)
@@ -529,12 +623,15 @@ export function openStore(indexDir, roots) {
           statements.insertAnnotation.run(fileId, member.owner, member.name, member.kind, annotation, member.line || 1)
         }
       }
+      if (text) writeContent(filePath, 'java', text)
     }
     if (inTransaction) write()
     else transaction(write)
   }
 
   function removeFile(fileId) {
+    const row = statements.filePathById.get(fileId)
+    if (row && row.path) clearContent(row.path)
     statements.deleteMembersByFile.run(fileId)
     statements.deleteTypesByFile.run(fileId)
     statements.deleteCallsByFile.run(fileId)
@@ -558,7 +655,7 @@ export function openStore(indexDir, roots) {
 
 
   /** Insert one mapper XML; the namespace and every statement id are replaced. */
-  function writeXmlFile(path, size, mtime, parsed) {
+  function writeXmlFile(path, size, mtime, parsed, text = '') {
     transaction(() => {
       const row = statements.upsertXmlFile.get(path, size, mtime)
       const fileId = Number(row.id)
@@ -575,6 +672,7 @@ export function openStore(indexDir, roots) {
           statements.insertTableRef.run(table, path, parsed.namespace || '', statement.id, statement.kind, statement.line, statement.col)
         }
       }
+      if (text) writeContent(path, 'xml', text)
       return fileId
     })
   }
@@ -621,6 +719,21 @@ export function openStore(indexDir, roots) {
     rebuildTermIndex,
     writeXmlFile,
     removeXmlFile,
+    writeContentFile: (path, kind, text) => writeContent(path, kind, text),
+    /**
+     * Compact the index after a full rebuild: FTS5 keeps merged b-tree segments
+     * and in-place rebuilds leave pages behind, so ~67 MB on a large project is
+     * only recovered by `optimize` + `VACUUM` (213.9 MB -> 158.8 MB measured).
+     */
+    reclaim() {
+      try {
+        const pages = Number(db.prepare('PRAGMA page_count').get()?.page_count || 0)
+        if (pages === 0) return false
+        try { db.exec("INSERT INTO content_fts(content_fts) VALUES('optimize')") } catch { /* no FTS5 */ }
+        db.exec('VACUUM')
+        return true
+      } catch { return false }
+    },
     statements,
     stats() {
       return {
@@ -665,5 +778,10 @@ export function openStore(indexDir, roots) {
     },
   }
 }
+
+
+
+
+
 
 
