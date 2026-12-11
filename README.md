@@ -5,6 +5,8 @@
 
 [中文](#chinese) | [English](#english)
 
+更新记录 / Changelog: [CHANGELOG.md](https://github.com/zhanyao/dsh-code-view/blob/main/CHANGELOG.md)
+
 <a id="chinese"></a>
 ## 中文
 

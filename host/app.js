@@ -551,7 +551,17 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!guard(req, res, 'GET')) return
     try {
       const build = await readBuild(dir)
-      sendJson(res, 200, { ok: true, build, hostVersion: HOST_VERSION, generation: version })
+      let pkg = null
+      try { pkg = JSON.parse(await fs.readFile(join(dir, 'package.json'), 'utf8')) } catch { /* optional */ }
+      sendJson(res, 200, {
+        ok: true,
+        build,
+        hostVersion: HOST_VERSION,
+        generation: version,
+        name: pkg?.name || 'dsh-code-view',
+        version: pkg?.version || '',
+        repository: pkg?.repository?.url || '',
+      })
     } catch (error) {
       sendError(res, 500, 'internal', String(error?.message ?? error))
     }
