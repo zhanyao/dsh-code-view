@@ -225,6 +225,10 @@ export function createReport({ file, log = () => {} }) {
         SELECT COUNT(*) AS calls, COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0) AS errors,
                COALESCE(SUM(ms), 0) AS ms, COALESCE(SUM(output_tokens), 0) AS output_tokens,
                COALESCE(SUM(baseline_tokens), 0) AS baseline_tokens, COALESCE(SUM(saved_tokens), 0) AS saved_tokens,
+               COALESCE(SUM(CASE WHEN substr(tool, 1, 5) = 'code_' THEN 1 ELSE 0 END), 0) AS code_calls,
+               COALESCE(SUM(CASE WHEN substr(tool, 1, 5) = 'code_' THEN output_tokens ELSE 0 END), 0) AS code_output_tokens,
+               COALESCE(SUM(CASE WHEN substr(tool, 1, 5) = 'code_' THEN saved_tokens ELSE 0 END), 0) AS code_saved_tokens,
+               COALESCE(SUM(CASE WHEN ms > 0 THEN 1 ELSE 0 END), 0) AS timed_calls,
                COUNT(DISTINCT session_id) AS sessions
         FROM calls WHERE ${where}
       `).get(...params)
@@ -245,20 +249,28 @@ export function createReport({ file, log = () => {} }) {
         FROM calls WHERE ${where} ORDER BY at DESC LIMIT ?
       `).all(...params, Math.max(1, Math.min(200, Number(recentLimit) || 50)))
       const totalCalls = Number(summary?.calls || 0)
+      const codeCalls = Number(summary?.code_calls || 0)
+      const codeOutput = Number(summary?.code_output_tokens || 0)
       const saved = Number(summary?.saved_tokens || 0)
       const output = Number(summary?.output_tokens || 0)
+      const timedCalls = Number(summary?.timed_calls || 0)
       return {
         ok: true,
         summary: {
           calls: totalCalls,
+          codeCalls,
+          nativeCalls: Math.max(0, totalCalls - codeCalls),
+          codeShare: totalCalls > 0 ? codeCalls / totalCalls : 0,
           errors: Number(summary?.errors || 0),
           successRate: totalCalls > 0 ? (totalCalls - Number(summary?.errors || 0)) / totalCalls : 0,
           totalMs: Number(summary?.ms || 0),
-          avgMs: totalCalls > 0 ? Number(summary?.ms || 0) / totalCalls : 0,
+          timedCalls,
+          avgMs: timedCalls > 0 ? Number(summary?.ms || 0) / timedCalls : 0,
           outputTokens: output,
+          codeOutputTokens: codeOutput,
           baselineTokens: Number(summary?.baseline_tokens || 0),
           savedTokens: saved,
-          savedRatio: saved + output > 0 ? saved / (saved + output) : 0,
+          savedRatio: saved + codeOutput > 0 ? saved / (saved + codeOutput) : 0,
           sessions: Number(summary?.sessions || 0),
           activeDays: Array.isArray(daily) ? daily.length : 0,
         },
@@ -293,7 +305,7 @@ export function createReport({ file, log = () => {} }) {
         methodology: {
           tokenEstimator: 'ceil(ascii_chars / 4 + non_ascii_chars / 1.5)',
           fileBaseline: 'ceil(file_bytes / 4), capped at 20 files / 400k tokens per file',
-          note: 'Only agent code_* calls are counted; native read/grep/pwsh calls and page-run panels are excluded. Token savings are estimates of avoided reads, not billing data.',
+          note: 'All agent tool calls are counted; token savings are estimated only for code_* calls (native tools have no baseline). Not billing data; page-run panels are excluded.',
         },
       }
     } catch (error) {

@@ -695,7 +695,7 @@ const STYLES = `
 .cv-report-message { padding:6px 14px; font-size:11px; color:var(--cv-muted); }
 .cv-report-body { overflow:auto; padding:0 14px 14px; }
 .cv-report-empty { padding:24px 14px; color:var(--cv-muted); font-size:12px; text-align:center; }
-.cv-report-kpis { display:grid; grid-template-columns:repeat(6,minmax(90px,1fr)); gap:8px; margin:12px 0 6px; }
+.cv-report-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(96px,1fr)); gap:8px; margin:12px 0 6px; }
 .cv-report-kpi { background:var(--cv-panel-2); border:1px solid var(--cv-border-soft); border-radius:7px; padding:8px 10px; display:flex; flex-direction:column; gap:2px; }
 .cv-report-kpi-value { font-size:17px; font-weight:600; }
 .cv-report-kpi-label { font-size:10px; color:var(--cv-faint); text-transform:uppercase; letter-spacing:.3px; }
@@ -4914,7 +4914,8 @@ function ReportModal({ rootPath, t, onClose }) {
   const barStep = daily.length > 0 ? chartWidth / daily.length : chartWidth
   const maxCalls = Math.max(1, ...tools.map(row => Number(row.calls) || 0))
   const kpis = [
-    ['code_* 调用', formatNumber(summary.calls)],
+    ['Agent 调用', formatNumber(summary.calls)],
+    ['code_* 占比', ((Number(summary.codeShare) || 0) * 100).toFixed(1) + '%'],
     ['成功率', ((Number(summary.successRate) || 0) * 100).toFixed(1) + '%'],
     ['平均耗时', Math.round(Number(summary.avgMs) || 0) + ' ms'],
     ['输出 tokens', formatNumber(summary.outputTokens)],
@@ -4933,7 +4934,7 @@ function ReportModal({ rootPath, t, onClose }) {
               h('span', { key: 'l', className: 'cv-report-kpi-label' }, label),
             ]))),
             h('div', { key: 'meta', className: 'cv-report-meta' },
-              (summary.sessions || 0) + ' 个会话 · ' + (summary.activeDays || 0) + ' 个活跃日 · ' + (summary.totalMs ? Math.round(summary.totalMs / 1000) + ' 秒工具耗时' : '暂无耗时')),
+              (summary.sessions || 0) + ' 个会话 · ' + (summary.activeDays || 0) + ' 个活跃日 · code_* ' + formatNumber(summary.codeCalls) + ' / 原生 ' + formatNumber(summary.nativeCalls)),
             h('div', { key: 'charts', className: 'cv-report-columns' }, [
               h('div', { key: 'chart', className: 'cv-report-card' }, [
                 h('div', { key: 't', className: 'cv-report-section-title' }, '每日估算节省 tokens'),
@@ -4993,7 +4994,7 @@ function ReportModal({ rootPath, t, onClose }) {
                   ]),
             ]),
             h('div', { key: 'method', className: 'cv-report-method' },
-              '估算口径：只统计 Agent 的 code_* 调用，不含 pwsh/read/grep 等原生工具；输出 token = ASCII/4 + 非 ASCII/1.5；基线 = 相关文件字节/4（最多 20 个文件）。节省量是“避免读取”的估算，不是账单数据。'),
+              '估算口径：统计全部 Agent 工具调用（含 pwsh/read/grep 等原生工具）；节省只对 code_* 估算（原生工具无基线）。输出 token = ASCII/4 + 非 ASCII/1.5；基线 = 相关文件字节/4（最多 20 个文件）。节省量是“避免读取”的估算，不是账单数据。'),
           ])
   return h('div', { className: 'cv-mask', role: 'dialog', 'aria-modal': 'true', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
     h('div', { className: 'cv-modal cv-report' }, [

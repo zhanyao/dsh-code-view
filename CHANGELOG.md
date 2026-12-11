@@ -8,8 +8,8 @@ tag (`.github/workflows/publish.yml`).
 
 ### Report
 
-- Header chart button opens an **Agent report** popup: calls, success rate, duration, output tokens, estimated saved tokens, tool breakdown, project profile, recent calls, 7/30/90/all ranges, CSV export and clear.
-- Records only agent `code_*` calls in `$DSH_HOME/code-view/report.db` (180-day retention); page-run panels are excluded. Savings are estimates of avoided file reads, not billing data.
+- Header chart button opens an **Agent report** popup: all agent tool calls (`pwsh`/`read`/`grep` included), success rate, duration, output tokens, `code_*` share, tool breakdown, project profile, recent calls, 7/30/90/all ranges, CSV export and clear.
+- Token savings are estimated only for `code_*` calls; records live in `$DSH_HOME/code-view/report.db` (180-day retention), page-run panels are excluded.
 
 ## 1.6.0 - 2026-12-11
 

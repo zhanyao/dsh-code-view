@@ -49,9 +49,22 @@ report.record({
   sessionId: 'session-2',
   source: 'agent',
 })
+report.record({
+  name: 'pwsh',
+  args: { command: 'Get-ChildItem' },
+  value: null,
+  text: 'native tool output',
+  ms: 0,
+  ok: true,
+  root: dir,
+  sessionId: 'session-1',
+  source: 'agent',
+})
 
 const result = report.query({ days: 30, root: dir })
-if (result.summary.calls !== 3) throw new Error('expected 3 calls, got ' + result.summary.calls)
+if (result.summary.calls !== 4) throw new Error('expected 4 calls, got ' + result.summary.calls)
+if (result.summary.codeCalls !== 3) throw new Error('expected 3 code_* calls, got ' + result.summary.codeCalls)
+if (result.summary.nativeCalls !== 1) throw new Error('expected 1 native call, got ' + result.summary.nativeCalls)
 if (result.summary.sessions !== 2) throw new Error('expected 2 sessions, got ' + result.summary.sessions)
 if (!(result.summary.savedTokens > 0)) throw new Error('expected a positive estimate for code_read')
 if (!result.tools.some(row => row.tool === 'code_read')) throw new Error('code_read missing from tools')
@@ -60,9 +73,9 @@ if (result.recent.find(row => row.tool === 'code_verify').ok !== false) throw ne
 if (result.profile !== null) throw new Error('profile should stay null without one')
 
 const csv = report.exportCsv({ days: 30, root: dir })
-if (!csv.includes('code_read') || !csv.includes('code_verify')) throw new Error('csv export is missing calls')
+if (!csv.includes('code_read') || !csv.includes('code_verify') || !csv.includes('pwsh')) throw new Error('csv export is missing calls')
 const cleared = report.clear()
-if (cleared !== 3) throw new Error('expected 3 rows cleared, got ' + cleared)
+if (cleared !== 4) throw new Error('expected 4 rows cleared, got ' + cleared)
 if (report.query({ days: 30 }).summary.calls !== 0) throw new Error('query should be empty after clear')
 report.close()
 

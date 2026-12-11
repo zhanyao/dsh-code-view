@@ -46,15 +46,22 @@ export function installCodeViewNudge({ ctx, log }) {
       if (now - previous < COOLDOWN_MS) return decision
       lastAdvice.set(agent, now)
 
+      const note = shellDiscovery
+        ? 'Note: this shell result came from repository discovery/reading. For Java, mapper XML, application config, Markdown and SQL, prefer `code_search` (find text/symbols), then `code_outline` + `code_read` (read the relevant lines). Shell remains right for `mvn`, git, logs, binaries, non-indexed languages, or when `code_status` reports no root/index building.'
+        : 'Note: this result came from Java code. Prefer the indexed tools: `code_search` (find), `code_outline` + `code_read` (read a method), `code_context` (call chain), `code_nav` (references/implementations), and `code_status` once if you have not checked the index.'
+      // Attach the note to the tool result itself. A separate user message is
+      // easy for the model to treat as unrelated chatter; result content is the
+      // thing it just asked for.
+      const content = Array.isArray(decision.content)
+        ? decision.content
+        : (Array.isArray(result && result.content) ? result.content : [])
+      if (decision.kind === 'accept' && (!('value' in decision) || decision.value === undefined)) {
+        return { ...decision, content: [...content, { type: 'text', text: note }] }
+      }
       const context = {
         role: 'user',
         id: 'dsh-code-view-' + randomUUID(),
-        content: [{
-          type: 'text',
-          text: shellDiscovery
-            ? 'You just searched or read repository source with shell. For Java, mapper XML, application config, Markdown and SQL, prefer the indexed tools first: `code_search` (find text/symbols), `code_outline` + `code_read` (read a method), `code_context` (call chain), `code_nav` (references/implementations). Shell remains right for `mvn`, git, logs, binaries, non-indexed languages, or when `code_status` reports no root/index building. If the shell command already found the files, switch to `code_*` for the actual reading.'
-            : 'This result came from Java code. Prefer the indexed tools: `code_search` (find), `code_outline` + `code_read` (read a method), `code_context` (call chain), `code_nav` (references/implementations), and `code_status` once if you have not checked the index. Keep `read`/`grep` for non-Java files and exact line ranges.',
-        }],
+        content: [{ type: 'text', text: note }],
         source: { kind: 'dsh-code-view', form: 'notice', summary: SUMMARY },
       }
       return { ...decision, additionalContexts: [context, ...(decision.additionalContexts || [])] }

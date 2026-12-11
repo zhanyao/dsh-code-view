@@ -480,6 +480,71 @@ export async function createApp({ ctx, config, version, dir }) {
     const sessionId = entry?.exec?.agent?.session?.id || entry?.exec?.agent?.session?.header?.id || ''
     report.record({ ...entry, root: rootPath, sessionId, source: entry?.exec?.agent ? 'agent' : 'ui' })
   }
+  // Native tools (pwsh/read/grep/edit/...) are recorded too, so the report
+  // reflects the agent's real call volume. Only code_* calls carry a read
+  // baseline; native calls count toward calls/tokens but never toward savings.
+  const recordNativeTool = async (exec, next) => {
+    const started = Date.now()
+    const name = String(exec?.name || '')
+    const measurement = !exec?.agent || !name || name.startsWith('code_') ? null : { started }
+    try {
+      const result = await next()
+      if (measurement) {
+        try {
+          const content = result && Array.isArray(result.content) ? result.content : []
+          const text = content.map(block => (block && block.type === 'text' ? block.text || '' : '')).join('\n')
+          let rootPath = ''
+          try {
+            if (state.roots[0]) rootPath = resolve(state.roots[0])
+            else {
+              const cwd = exec?.agent?.session?.header?.cwd
+              if (typeof cwd === 'string' && cwd.trim() !== '') rootPath = resolve(cwd)
+            }
+          } catch { /* configured root fallback */ }
+          const sessionId = exec?.agent?.session?.id || exec?.agent?.session?.header?.id || ''
+          report.record({
+            name,
+            args: exec?.arguments || {},
+            value: null,
+            text,
+            ms: Math.max(0, Date.now() - started),
+            ok: !(result && (result.isError === true || result.error)),
+            root: rootPath,
+            sessionId,
+            source: 'agent',
+          })
+        } catch (error) {
+          log('native tool telemetry failed: %s', error?.message)
+        }
+      }
+      return result
+    } catch (error) {
+      if (measurement) {
+        try {
+          report.record({
+            name,
+            args: exec?.arguments || {},
+            value: null,
+            text: String(error && error.message || error),
+            ms: Math.max(0, Date.now() - started),
+            ok: false,
+            root: state.roots[0] ? resolve(state.roots[0]) : '',
+            sessionId: exec?.agent?.session?.id || exec?.agent?.session?.header?.id || '',
+            source: 'agent',
+          })
+        } catch { /* telemetry must not mask the tool error */ }
+      }
+      throw error
+    }
+  }
+  try {
+    if (ctx && typeof ctx.on === 'function') {
+      const dispose = ctx.on('tools/execute', recordNativeTool)
+      if (typeof dispose === 'function') disposers.push(dispose)
+    }
+  } catch (error) {
+    log('native tool telemetry registration failed: %s', error?.message)
+  }
   const rootSessions = new Map()
   const getSessionForRoot = async requested => {
     let key
