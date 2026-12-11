@@ -5,7 +5,7 @@
  * index session that serves the page. Every tool is read-only, root-scoped and
  * returns a compact, budgeted answer instead of whole files.
  */
-import { promises as fs } from 'node:fs'
+import { promises as fs, realpathSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gitDiff, gitStatus } from './git.js'
@@ -107,6 +107,14 @@ function withinRoot(root, input) {
   const absolute = isAbsolute(input) ? resolve(input) : resolve(join(root, input))
   const normalizedRoot = resolve(root)
   if (absolute !== normalizedRoot && !absolute.toLowerCase().startsWith(normalizedRoot.toLowerCase() + sep)) {
+    // Windows CI temp directories mix 8.3 short names and long names. Compare
+    // canonical paths, then re-spell the file into the root's registered form.
+    try {
+      const canonicalRoot = realpathSync.native(normalizedRoot)
+      const canonicalFile = realpathSync.native(absolute)
+      const rel = relative(canonicalRoot, canonicalFile)
+      if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return join(normalizedRoot, rel)
+    } catch { /* fall through to the error */ }
     fail('path is outside the project root', 'outside-root')
   }
   return absolute

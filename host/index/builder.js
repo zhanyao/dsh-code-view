@@ -402,9 +402,23 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     // A build owns the connection's transaction; let its next pass pick the file
     // up instead of opening a nested transaction.
     if (running) return { ok: false, reason: 'building' }
-    const normalized = resolve(filePath)
+    let normalized = resolve(filePath)
     const root = roots.map(item => resolve(item)).find(item => normalized === item || normalized.toLowerCase().startsWith(item.toLowerCase() + sep))
-    if (!root) return { ok: false, reason: 'outside-root' }
+    if (!root) {
+      // Windows CI temp directories mix 8.3 short names and long names; match
+      // canonical paths and re-spell the file into the registered root's form so
+      // the row keys agree with the build.
+      const canonical = async value => { try { return await fs.realpath(value) } catch { return resolve(value) } }
+      const canonicalFile = await canonical(normalized)
+      for (const candidate of roots.map(item => resolve(item))) {
+        const canonicalRoot = await canonical(candidate)
+        if (canonicalFile === canonicalRoot || canonicalFile.toLowerCase().startsWith(canonicalRoot.toLowerCase() + sep)) {
+          normalized = join(candidate, relative(canonicalRoot, canonicalFile))
+          return reindexFile(normalized)
+        }
+      }
+      return { ok: false, reason: 'outside-root' }
+    }
     let stat = null
     try { stat = await fs.stat(normalized) } catch { stat = null }
 

@@ -49,6 +49,12 @@ export async function gitStatus(root) {
   const repo = top.stdout.trim()
   if (top.code !== 0 || !repo) return { available: true, repo: null, files: [] }
 
+  const canonical = async value => { try { return await fs.realpath(value) } catch { return value } }
+  // Windows CI temp directories can be requested as 8.3 short names while git
+  // reports the long form. When they point at the same directory, keep the
+  // caller's spelling so paths stay inside the root the index was built with.
+  const basePath = (await canonical(repo)).toLowerCase() === (await canonical(root)).toLowerCase() ? root : repo
+
   const branchResult = await run(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
   const branch = branchResult.code === 0 ? branchResult.stdout.trim() : ''
 
@@ -70,7 +76,7 @@ export async function gitStatus(root) {
   const files = new Array(entries.length)
   let cursor = 0
   const enrich = async entry => {
-    const absolute = join(repo, entry.rel)
+    const absolute = join(basePath, entry.rel)
     const untracked = entry.code === '??'
     const deleted = entry.code.includes('D')
     let hunks = []
