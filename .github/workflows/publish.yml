@@ -4,10 +4,16 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish_npm:
+        description: Also publish this version to npmjs.com
+        type: boolean
+        default: true
 
 permissions:
   contents: read
   id-token: write
+  packages: write
 
 jobs:
   publish:
@@ -20,6 +26,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Check the tag matches package.json
+        if: github.event_name == 'push'
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME#v}"
@@ -41,5 +48,30 @@ jobs:
 
       # npm Trusted Publishing (OIDC): no NPM_TOKEN secret is needed. Configure
       # the trusted publisher for this repository in the package settings first.
-      - name: Publish to npm
+      - name: Publish to npmjs.com
+        if: github.event_name == 'push' || inputs.publish_npm
         run: npm publish --provenance --access public
+
+      # GitHub Packages is a separate registry. Its npm scope must match the
+      # repository owner, so the mirror is published as @zhanyao/dsh-code-view.
+      - name: Publish mirror to GitHub Packages
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          node - <<'NODE'
+          const fs = require('node:fs')
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
+          pkg.name = '@zhanyao/dsh-code-view'
+          fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n')
+          NODE
+          npm config set @zhanyao:registry https://npm.pkg.github.com
+          npm config set //npm.pkg.github.com/:_authToken "$NODE_AUTH_TOKEN"
+          if npm view "@zhanyao/dsh-code-view@$VERSION" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
+            echo "mirror @zhanyao/dsh-code-view@$VERSION already exists"
+          else
+            npm publish --registry=https://npm.pkg.github.com
+          fi
+          git checkout -- package.json
+          npm view "@zhanyao/dsh-code-view@$VERSION" version --registry=https://npm.pkg.github.com
