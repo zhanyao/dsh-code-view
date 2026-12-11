@@ -268,6 +268,20 @@ const thisRef = { line: thisRefLine, column: navLines[thisRefLine - 1].lastIndex
 const thisDef = await query.definition({ path: navFixture, line: thisRef.line, column: thisRef.column })
 check('this::run should resolve to the method, got ' + JSON.stringify(thisDef.locations), thisDef.confidence === 'method-ref' && thisDef.locations[0] && thisDef.locations[0].line === runLine)
 
+// Chained calls, `var` initializers and lambda parameters infer the receiver.
+const chainPath = join(root, 'src', 'com', 'example', 'ChainClient.java')
+const fooPath = join(root, 'src', 'com', 'example', 'Foo.java')
+const barLine = readFileSync(fooPath, 'utf8').split(/\r\n|\r|\n/).findIndex(line => line.includes('void bar()')) + 1
+const chainLines = readFileSync(chainPath, 'utf8').split(/\r\n|\r|\n/)
+const barAt = line => ({ line, column: chainLines[line - 1].lastIndexOf('bar') + 1 })
+const assertBar = (label, line) => query.definition({ path: chainPath, ...barAt(line) }).then(result => {
+  check(label + ', got ' + JSON.stringify(result.locations), result.locations && result.locations[0] && result.locations[0].line === barLine)
+})
+await assertBar('chained repo.find().bar() should resolve through the return type', 7)
+await assertBar('var found = repo.find() should infer Foo for found.bar()', 12)
+await assertBar('List<Foo>.forEach(item -> item.bar()) should infer Foo', 16)
+await assertBar('(Foo value) -> value.bar() should use the explicit lambda type', 20)
+
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
 

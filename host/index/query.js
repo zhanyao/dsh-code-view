@@ -386,34 +386,142 @@ export function createQuery({ store, log }) {
     const results = []
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const patterns = [
-      new RegExp(`\\b([A-Z][\\w$.<>\\[\\]]*)\\s+${escaped}\\b(?=\\s*[=;,)\\s])`, 'g'),
-      new RegExp(`\\b([A-Z][\\w$.<>\\[\\]]*)\\s+${escaped}\\b(?=\\s*:)`, 'g'),
+      new RegExp(`\\b([A-Za-z_$][\\w$.<>\\[\\]]*)\\s+${escaped}\\b(?=\\s*[=;,)\\s])`, 'g'),
+      new RegExp(`\\b([A-Za-z_$][\\w$.<>\\[\\]]*)\\s+${escaped}\\b(?=\\s*:)`, 'g'),
+      new RegExp(`\\bvar\\s+${escaped}\\b\\s*=`, 'g'),
     ]
+    const skip = new Set(['return', 'throw', 'new', 'else', 'case', 'yield', 'assert', 'if', 'for', 'while', 'switch', 'catch'])
     for (let i = 0; i < beforeLine && i < file.lines.length; i += 1) {
       const lineText = file.lines[i]
       for (const pattern of patterns) {
         pattern.lastIndex = 0
         const match = pattern.exec(lineText)
-        if (match) {
-          results.push({ type: match[1], line: i + 1, col: match.index + match[0].length - name.length + 1 })
-          break
-        }
+        if (!match) continue
+        const type = match[1] || 'var'
+        if (skip.has(type)) continue
+        results.push({ type, line: i + 1, col: match.index + match[0].length - name.length + 1 })
+        break
       }
     }
     return results
   }
 
-  function receiverType(receiverToken, file, line, owner) {
-    const name = receiverToken.v
-    if (/^[A-Z]/.test(name)) {
-      return resolveTypeByName(name, file)
+  function stripTypeArgs(text) {
+    return String(text || '').replace(/<[^>]*>/g, '').trim()
+  }
+
+  function firstTypeArgument(text) {
+    const match = /<([^<>]+)>/.exec(String(text || ''))
+    if (!match) return ''
+    return stripTypeArgs(match[1].split(',')[0])
+  }
+
+  async function memberReturnType(typeRow, name, arity, file, depth = 0) {
+    if (!typeRow || depth > 4) return null
+    const found = findMemberInTypeChain(typeRow, name, arity)
+    if (found.length === 0) return null
+    const type = stripTypeArgs(found[0].type || found[0].returnType || '')
+    return type ? resolveTypeByName(type, file) : null
+  }
+
+  /** `new Foo(...)` / `recv.method(...)` used by `var x = <expr>`. */
+  async function expressionType(text, file, line, owner, depth = 0) {
+    const expr = String(text || '').trim()
+    if (!expr || depth > 3) return null
+    const created = /^new\s+([A-Za-z_$][\w$]*)/.exec(expr)
+    if (created) return resolveTypeByName(created[1], file)
+    const call = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/.exec(expr)
+    if (call) {
+      const receiverRow = await receiverByName(call[1].split('.').pop(), file, line, owner, depth + 1)
+      return memberReturnType(receiverRow, call[2], -1, file, depth + 1)
+    }
+    return null
+  }
+
+  async function inferVarDeclaration(file, name, declLine, line, owner, depth) {
+    const lineText = file.lines[declLine - 1] || ''
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const match = new RegExp(`\\bvar\\s+${escaped}\\s*=\\s*(.+?);?\\s*$`).exec(lineText)
+    if (!match) return null
+    return expressionType(match[1], file, declLine, owner, depth + 1)
+  }
+
+  /** Lambda element type from `items.forEach(item -> ...)` where items is a List<Foo>. */
+  async function inferLambdaCollection(file, name, line, owner, depth = 0) {
+    if (depth > 3) return null
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    for (let i = line - 1; i >= Math.max(0, line - 8); i -= 1) {
+      const text = file.lines[i] || ''
+      if (!new RegExp(`\\b${escaped}\\s*->`).test(text)) continue
+      const stream = /([A-Za-z_$][\w$]*)\s*\.\s*stream\(\s*\)\s*\.\s*(?:forEach|map|filter|flatMap|anyMatch|allMatch|noneMatch)\s*\(/.exec(text)
+      const call = stream || /([A-Za-z_$][\w$]*)\s*\.\s*(?:forEach|map|filter|flatMap|anyMatch|allMatch|noneMatch)\s*\(/.exec(text)
+      if (!call) continue
+      const locals = localDeclarations(file, call[1], i + 1)
+      if (locals.length === 0) continue
+      const generic = firstTypeArgument(locals[locals.length - 1].type)
+      if (generic) {
+        const row = resolveTypeByName(generic, file)
+        if (row) return row
+      }
+    }
+    return null
+  }
+
+  async function receiverByName(name, file, line, owner, depth = 0) {
+    if (!name || depth > 4) return null
+    if (/^[A-Z]/.test(name)) return resolveTypeByName(name, file)
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    // Explicit lambda parameter, e.g. `(Foo item) -> item.bar()`.
+    for (let i = line - 1; i >= Math.max(0, line - 12); i -= 1) {
+      const lambda = new RegExp(`\\(?\\s*([A-Z][\\w$.<>]*)\\s+${escaped}\\s*\\)?\\s*->`).exec(file.lines[i] || '')
+      if (lambda) {
+        const row = resolveTypeByName(stripTypeArgs(lambda[1]), file)
+        if (row) return row
+      }
     }
     const fields = owner && Array.isArray(owner.members) ? owner.members : []
     const memberField = fields.find(member => member.kind === 'field' && member.name === name)
-    if (memberField) return resolveTypeByName(memberField.type, file)
+    if (memberField) {
+      const row = resolveTypeByName(stripTypeArgs(memberField.type), file)
+      if (row) return row
+    }
     const locals = localDeclarations(file, name, line)
-    if (locals.length > 0) return resolveTypeByName(locals[locals.length - 1].type, file)
-    return null
+    if (locals.length > 0) {
+      const last = locals[locals.length - 1]
+      if (last.type === 'var') return inferVarDeclaration(file, name, last.line, line, owner, depth)
+      const row = resolveTypeByName(stripTypeArgs(last.type), file)
+      if (row) return row
+    }
+    return inferLambdaCollection(file, name, line, owner, depth)
+  }
+
+  /** Receiver at a token index, following call chains (`repo.find().bar()`). */
+  async function receiverTypeAt(index, file, line, owner, depth = 0) {
+    const tokens = file.tokens
+    const token = tokens[index]
+    if (!token || depth > 4) return null
+    if (token.v === ')') {
+      let level = 0
+      let j = index
+      for (; j >= 0; j -= 1) {
+        if (tokens[j].v === ')') level += 1
+        else if (tokens[j].v === '(') {
+          level -= 1
+          if (level === 0) break
+        }
+      }
+      const methodToken = tokens[j - 1]
+      if (methodToken && tokens[j - 2] && tokens[j - 2].v === '.') {
+        const receiverRow = await receiverTypeAt(j - 3, file, line, owner, depth + 1)
+        return memberReturnType(receiverRow, methodToken.v, countArgs(tokens, j - 1), file, depth + 1)
+      }
+      return null
+    }
+    return receiverByName(token.v, file, line, owner, depth)
+  }
+
+  async function receiverType(receiverToken, file, line, owner) {
+    return receiverByName(receiverToken.v, file, line, owner, 0)
   }
 
 
@@ -534,7 +642,7 @@ export function createQuery({ store, log }) {
       const ownerToken = file.tokens[refOwnerIndex]
       const targetTypeRow = (ownerToken.v === 'this' || ownerToken.v === 'super')
         ? ownerRow
-        : (/^[A-Z]/.test(ownerToken.v) ? resolveTypeByName(ownerToken.v, file) : receiverType(ownerToken, file, line, owner))
+        : (/^[A-Z]/.test(ownerToken.v) ? resolveTypeByName(ownerToken.v, file) : await receiverTypeAt(refOwnerIndex, file, line, owner))
       if (targetTypeRow) {
         const found = findMemberInTypeChain(targetTypeRow, name, -1)
         if (found.length === 1) return { confidence: 'method-ref', locations: [memberLocation(found[0], 'method-ref')], candidates: [] }
@@ -553,7 +661,7 @@ export function createQuery({ store, log }) {
     // 1. receiver.member
     if (receiver) {
       const receiverName = receiver.v
-      const targetTypeRow = (receiverName === 'this' || receiverName === 'super') ? ownerRow : receiverType(receiver, file, line, owner)
+      const targetTypeRow = (receiverName === 'this' || receiverName === 'super') ? ownerRow : await receiverTypeAt(index - 2, file, line, owner)
       if (!targetTypeRow) {
         const external = await externalReceiver(receiverName, file)
         return { confidence: 'external', locations: [], candidates: [], note: '无法解析接收者 ' + receiverName + ' 的类型（外部依赖或未声明的变量）。', external }
@@ -933,7 +1041,7 @@ export function createQuery({ store, log }) {
       const { type: owner } = enclosing(file.parsed, line)
       let ownerRow = owner ? nearest(statements.typeByFqn.all(owner.fqn), path) : null
       if (index >= 2 && file.tokens[index - 1].v === '.') {
-        const receiverRow = receiverType(file.tokens[index - 2], file, line, owner)
+        const receiverRow = await receiverTypeAt(index - 2, file, line, owner)
         if (receiverRow) ownerRow = receiverRow
       }
       if (!ownerRow) return { locations: [] }

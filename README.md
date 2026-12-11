@@ -46,8 +46,9 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
   - Ctrl+Alt+B 实现/父类型（双向）：接口/类 → 实现/子类；实现类 → 接口/父类；实现方法 → 接口方法
   - 实现方法上 Ctrl+Click/F12 会跳到它覆盖的接口/父类方法（多义时弹候选）
   - `new Foo(...)` 跳到构造器；`Foo::bar` / `this::bar` 跳到对应方法
+  - 接收者推断：链式调用（`repo.find().bar()`）、`var f = repo.find()`、lambda 参数（`(Foo x) -> x.bar()` / `List<Foo>.forEach(x -> …)`）按返回类型/泛型推断
   - Ctrl+Alt+T 在 Java 类与对应的 `XTest` 之间切换（main/test 目录自动换算）
-  - Ctrl+Alt+H 调用层次（调用者 / 被调用）
+  - Ctrl+Alt+H 调用层次（调用者 / 被调用），面板与类型层次都支持逐层懒展开（▸）
   - Alt+←/→ 历史
   - Ctrl+P 快速打开（↑/↓/Enter）
   - 面包屑、大纲、悬停签名 + Javadoc 摘要
@@ -166,6 +167,14 @@ node tooling/index.mjs --root . --json
 
 需要固定 JDK/Maven 时：`JAVA_HOME`、`DSH_CODE_VIEW_JAVA_HOME`、`DSH_CODE_VIEW_MVN`。
 `DSH_CODE_VIEW_WORKERS=0` 可关闭 worker 并行解析。
+
+### 页面设置
+
+顶部 `⚙`（或「更多操作 → 设置」）打开设置面板，保存到 `$DSH_HOME/code-view/settings.json`，优先于 bundle 配置：
+
+- **排除目录**：逗号分隔，立即生效（项目树与后续构建都使用新集合）
+- **后台增量刷新**：分钟数，0 表示只手动刷新，立即生效
+- **构建后导出索引文档 / 系统提示路由说明 / grep-read 提示**：保存后，在下次插件加载或导出时生效
 
 ### 索引怎么更新
 
@@ -312,8 +321,9 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
   - `Ctrl+Alt+B`: implementations and supertypes (both directions)
   - `Ctrl+Click` / `F12` on an overriding method jumps to the overridden interface/superclass method (candidates when ambiguous)
   - `new Foo(...)` jumps to the constructor; `Foo::bar` / `this::bar` to the method
+  - Receiver inference: chained calls (`repo.find().bar()`), `var f = repo.find()`, and lambda parameters (`(Foo x) -> x.bar()` / `List<Foo>.forEach(x -> …)`) resolve through return types and generics
   - `Ctrl+Alt+T` toggles between a Java class and its `XTest` counterpart (main/test layout handled)
-  - `Ctrl+Alt+H`: call hierarchy (callers / callees)
+  - `Ctrl+Alt+H`: call hierarchy (callers / callees), with lazy `▸` expansion in both the call and type hierarchy panels
   - `Alt+←/→`: history
   - `Ctrl+P`: quick open (`↑`/`↓`/`Enter`)
   - Breadcrumbs, outline, hover signature and Javadoc summary
@@ -427,6 +437,15 @@ Adoption is deliberately conservative: it requires exactly one foreign `java-*.d
 
 To pin a JDK or Maven: `JAVA_HOME`, `DSH_CODE_VIEW_JAVA_HOME`, `DSH_CODE_VIEW_MVN`.
 Set `DSH_CODE_VIEW_WORKERS=0` to disable worker parsing.
+
+### Page settings
+
+The `⚙` button (or **More actions → Settings**) opens the settings panel. It saves to
+`$DSH_HOME/code-view/settings.json` and overrides the bundle config:
+
+- **Excluded folders** (comma separated) — applies immediately to the tree and later builds
+- **Background refresh** in minutes (`0` = manual only) — applies immediately
+- **Export index docs / system-prompt routing / grep-read nudge** — applied on the next plugin load or export
 
 ### Development
 

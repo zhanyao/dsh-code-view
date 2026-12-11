@@ -404,13 +404,19 @@ export async function createApp({ ctx, config, version, dir }) {
   // already running is left alone. 0 disables the timer (manual refresh only).
   const rawRefresh = Number(config?.indexRefreshMinutes)
   const refreshMinutes = Number.isFinite(rawRefresh) ? Math.max(0, Math.min(120, rawRefresh)) : 5
-  const refreshTimer = refreshMinutes > 0 ? setInterval(() => {
+  const refreshJob = () => {
     if (!session || !session.builder || typeof session.builder.run !== 'function') return
     const state = session.builder.status()
     if (state && state.state === 'building') return
     void Promise.resolve(session.builder.run({})).catch(error => log('scheduled refresh failed: %s', error?.message))
-  }, refreshMinutes * 60_000) : null
-  if (refreshTimer && typeof refreshTimer.unref === 'function') refreshTimer.unref()
+  }
+  let refreshTimer = null
+  const scheduleRefresh = minutes => {
+    if (refreshTimer) clearInterval(refreshTimer)
+    refreshTimer = minutes > 0 ? setInterval(refreshJob, minutes * 60_000) : null
+    if (refreshTimer && typeof refreshTimer.unref === 'function') refreshTimer.unref()
+  }
+  scheduleRefresh(refreshMinutes)
   const exportDocs = async () => {
     if (!session || !session.store || !state.roots[0]) return
     try {
@@ -420,6 +426,40 @@ export async function createApp({ ctx, config, version, dir }) {
     }
   }
   if (autoExportDocs) setTimeout(() => { void exportDocs() }, 3500)
+
+  // User settings edited from the page; they override the bundle config and are
+  // stored under DSH_HOME so a plugin update does not lose them.
+  const settingsFile = join(configDirectory(config), 'settings.json')
+  const settings = {
+    exclude: [...exclude],
+    indexRefreshMinutes: refreshMinutes,
+    exportDocs: autoExportDocs,
+    agentInstructions: config?.agentInstructions !== false,
+    agentNudges: config?.agentNudges !== false,
+  }
+  const applyExclude = list => {
+    const next = new Set(list)
+    state.exclude = next
+    exclude.clear()
+    for (const item of next) exclude.add(item)
+  }
+  try {
+    const stored = JSON.parse(await fs.readFile(settingsFile, 'utf8'))
+    if (Array.isArray(stored.exclude)) {
+      const list = stored.exclude.filter(item => typeof item === 'string' && item.trim() !== '').slice(0, 50)
+      if (list.length > 0) { settings.exclude = list; applyExclude(list) }
+    }
+    if (Number.isFinite(Number(stored.indexRefreshMinutes))) {
+      settings.indexRefreshMinutes = Math.max(0, Math.min(120, Number(stored.indexRefreshMinutes)))
+      scheduleRefresh(settings.indexRefreshMinutes)
+    }
+    if (typeof stored.exportDocs === 'boolean') settings.exportDocs = stored.exportDocs
+    if (typeof stored.agentInstructions === 'boolean') settings.agentInstructions = stored.agentInstructions
+    if (typeof stored.agentNudges === 'boolean') settings.agentNudges = stored.agentNudges
+  } catch { /* defaults until the first save */ }
+  const persistSettings = async () => {
+    await fs.writeFile(settingsFile, JSON.stringify(settings, null, 2) + '\n', 'utf8')
+  }
   const rootSessions = new Map()
   const getSessionForRoot = async requested => {
     let key
@@ -457,12 +497,12 @@ export async function createApp({ ctx, config, version, dir }) {
     return created
   }
 
-  if (config?.agentNudges !== false) {
+  if (settings.agentNudges !== false) {
     const disposeNudge = installCodeViewNudge({ ctx, log })
     if (typeof disposeNudge === 'function') disposers.push(disposeNudge)
   }
 
-  if (config?.agentInstructions !== false && ctx.systemPrompt && typeof ctx.systemPrompt.section === 'function') {
+  if (settings.agentInstructions !== false && ctx.systemPrompt && typeof ctx.systemPrompt.section === 'function') {
     try {
       disposers.push(ctx.systemPrompt.section({ name: 'dsh-code-view:routing', order: 900, text: CODE_VIEW_PROMPT }))
     } catch (error) {
@@ -538,6 +578,34 @@ export async function createApp({ ctx, config, version, dir }) {
       const body = await readJson(req)
       const listing = await browseDirectories(body.path)
       sendJson(res, 200, { ok: true, ...listing })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/settings', async (req, res) => {
+    if (req.method === 'GET') {
+      if (!guard(req, res, 'GET')) return
+      sendJson(res, 200, { ok: true, settings })
+      return
+    }
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      if (Array.isArray(body.exclude)) {
+        const list = body.exclude.filter(item => typeof item === 'string' && item.trim() !== '').slice(0, 50)
+        if (list.length > 0) { settings.exclude = list; applyExclude(list) }
+      }
+      if (body.indexRefreshMinutes !== undefined) {
+        const minutes = Math.max(0, Math.min(120, Number(body.indexRefreshMinutes) || 0))
+        settings.indexRefreshMinutes = minutes
+        scheduleRefresh(minutes)
+      }
+      if (typeof body.exportDocs === 'boolean') settings.exportDocs = body.exportDocs
+      if (typeof body.agentInstructions === 'boolean') settings.agentInstructions = body.agentInstructions
+      if (typeof body.agentNudges === 'boolean') settings.agentNudges = body.agentNudges
+      await persistSettings()
+      sendJson(res, 200, { ok: true, settings })
     } catch (error) {
       sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
     }
