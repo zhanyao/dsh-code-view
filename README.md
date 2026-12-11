@@ -45,6 +45,8 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
   - Shift+F12 引用（侧栏分组，R/W/D/C 标记读取、写入、声明、调用；字段会连带 Lombok getter/setter/is 访问器）
   - Ctrl+Alt+B 实现/父类型（双向）：接口/类 → 实现/子类；实现类 → 接口/父类；实现方法 → 接口方法
   - 实现方法上 Ctrl+Click/F12 会跳到它覆盖的接口/父类方法（多义时弹候选）
+  - `new Foo(...)` 跳到构造器；`Foo::bar` / `this::bar` 跳到对应方法
+  - Ctrl+Alt+T 在 Java 类与对应的 `XTest` 之间切换（main/test 目录自动换算）
   - Ctrl+Alt+H 调用层次（调用者 / 被调用）
   - Alt+←/→ 历史
   - Ctrl+P 快速打开（↑/↓/Enter）
@@ -131,6 +133,7 @@ node tooling/index.mjs --root . --json
 | 转到定义 | Ctrl+Click / F12 |
 | 查找引用 | Shift+F12 |
 | 转到实现 | Ctrl+Alt+B |
+| 测试/源码切换 | Ctrl+Alt+T |
 | 调用层次 | Ctrl+Alt+H |
 | 后退 / 前进 | Alt+← / Alt+→ |
 | 快速打开 | Ctrl+P |
@@ -308,6 +311,8 @@ An IDEA-style Java code viewer for DeepSeek Harness: a **Code** tab at the top o
   - `Shift+F12`: references (grouped in the side panel, with R/W/D/C markers for read, write, declaration and call; field usages also include Lombok getter/setter/is accessors, with R/W/D totals in the header)
   - `Ctrl+Alt+B`: implementations and supertypes (both directions)
   - `Ctrl+Click` / `F12` on an overriding method jumps to the overridden interface/superclass method (candidates when ambiguous)
+  - `new Foo(...)` jumps to the constructor; `Foo::bar` / `this::bar` to the method
+  - `Ctrl+Alt+T` toggles between a Java class and its `XTest` counterpart (main/test layout handled)
   - `Ctrl+Alt+H`: call hierarchy (callers / callees)
   - `Alt+←/→`: history
   - `Ctrl+P`: quick open (`↑`/`↓`/`Enter`)
@@ -394,6 +399,7 @@ Adoption is deliberately conservative: it requires exactly one foreign `java-*.d
 | Go to declaration | Ctrl+Click / F12 |
 | Find references | Shift+F12 |
 | Go to implementation | Ctrl+Alt+B |
+| Test/source switch | Ctrl+Alt+T |
 | Call hierarchy | Ctrl+Alt+H |
 | Back / forward | Alt+← / Alt+→ |
 | Quick open | Ctrl+P |

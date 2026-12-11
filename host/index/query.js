@@ -506,10 +506,41 @@ export function createQuery({ store, log }) {
 
     let receiver = null
     if (index >= 2 && file.tokens[index - 1].v === '.') receiver = file.tokens[index - 2]
+    // The lexer emits `::` as two separate `:` symbols.
+    const doubleColon = index >= 3 && file.tokens[index - 1].v === ':' && file.tokens[index - 2].v === ':'
+    const methodRef = doubleColon || (index >= 2 && file.tokens[index - 1].v === '::')
+    const refOwnerIndex = doubleColon ? index - 3 : index - 2
+    const isNew = index >= 1 && file.tokens[index - 1].v === 'new'
     const callArity = arity === undefined ? countArgs(file.tokens, index) : arity
 
     const candidates = []
     const loc = (row, confidence) => candidates.push(memberLocation(row, confidence))
+
+    // 0a. `new Foo(...)`: jump to the constructor, not the type. An implicit
+    // default constructor has no member row, so fall through to the type.
+    if (isNew && /^[A-Z]/.test(name)) {
+      const typeRow = resolveTypeByName(name, file) || nearest(statements.typesByName.all(name), file.path)
+      if (typeRow) {
+        const ctors = statements.membersOfType.all(typeRow.id, typeRow.name)
+          .filter(row => row.kind === 'method' && (!row.type || row.type === ''))
+        const byArity = ctors.filter(row => row.arity === null || row.arity === callArity)
+        if (byArity.length === 1) return { confidence: 'constructor', locations: [memberLocation(byArity[0], 'constructor')], candidates: [] }
+        if (byArity.length > 1) return { confidence: 'constructor', locations: [], candidates: dedupe(byArity.map(row => memberLocation(row, 'constructor'))).slice(0, 20) }
+      }
+    }
+
+    // 0b. `Foo::bar` / `this::bar`: the token before `::` is the receiver type.
+    if (methodRef) {
+      const ownerToken = file.tokens[refOwnerIndex]
+      const targetTypeRow = (ownerToken.v === 'this' || ownerToken.v === 'super')
+        ? ownerRow
+        : (/^[A-Z]/.test(ownerToken.v) ? resolveTypeByName(ownerToken.v, file) : receiverType(ownerToken, file, line, owner))
+      if (targetTypeRow) {
+        const found = findMemberInTypeChain(targetTypeRow, name, -1)
+        if (found.length === 1) return { confidence: 'method-ref', locations: [memberLocation(found[0], 'method-ref')], candidates: [] }
+        if (found.length > 1) return { confidence: 'method-ref', locations: [], candidates: dedupe(found.map(row => memberLocation(row, 'method-ref'))).slice(0, 20) }
+      }
+    }
 
     // 0. a capitalized identifier is usually a type: prefer the type over a
     // same-named constructor or field.

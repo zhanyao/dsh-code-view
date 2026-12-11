@@ -5,7 +5,7 @@
  *
  *   node test/callgraph-fixture.mjs
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -240,6 +240,33 @@ const markdownHit = await query.searchContent({ query: 'ContentSearchMarker' })
 check('content search should cover Markdown, got ' + JSON.stringify(markdownHit.groups.map(g => g.name)), markdownHit.groups.some(group => group.path.endsWith('README.md')))
 const scopedHit = await query.searchContent({ query: 'Payment', scope: 'service' })
 check('scope should restrict content search, got ' + JSON.stringify(scopedHit.groups.map(g => g.name)), scopedHit.groups.length > 0 && scopedHit.groups.every(group => group.path.toLowerCase().includes('service')))
+
+// Constructor and method-reference navigation: `new Foo(...)` lands on the
+// matching constructor, `x::run` / `this::run` on the method.
+const navFixture = join(root, 'src', 'com', 'example', 'NavigationFixture.java')
+const navCaller = join(root, 'src', 'com', 'example', 'NavigationCaller.java')
+const navLines = readFileSync(navFixture, 'utf8').split(/\r\n|\r|\n/)
+const callerLines = readFileSync(navCaller, 'utf8').split(/\r\n|\r|\n/)
+const ctorLine = keyword => navLines.findIndex(line => line.includes(keyword)) + 1
+const runLine = navLines.findIndex(line => line.trim() === 'void run() {') + 1
+const callerLine = (index, needle, last = false) => {
+  const line = callerLines[index - 1]
+  const at = last ? line.lastIndexOf(needle) : line.indexOf(needle)
+  return { line: index, column: at + 1 }
+}
+const zeroCall = callerLine(5, 'new NavigationFixture')
+const zeroDef = await query.definition({ path: navCaller, line: zeroCall.line, column: zeroCall.column + 4 })
+check('new Foo() should resolve to the 0-arg constructor, got ' + JSON.stringify(zeroDef.locations), zeroDef.confidence === 'constructor' && zeroDef.locations[0] && zeroDef.locations[0].line === ctorLine('public NavigationFixture() {'))
+const oneCall = callerLine(6, 'new NavigationFixture')
+const oneDef = await query.definition({ path: navCaller, line: oneCall.line, column: oneCall.column + 4 })
+check('new Foo(1) should resolve to the 1-arg constructor, got ' + JSON.stringify(oneDef.locations), oneDef.confidence === 'constructor' && oneDef.locations[0] && oneDef.locations[0].line === ctorLine('public NavigationFixture(int value) {'))
+const refCall = callerLine(7, 'run', true)
+const refDef = await query.definition({ path: navCaller, line: refCall.line, column: refCall.column })
+check('obj::run should resolve to the method, got ' + JSON.stringify(refDef.locations), refDef.confidence === 'method-ref' && refDef.locations[0] && refDef.locations[0].line === runLine)
+const thisRefLine = navLines.findIndex(line => line.includes('this::run')) + 1
+const thisRef = { line: thisRefLine, column: navLines[thisRefLine - 1].lastIndexOf('run') + 1 }
+const thisDef = await query.definition({ path: navFixture, line: thisRef.line, column: thisRef.column })
+check('this::run should resolve to the method, got ' + JSON.stringify(thisDef.locations), thisDef.confidence === 'method-ref' && thisDef.locations[0] && thisDef.locations[0].line === runLine)
 
 store.close()
 rmSync(indexDir, { recursive: true, force: true })
