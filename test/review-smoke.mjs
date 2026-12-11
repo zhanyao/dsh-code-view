@@ -24,6 +24,7 @@ const configFile = join(root, 'application.yml')
 const git = args => execFileSync('git', args, { cwd: root, stdio: 'pipe', encoding: 'utf8' })
 const failures = []
 const check = (reason, ok) => { if (!ok) failures.push(reason) }
+let diagnostics = null
 
 try {
   mkdirSync(dirname(mathFile), { recursive: true })
@@ -45,6 +46,20 @@ try {
   const query = createQuery({ store, log: () => {} })
 
   const review = await buildReview({ query, base: root })
+  diagnostics = {
+    ok: review.ok,
+    reason: review.reason || '',
+    files: (review.files || []).map(file => ({
+      rel: file.rel,
+      status: file.status,
+      added: file.added,
+      removed: file.removed,
+      hunks: file.hunks,
+      symbols: (file.symbols || []).map(symbol => symbol.name),
+      risks: (file.risks || []).map(risk => risk.kind + ':' + risk.detail),
+    })),
+    text: String(review.text || '').slice(0, 400),
+  }
   check('review should be ok, got ' + (review.text || review.reason), review.ok === true)
   check('review should see both changed files, got ' + review.files.length, review.files.length === 2)
 
@@ -69,6 +84,12 @@ try {
 
 if (failures.length > 0) {
   for (const failure of failures) console.error('FAIL:', failure)
+  // `::error` turns the diagnostic into a check-run annotation, which stays
+  // readable from the API even when the job log download is unreachable.
+  try {
+    console.log('::error title=review-smoke::' + failures.join(' | ').replace(/[\r\n]+/g, ' ').slice(0, 1200))
+    console.log('::error title=review-diagnostics::' + JSON.stringify(diagnostics || {}).replace(/[\r\n]+/g, ' ').slice(0, 3500))
+  } catch { /* annotation is best effort */ }
   process.exit(1)
 }
 console.log('review smoke OK — risks detected')
