@@ -305,6 +305,8 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     progress.phase = 'ready'
     progress.state = 'ready'
     progress.finishedAt = Date.now()
+    // Refresh SQLite planner statistics without a full ANALYZE.
+    try { store.db.exec('PRAGMA optimize') } catch { /* optional */ }
     // First queries after a rebuild would otherwise read the fresh pages from
     // disk one by one; a sequential pass is far cheaper.
     if (typeof store.warm === 'function') {

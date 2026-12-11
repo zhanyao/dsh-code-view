@@ -11,13 +11,19 @@ permissions:
 
 jobs:
   test:
-    runs-on: windows-latest
-    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Syntax check
+        run: npm run test:lint
       - name: Unit tests (node:test)
         run: npm run test:unit
       - name: Rebuild the client bundle

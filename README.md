@@ -114,6 +114,14 @@ DSH 的 Java 代码查看器（可阅读、编辑保存）：会话顶部「代�
 - **宿主热重载失败**：改 `host/` 代码时如果某一代加载失败，路由会整体消失（页面表现为任意操作 404/405）。宿主现在把失败原因追加写入 `$DSH_HOME/code-view/host.log`，并自动重试 3 次；页面在收到无 JSON 的 404/405 时会提示「插件宿主未就绪，重新加载插件」。并发重载会被串行化，避免重复注册路由。
 - 回归测试：`compat-smoke`、`agent-tools-smoke`、`client-smoke`、`parse-smoke`、`calls-smoke`、`callgraph-smoke`、`callgraph-fixture`、`verify-smoke`、`review-smoke`、`merge-smoke`、`incremental-smoke`、`adopt-smoke`、`sync-smoke`。
 
+## 安全边界
+
+- **只读 Git**：只执行 `status/diff/show/rev-parse`，通过 `execFile('git', argv)` 传参，不做 shell 字符串拼接。
+- **构建命令**：精确引擎按需启动 `javac`/`java`；`mvn -o dependency:build-classpath` 与 `code_test` 的 `mvn -o test` 都限制在项目根、离线执行，不写源码。
+- **文件写入**：项目根 `.dsh-code-view/`、`$DSH_HOME/code-view/`、用户级 skill；索引文档导出默认关闭。编辑器保存要先通过 mtime 校验，磁盘已被改动会拒绝覆盖。
+- **网络**：插件运行时不发起外连；npm 发布只发生在维护者触发的 GitHub Actions（Trusted Publisher + provenance）。
+- dsh.so 静态扫描的 `shellExec` / `childProcess` / `fsWrite` 12 个 warning 都对应上述预期行为（0 critical），逐条说明见 [docs/SECURITY.md](https://github.com/zhanyao/dsh-code-view/blob/main/docs/SECURITY.md)。
+
 ### CI 预热索引
 
 索引可以脱离 DSH 生成并在另一台机器/另一条路径复用：
@@ -200,12 +208,13 @@ node tooling/watch.mjs     # 监听 client/，保存即构建（DSH 热替换）
 
 ```powershell
 npm test              # 单元测试 + 自包含回归
+npm run test:lint     # 用 node --check 检查全部源码（client/main.js 由构建包裹，检查 client.js）
 npm run test:unit     # node:test 纯函数单测（parser / mapper-xml / config-files / surefire）
 npm run test:smoke    # 15 套自包含 smoke（fixture、git、javac 可选）
 npm run test:index    # 需要示例项目索引的两套（没有索引时自动 SKIP）
 ```
 
-GitHub Actions（`.github/workflows/ci.yml`）在 `windows-latest` 上依次跑 `test:unit` → `build` → `test:smoke` → `test:index`：JDK 缺失时 `verify-smoke` 自动跳过；`test:index` 在 CI 上没有示例项目，会打印 SKIP 并以 0 退出。`npm run build` 若产生差异，说明提交里漏了重新构建的 `client.js`。
+GitHub Actions（`.github/workflows/ci.yml`）在 **ubuntu / windows / macOS** 三个 runner 上依次跑 `test:lint` → `test:unit` → `build` → `test:smoke` → `test:index`：`test:lint` 用 `node --check` 检查全部源码（构建产物除外）；JDK 缺失时 `verify-smoke` 自动跳过；`test:index` 在 CI 上没有示例项目，会打印 SKIP 并以 0 退出。`npm run build` 若产生差异，说明提交里漏了重新构建的 `client.js`。
 
 ### 接口（本机 HTTP，均需 `x-dsh-code-view: 1` 头）
 
@@ -389,6 +398,14 @@ Tool latency with a warm index: locate **26 ms**, read **1–4 ms**, references 
 - **Failed host hot reload**: if one generation of a `host/` edit fails to load, every route disappears and the page shows 404/405 for any action. The host now appends the failure to `$DSH_HOME/code-view/host.log`, retries three times, and the page turns a bodiless 404/405 into "plugin host is not ready — reload the plugin". Concurrent reloads are serialized so routes are never registered twice.
 - Regression tests: `compat-smoke`, `agent-tools-smoke`, `client-smoke`, `parse-smoke`, `calls-smoke`, `callgraph-smoke`, `callgraph-fixture`, `verify-smoke`, `review-smoke`, `merge-smoke`, `incremental-smoke`, `adopt-smoke`, `sync-smoke`.
 
+## Security boundary
+
+- **Read-only Git**: only `status/diff/show/rev-parse`, passed as an argv array through `execFile` — no shell string building.
+- **Build commands**: the precise engine starts `javac`/`java` on demand; `mvn -o dependency:build-classpath` and `code_test`'s `mvn -o test` run offline at the project root and do not write source.
+- **File writes**: `<project>/.dsh-code-view/`, `$DSH_HOME/code-view/`, and the user skill; index document export is off by default. Editor saves check mtime and refuse to overwrite a file changed on disk.
+- **Network**: the running plugin makes no outbound requests; npm publishing happens only in maintainer-triggered GitHub Actions (Trusted Publisher + provenance).
+- The dsh.so static-scan warnings (`shellExec` / `childProcess` / `fsWrite`, 12 total, 0 critical) map to those expected behaviours; see [docs/SECURITY.md](https://github.com/zhanyao/dsh-code-view/blob/main/docs/SECURITY.md).
+
 ### CI pre-warmed index
 
 The index can be built without DSH and reused at another path:
@@ -458,12 +475,13 @@ node tooling/watch.mjs     # watch client/, rebuild on save (DSH hot swap)
 
 ```powershell
 npm test              # unit tests + self-contained regressions
+npm run test:lint     # node --check across sources (client/main.js is wrapped by the build; client.js is checked)
 npm run test:unit     # node:test pure functions (parser / mapper-xml / config-files / surefire)
 npm run test:smoke    # 15 self-contained smoke tests (fixtures, git, javac optional)
 npm run test:index    # the two that need a sample project index (they SKIP without one)
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `test:unit` → `build` → `test:smoke` → `test:index` on `windows-latest`: `verify-smoke` skips when no JDK is installed, and `test:index` prints SKIP and exits 0 without a sample project. If `npm run build` produces a diff, the committed `client.js` was stale.
+GitHub Actions (`.github/workflows/ci.yml`) runs `test:lint` → `test:unit` → `build` → `test:smoke` → `test:index` on **ubuntu / windows / macOS**: `test:lint` checks every source file with `node --check`; `verify-smoke` skips when no JDK is installed, and `test:index` prints SKIP and exits 0 without a sample project. If `npm run build` produces a diff, the committed `client.js` was stale.
 
 ### API (local HTTP; every call needs the `x-dsh-code-view: 1` header)
 

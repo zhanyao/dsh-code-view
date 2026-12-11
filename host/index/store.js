@@ -758,6 +758,7 @@ export function openStore(indexDir, roots) {
       try {
         const pages = Number(db.prepare('PRAGMA page_count').get()?.page_count || 0)
         if (pages === 0) return false
+        try { db.exec('PRAGMA optimize') } catch { /* optional */ }
         try { db.exec("INSERT INTO content_fts(content_fts) VALUES('optimize')") } catch { /* no FTS5 */ }
         db.exec('VACUUM')
         return true
