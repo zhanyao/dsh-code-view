@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '26'
+const SCHEMA_VERSION = '27'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -243,11 +243,11 @@ export function openStore(indexDir, roots) {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(name UNINDEXED, body UNINDEXED, tokens, content='docs', content_rowid='id', tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: concept search degrades to an empty result */ }
   try {
-    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS terms_fts USING fts5(terms, tokenize='unicode61')")
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS terms_fts USING fts5(terms, content='file_terms', content_rowid='file_id', tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: references fall back to the full scan */ }
   try {
-    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(text, tokenize='unicode61')")
-  } catch { /* FTS5 not compiled in: content search falls back to the full scan */ }
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(text, content='', contentless_delete=1, tokenize='unicode61')")
+  } catch { /* FTS5 unavailable: content search falls back to the full scan */ }
   // Older experimental builds used a trigram table; it made full rebuilds ~4x
   // slower, so it is replaced by the plain file_terms LIKE lookup.
   try { db.exec('DROP TABLE IF EXISTS ident_trigram') } catch { /* not present */ }
@@ -273,6 +273,14 @@ export function openStore(indexDir, roots) {
       db.exec('DELETE FROM type_tables;')
     }
     if (version) setMeta('needsFullReparse', '1')
+    // v27: content FTS stores only the index (contentless), removing a duplicate
+    // copy of every indexed chunk. Recreate it; the full reparse repopulates it.
+    if (version && version !== SCHEMA_VERSION) {
+      try { db.exec('DROP TABLE IF EXISTS content_fts') } catch { /* optional */ }
+      try {
+        db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(text, content='', contentless_delete=1, tokenize='unicode61')")
+      } catch { /* FTS5 unavailable */ }
+    }
     setMeta('schemaVersion', SCHEMA_VERSION)
   }
 
@@ -309,6 +317,30 @@ export function openStore(indexDir, roots) {
   }
 
   adoptRoots(roots)
+
+  // Self-heal an older content FTS layout: if the index still keeps a duplicate
+  // copy of every chunk, replace it with the contentless table and force one
+  // reparse to repopulate the index. (An intermediate build could set the
+  // schema version before the new table existed.)
+  try {
+    const info = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'content_fts'").get()
+    const sql = String(info && info.sql || '')
+    if (!sql || !/content\s*=\s*''/.test(sql)) {
+      db.exec('DROP TABLE IF EXISTS content_fts')
+      db.exec("CREATE VIRTUAL TABLE content_fts USING fts5(text, content='', contentless_delete=1, tokenize='unicode61')")
+      setMeta('needsFullReparse', '1')
+    }
+  } catch { /* older SQLite without contentless FTS keeps the previous table */ }
+
+  try {
+    const info = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'terms_fts'").get()
+    const sql = String(info && info.sql || '')
+    if (!sql || !/content\s*=\s*'file_terms'/.test(sql)) {
+      db.exec('DROP TABLE IF EXISTS terms_fts')
+      db.exec("CREATE VIRTUAL TABLE terms_fts USING fts5(terms, content='file_terms', content_rowid='file_id', tokenize='unicode61')")
+      db.exec("INSERT INTO terms_fts(terms_fts) VALUES('rebuild')")
+    }
+  } catch { /* older SQLite or missing file_terms keeps the previous table */ }
 
   const statements = {
     upsertFile: db.prepare(`
@@ -618,12 +650,12 @@ export function openStore(indexDir, roots) {
         statements.insertDoc.run(fileId, item.line || 1, item.kind || '', item.name || '', item.body || '', tokens.join(' '))
       }
       const identifiers = Array.isArray(parsed.identifiers) ? parsed.identifiers : []
+      // terms_fts is an external-content index over file_terms: delete the old
+      // postings before the content row changes, then index the new row.
+      if (statements.deleteTermsByFile) statements.deleteTermsByFile.run(fileId)
       if (identifiers.length > 0) statements.insertFileTerms.run(fileId, identifiers.join(' '))
       else statements.deleteFileTerms.run(fileId)
-      if (statements.deleteTermsByFile) {
-        statements.deleteTermsByFile.run(fileId)
-        if (identifiers.length > 0) statements.insertTerms.run(fileId, identifiers.join(' '))
-      }
+      if (statements.insertTerms && identifiers.length > 0) statements.insertTerms.run(fileId, identifiers.join(' '))
       for (const type of parsed.types || []) {
         for (const annotation of type.annotations || []) {
           if (!annotation) continue
@@ -750,18 +782,39 @@ export function openStore(indexDir, roots) {
       } catch { return 0 }
     },
     /**
-     * Compact the index after a full rebuild: FTS5 keeps merged b-tree segments
-     * and in-place rebuilds leave pages behind, so ~67 MB on a large project is
-     * only recovered by `optimize` + `VACUUM` (213.9 MB -> 158.8 MB measured).
+     * Compact the index: FTS5 keeps merged segments and repeated incremental
+     * builds leave pages behind. `optimize` + `VACUUM` recovers them; without a
+     * periodic call the sample project grew from ~161 MB to ~281 MB.
      */
     reclaim() {
       try {
         const pages = Number(db.prepare('PRAGMA page_count').get()?.page_count || 0)
         if (pages === 0) return false
         try { db.exec('PRAGMA optimize') } catch { /* optional */ }
-        try { db.exec("INSERT INTO content_fts(content_fts) VALUES('optimize')") } catch { /* no FTS5 */ }
+        for (const table of ['content_fts', 'terms_fts', 'docs_fts']) {
+          try { db.exec(`INSERT INTO ${table}(${table}) VALUES('optimize')`) } catch { /* missing FTS5/table */ }
+        }
         db.exec('VACUUM')
+        setMeta('lastReclaim', String(Date.now()))
+        setMeta('buildsSinceReclaim', '0')
         return true
+      } catch { return false }
+    },
+    /** Count one completed build and return the new counter. */
+    noteBuild() {
+      try {
+        const next = Number(getMeta('buildsSinceReclaim') || 0) + 1
+        setMeta('buildsSinceReclaim', String(next))
+        return next
+      } catch { return 0 }
+    },
+    /** Compact after ~15 builds or a week, and never before the first build. */
+    needsReclaim() {
+      try {
+        const builds = Number(getMeta('buildsSinceReclaim') || 0)
+        if (builds >= 15) return true
+        const last = Number(getMeta('lastReclaim') || 0)
+        return last > 0 && Date.now() - last > 7 * 24 * 60 * 60 * 1000
       } catch { return false }
     },
     statements,

@@ -15,6 +15,7 @@ const SHELL = /^(?:pwsh|powershell|bash|sh|shell|exec|run_command|terminal)$/i
 const SHELL_READ = /(?:get-childitem|select-string|get-content|grep|rg\b|find\b|cat\b|sed\b|awk\b)/i
 const SHELL_NOT_READ = /(?:mvn|mvnw|gradle|git\b|npm|pnpm|yarn|node\b|javac|curl|invoke-webrequest|set-content|out-file|remove-item|new-item|move-item|copy-item|python|pytest|docker|kubectl|>)/i
 const LOG_PATH = /(?:[\\/]logs?[\\/]|\.log\b)/i
+const INTERNAL_PATH = /(?:\.dsh-code-view|node_modules|\.git[\\/]|target[\\/]|dist[\\/]|build[\\/])/i
 const REPO_HINT = /(?:\.java\b|\.xml\b|src[\\/]|backend|controller|service|mapper|java\b)/i
 
 function inside(root, path) {
@@ -55,7 +56,7 @@ export function classifyToolCall(exec, { root = '', ready = false } = {}) {
 
   if (SHELL.test(name)) {
     const command = String(args.command || args.cmd || args.script || '')
-    if (command && SHELL_READ.test(command) && !SHELL_NOT_READ.test(command) && !LOG_PATH.test(command) && REPO_HINT.test(command)) {
+    if (command && SHELL_READ.test(command) && !SHELL_NOT_READ.test(command) && !LOG_PATH.test(command) && !INTERNAL_PATH.test(command) && REPO_HINT.test(command)) {
       return {
         deny: true,
         reason: 'dsh-code-view blocked a shell read/search: use `code_search` (find), `code_outline` + `code_read` (read lines), `code_nav` (references), or `code_flow`/`code_impact`. Keep pwsh for mvn, git, logs, binaries and non-indexed languages.',

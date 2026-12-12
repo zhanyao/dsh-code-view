@@ -525,10 +525,20 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         log('index build failed', error)
       } finally {
         try { store.db.exec('PRAGMA synchronous = NORMAL') } catch { /* optional */ }
-        // A full rebuild rewrites every row; reclaim the pages the previous
-        // generation left behind (~60 MB on a large project).
-        if (!progress.error && forcedFull) {
+        // A full rebuild rewrites every row; incremental builds grow the FTS
+        // segments. Compact on a full pass immediately, otherwise defer a quiet
+        // `optimize` + `VACUUM` until the build counter/time threshold trips.
+        let builds = 0
+        try { builds = store.noteBuild ? store.noteBuild() : 0 } catch { builds = 0 }
+        const needs = !progress.error && (forcedFull || (builds > 0 && store.needsReclaim && store.needsReclaim()))
+        if (needs && forcedFull) {
           try { progress.vacuumed = store.reclaim() } catch { progress.vacuumed = false }
+        } else if (needs) {
+          const timer = setTimeout(() => {
+            if (stopped || running) return
+            try { store.reclaim() } catch { /* best effort */ }
+          }, 30_000)
+          if (timer && typeof timer.unref === 'function') timer.unref()
         }
         lastFinished = Date.now()
         running = null
@@ -551,10 +561,12 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     /** Background warm-up: skip when a recent scan already covered this root. */
     autoStart() {
       if (running || stopped) return
+      let needsFullReparse = false
+      try { needsFullReparse = store.getMeta('needsFullReparse') === '1' } catch { /* optional */ }
       const scanAt = Number(store.getMeta('scanAt') || 0)
       const stats = store.stats()
-      if (!fullWarmup() && stats.files > 0 && Date.now() - scanAt < 10 * 60_000) return
-      void run({})
+      if (!needsFullReparse && !fullWarmup() && stats.files > 0 && Date.now() - scanAt < 10 * 60_000) return
+      void run({ full: needsFullReparse })
     },
     stop() {
       stopped = true

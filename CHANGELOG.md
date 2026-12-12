@@ -4,6 +4,15 @@ All notable changes to dsh-code-view. Versions follow the package version in
 `package.json`; a release is cut only when the maintainer bumps it and pushes a
 tag (`.github/workflows/publish.yml`).
 
+## Unreleased
+
+### Index footprint
+
+- Content FTS is contentless: chunk text is no longer duplicated in the FTS content table.
+- Identifier FTS is external content over `file_terms`; the identifier list is stored once.
+- FTS `optimize` + `VACUUM` run for a full pass and automatically after 15 builds or 7 days; **More actions → Compact index** / `POST /code-view/index/compact` forces it now.
+- Schema 27; an older content-FTS layout self-heals and forces one full reparse. Sample backend: **280.8 MB → 136.5 MB** (~18 s from scratch).
+
 ## 1.7.0 - 2026-12-12
 
 ### Report

@@ -4504,7 +4504,16 @@ function Page(props) {
         { label: '书签', hint: 'Shift+F11', run: () => setBookmarkOpen({ open: true, query: '', index: 0 }) },
         { sep: true },
         { label: '折叠项目树', run: () => setExpanded(new Set()) },
-        { label: '刷新索引', run: () => { void api('/reindex', {}).catch(() => {}) } },
+        { label: '刷新索引', hint: '增量重建', run: () => { void api('/reindex', {}).catch(() => {}) } },
+        { label: '压缩索引', hint: 'FTS 优化 + VACUUM', run: async () => {
+          setToast('压缩索引中…')
+          try {
+            const result = await api('/index/compact', {})
+            setToast(result && result.ok ? '索引已压缩' : '压缩失败')
+          } catch (failure) {
+            setToast('压缩失败: ' + String(failure.message || failure))
+          }
+        } },
         { label: '重载项目根', run: () => { void loadRoot() } },
         { label: '导出索引文档', run: async () => { try { const result = await api('/export-docs', {}); setToast('已导出 ' + ((result.modules || []).length) + ' 个模块') } catch (failure) { setToast('导出失败: ' + String(failure.message || failure)) } } },
         { sep: true },

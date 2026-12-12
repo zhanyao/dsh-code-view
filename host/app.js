@@ -667,6 +667,23 @@ export async function createApp({ ctx, config, version, dir }) {
     }
   })
 
+  register('/code-view/index/compact', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = await needSession(res)
+    if (!active) return
+    try {
+      const file = active.store.file
+      let before = 0
+      let after = 0
+      try { before = statSync(file).size } catch { /* optional */ }
+      const ok = active.store.reclaim()
+      try { after = statSync(file).size } catch { /* optional */ }
+      sendJson(res, 200, { ok, before, after, saved: Math.max(0, before - after) })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
+
   register('/code-view/report', async (req, res) => {
     const method = String(req.method || 'GET').toUpperCase()
     if (method === 'GET' && !guard(req, res, 'GET')) return
