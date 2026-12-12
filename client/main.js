@@ -5158,7 +5158,7 @@ function apply(ctx) {
   ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',
     id: PANEL_ID,
-    order: 20,
+    order: 5,
     label: () => t('panel'),
     locale: NS,
     inject: () => ({}),

@@ -12,7 +12,7 @@ import { isAbsolute, resolve, sep } from 'node:path'
 
 const INDEXED = /\.(java|xml|ya?ml|properties|md|markdown|sql)$/i
 const SHELL = /^(?:pwsh|powershell|bash|sh|shell|exec|run_command|terminal)$/i
-const SHELL_READ = /(?:get-childitem|select-string|get-content|grep|rg\b|find\b|cat\b|type\b|sed\b|awk\b)/i
+const SHELL_READ = /(?:get-childitem|select-string|get-content|grep|rg\b|find\b|cat\b|sed\b|awk\b)/i
 const SHELL_NOT_READ = /(?:mvn|mvnw|gradle|git\b|npm|pnpm|yarn|node\b|javac|curl|invoke-webrequest|set-content|out-file|remove-item|new-item|move-item|copy-item|python|pytest|docker|kubectl|>)/i
 const LOG_PATH = /(?:[\\/]logs?[\\/]|\.log\b)/i
 const REPO_HINT = /(?:\.java\b|\.xml\b|src[\\/]|backend|controller|service|mapper|java\b)/i
