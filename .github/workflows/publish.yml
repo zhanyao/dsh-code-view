@@ -50,7 +50,19 @@ jobs:
       # the trusted publisher for this repository in the package settings first.
       - name: Publish to npmjs.com
         if: github.event_name == 'push' || inputs.publish_npm
-        run: npm publish --provenance --access public
+        shell: bash
+        run: |
+          # The workspace package is named dsh-code-view so a local profile link
+          # resolves its client bundle; the published artifact keeps the scoped
+          # npm name.
+          node - <<'NODE'
+          const fs = require('node:fs')
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
+          pkg.name = '@zhanyao666/dsh-code-view'
+          fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n')
+          NODE
+          npm publish --provenance --access public
+          git checkout -- package.json
 
       # npm may route a trusted-publisher release through staged publishing: the
       # command exits 0, but the version is not installable until a maintainer
