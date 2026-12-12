@@ -168,17 +168,19 @@ export function createQuery({ store, log }) {
     membersSearch: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.signature AS signature, m.line AS line, m.col AS col,
       f.path AS path, t.fqn AS fqn FROM members m JOIN files f ON f.id = m.file_id JOIN types t ON t.id = m.type_id
       WHERE m.name LIKE ? AND (? = '' OR t.fqn LIKE ? OR t.name LIKE ?) LIMIT 30`),
-    callsFrom: db.prepare(`SELECT c.name AS name, c.arity AS arity, c.kind AS kind, o.fqn AS to_type,
+    callsFrom: db.prepare(`SELECT n.value AS name, c.arity AS arity, c.kind AS kind, o.fqn AS to_type,
       c.to_simple AS to_simple, c.line AS line, c.col AS col, f.path AS path
-      FROM calls c JOIN files f ON f.id = c.file_id LEFT JOIN owners o ON o.id = c.to_owner
-      WHERE c.from_owner = ? AND c.from_member = ? LIMIT 600`),
-    callsTo: db.prepare(`SELECT c.name AS name, c.arity AS arity, c.kind AS kind, o.fqn AS from_type,
-      c.from_member AS from_member, c.line AS line, c.col AS col, f.path AS path
-      FROM calls c JOIN files f ON f.id = c.file_id JOIN owners o ON o.id = c.from_owner
-      WHERE c.to_owner = ? AND c.name = ? LIMIT 1200`),
-    callsToType: db.prepare(`SELECT c.name AS name, c.arity AS arity, c.kind AS kind, o.fqn AS from_type,
-      c.from_member AS from_member, c.line AS line, c.col AS col, f.path AS path
-      FROM calls c JOIN files f ON f.id = c.file_id JOIN owners o ON o.id = c.from_owner
+      FROM calls c JOIN call_strings n ON n.id = c.name_id JOIN files f ON f.id = c.file_id LEFT JOIN owners o ON o.id = c.to_owner
+      WHERE c.from_owner = ? AND c.from_member_id = (SELECT id FROM call_strings WHERE value = ?) LIMIT 600`),
+    callsTo: db.prepare(`SELECT n.value AS name, c.arity AS arity, c.kind AS kind, o.fqn AS from_type,
+      fm.value AS from_member, c.line AS line, c.col AS col, f.path AS path
+      FROM calls c JOIN call_strings n ON n.id = c.name_id JOIN call_strings fm ON fm.id = c.from_member_id
+      JOIN files f ON f.id = c.file_id JOIN owners o ON o.id = c.from_owner
+      WHERE c.to_owner = ? AND c.name_id = (SELECT id FROM call_strings WHERE value = ?) LIMIT 1200`),
+    callsToType: db.prepare(`SELECT n.value AS name, c.arity AS arity, c.kind AS kind, o.fqn AS from_type,
+      fm.value AS from_member, c.line AS line, c.col AS col, f.path AS path
+      FROM calls c JOIN call_strings n ON n.id = c.name_id JOIN call_strings fm ON fm.id = c.from_member_id
+      JOIN files f ON f.id = c.file_id JOIN owners o ON o.id = c.from_owner
       WHERE c.to_owner = ? LIMIT 1200`),
     ownerId: db.prepare('SELECT id FROM owners WHERE fqn = ?'),
     tableRefsByName: db.prepare('SELECT * FROM table_refs WHERE table_name = ? ORDER BY path, line LIMIT 600'),
@@ -207,8 +209,9 @@ export function createQuery({ store, log }) {
       WHERE m.kind = 'method' AND (t.name LIKE '%Controller' OR t.name LIKE '%Resource') AND m.type <> ''
       GROUP BY m.type ORDER BY n DESC LIMIT 30`),
     methodNames: db.prepare("SELECT name FROM members WHERE kind = 'method'"),
-    controllerMapperCalls: db.prepare(`SELECT fo.fqn AS from_type, c.from_member AS member, f.path AS path, c.line AS line
-      FROM calls c JOIN owners fo ON fo.id = c.from_owner JOIN owners too ON too.id = c.to_owner
+    controllerMapperCalls: db.prepare(`SELECT fo.fqn AS from_type, fm.value AS member, f.path AS path, c.line AS line
+      FROM calls c JOIN call_strings fm ON fm.id = c.from_member_id
+      JOIN owners fo ON fo.id = c.from_owner JOIN owners too ON too.id = c.to_owner
       JOIN files f ON f.id = c.file_id
       WHERE fo.fqn LIKE '%Controller' AND too.fqn LIKE '%Mapper' LIMIT 20`),
     exceptionTypes: db.prepare("SELECT name, extends FROM types WHERE name LIKE '%Exception' LIMIT 200"),
@@ -224,24 +227,26 @@ export function createQuery({ store, log }) {
         AND (t.name LIKE '%ServiceImpl' OR t.name LIKE '%QueryImpl' OR t.name LIKE '%Manager')
         AND m.name GLOB '[a-z]*'
         AND instr(f.path, 'src\\test') = 0 AND instr(f.path, 'src/test') = 0
-        AND NOT EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.to_owner = o.id WHERE o.fqn = t.fqn AND c.name = m.name)
+        AND NOT EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.to_owner = o.id JOIN call_strings n ON n.id = c.name_id WHERE o.fqn = t.fqn AND n.value = m.name)
         AND NOT EXISTS (SELECT 1 FROM members im JOIN types it ON it.id = im.type_id WHERE it.kind = 'interface' AND im.kind = 'method' AND im.name = m.name)
       LIMIT 400`),
-    annotationsByName: db.prepare(`SELECT a.name AS name, a.owner_type AS owner_type, a.owner_member AS owner_member,
+    annotationsByName: db.prepare(`SELECT n.name AS name, o.fqn AS owner_type, a.owner_member AS owner_member,
       a.member_kind AS member_kind, a.line AS line, f.path AS path
-      FROM annotations a JOIN files f ON f.id = a.file_id
-      WHERE a.name LIKE ? ORDER BY a.owner_type, a.line LIMIT 200`),
-    annotationCounts: db.prepare('SELECT name, COUNT(*) AS n FROM annotations GROUP BY name ORDER BY n DESC LIMIT 40'),
+      FROM annotations a JOIN annotation_names n ON n.id = a.name_id JOIN owners o ON o.id = a.owner_type_id JOIN files f ON f.id = a.file_id
+      WHERE n.name LIKE ? ORDER BY o.fqn, a.line LIMIT 200`),
+    annotationCounts: db.prepare('SELECT n.name AS name, COUNT(*) AS n FROM annotations a JOIN annotation_names n ON n.id = a.name_id GROUP BY n.name ORDER BY n DESC LIMIT 40'),
     // One pass over the proxy-sensitive annotations; the audit sorts the rows
     // into rules (private target, self-invocation, non-public @Scheduled).
-    proxyAnnotations: db.prepare(`SELECT a.name AS annotation, t.fqn AS fqn, m.name AS name, m.line AS line,
+    proxyAnnotations: db.prepare(`SELECT n.name AS annotation, t.fqn AS fqn, m.name AS name, m.line AS line,
       m.modifiers AS modifiers, f.path AS path,
       EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.from_owner = o.id
-        WHERE o.fqn = t.fqn AND c.to_owner = o.id AND c.name = m.name AND c.from_member <> m.name) AS self_call
-      FROM annotations a JOIN files f ON f.id = a.file_id JOIN types t ON t.fqn = a.owner_type
+        JOIN call_strings cn ON cn.id = c.name_id JOIN call_strings cfm ON cfm.id = c.from_member_id
+        WHERE o.fqn = t.fqn AND c.to_owner = o.id AND cn.value = m.name AND cfm.value <> m.name) AS self_call
+      FROM annotations a JOIN annotation_names n ON n.id = a.name_id JOIN owners o ON o.id = a.owner_type_id
+      JOIN files f ON f.id = a.file_id JOIN types t ON t.fqn = o.fqn
       JOIN members m ON m.type_id = t.id AND m.name = a.owner_member AND m.kind = 'method'
-      WHERE a.name IN ('Transactional', 'Async', 'Cacheable', 'CachePut', 'CacheEvict', 'Scheduled')
-      GROUP BY a.name, t.fqn, m.name LIMIT 2000`),
+      WHERE n.name IN ('Transactional', 'Async', 'Cacheable', 'CachePut', 'CacheEvict', 'Scheduled')
+      GROUP BY n.name, t.fqn, m.name LIMIT 2000`),
     membersOfTypeAll: db.prepare(`SELECT m.name AS name, m.kind AS kind, m.line AS line, m.arity AS arity
       FROM members m JOIN types t ON t.id = m.type_id WHERE t.fqn = ? LIMIT 80`),
   }
@@ -821,7 +826,7 @@ export function createQuery({ store, log }) {
       const typeAnnotations = new Map()
       const memberAnnotations = new Map()
       try {
-        const rows = db.prepare(`SELECT owner_type, owner_member, name FROM annotations WHERE owner_type IN (${typeFqns.map(() => '?').join(',')})`)
+        const rows = db.prepare(`SELECT o.fqn AS owner_type, a.owner_member, n.name AS name FROM annotations a JOIN annotation_names n ON n.id = a.name_id JOIN owners o ON o.id = a.owner_type_id WHERE o.fqn IN (${typeFqns.map(() => '?').join(',')})`)
           .all(...typeFqns)
         for (const row of rows) {
           if (row.owner_member) {
@@ -913,7 +918,7 @@ export function createQuery({ store, log }) {
     if (memberRow) {
       let annotations = []
       try {
-        annotations = db.prepare('SELECT name FROM annotations WHERE owner_type = ? AND owner_member = ?').all(location.container || '', memberRow.name).map(row => row.name)
+        annotations = db.prepare('SELECT n.name AS name FROM annotations a JOIN annotation_names n ON n.id = a.name_id JOIN owners o ON o.id = a.owner_type_id WHERE o.fqn = ? AND a.owner_member = ?').all(location.container || '', memberRow.name).map(row => row.name)
       } catch { /* optional */ }
       return {
         signature: memberRow.signature,
@@ -929,7 +934,7 @@ export function createQuery({ store, log }) {
     if (typeRow) {
       let annotations = []
       try {
-        annotations = db.prepare('SELECT name FROM annotations WHERE owner_type = ? AND owner_member IS NULL').all(typeRow.fqn).map(row => row.name)
+        annotations = db.prepare('SELECT n.name AS name FROM annotations a JOIN annotation_names n ON n.id = a.name_id JOIN owners o ON o.id = a.owner_type_id WHERE o.fqn = ? AND a.owner_member IS NULL').all(typeRow.fqn).map(row => row.name)
       } catch { /* optional */ }
       return { signature: typeRow.fqn + ' (' + typeRow.kind + ')', doc: typeRow.doc || '', kind: typeRow.kind, name: typeRow.name, annotations }
     }
@@ -3056,9 +3061,9 @@ export function createQuery({ store, log }) {
       JOIN types t ON t.fqn = o.fqn JOIN files f ON f.id = t.file_id
       WHERE c.to_owner = ? LIMIT 40`)
     const callerByMember = db.prepare(`SELECT DISTINCT t.fqn AS fqn, t.name AS name, f.path AS path, 'call' AS via
-      FROM calls c JOIN owners o ON o.id = c.from_owner
+      FROM calls c JOIN call_strings n ON n.id = c.name_id JOIN owners o ON o.id = c.from_owner
       JOIN types t ON t.fqn = o.fqn JOIN files f ON f.id = t.file_id
-      WHERE c.to_owner = ? AND c.name = ? LIMIT 40`)
+      WHERE c.to_owner = ? AND n.value = ? LIMIT 40`)
     for (const type of types) {
       const owner = ownerIdOf(type)
       if (owner >= 0) {

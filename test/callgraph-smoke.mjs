@@ -58,14 +58,16 @@ const query = createQuery({ store, log: () => {} })
 // Lombok-generated accessors and other code-gen leaves no member row, and the
 // graph is expected to stop there.
 const edges = store.db.prepare(`
-  SELECT fo.fqn AS from_type, c.from_member AS from_member, too.fqn AS to_type, c.name AS name
+  SELECT fo.fqn AS from_type, fm.value AS from_member, too.fqn AS to_type, n.value AS name
   FROM calls c
+  JOIN call_strings fm ON fm.id = c.from_member_id
+  JOIN call_strings n ON n.id = c.name_id
   JOIN owners fo ON fo.id = c.from_owner
   JOIN owners too ON too.id = c.to_owner
-  WHERE c.kind = 'call' AND c.from_member <> ''
+  WHERE c.kind = 'call' AND fm.value <> ''
     AND EXISTS (
       SELECT 1 FROM types t JOIN members m ON m.type_id = t.id
-      WHERE t.fqn = too.fqn AND m.name = c.name
+      WHERE t.fqn = too.fqn AND m.name = n.value
     )
   ORDER BY c.id DESC LIMIT 400
 `).all()

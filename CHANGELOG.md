@@ -9,9 +9,12 @@ tag (`.github/workflows/publish.yml`).
 ### Index footprint
 
 - Content FTS is contentless: chunk text is no longer duplicated in the FTS content table.
+- Documentation tokens use a contentless FTS index; `docs` no longer stores the token string.
 - Identifier FTS is external content over `file_terms`; the identifier list is stored once.
+- Annotation names and owner types are dictionary IDs (`annotation_names`, `owners`).
+- Call member/name strings are dictionary IDs (`call_strings`).
 - FTS `optimize` + `VACUUM` run for a full pass and automatically after 15 builds or 7 days; **More actions → Compact index** / `POST /code-view/index/compact` forces it now.
-- Schema 27; an older content-FTS layout self-heals and forces one full reparse. Sample backend: **280.8 MB → 136.5 MB** (~18 s from scratch).
+- Schema 31; older layouts self-heal and force one full reparse. Sample backend: **280.8 MB → 101.3 MB** (~16 s from scratch).
 
 ## 1.7.0 - 2026-12-12
 

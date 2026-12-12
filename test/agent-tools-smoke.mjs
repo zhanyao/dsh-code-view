@@ -120,14 +120,16 @@ async function main() {
 
   // A direct call edge from the index: the path tool must walk it.
   const edge = db.prepare(`
-    SELECT fo.fqn AS from_type, c.from_member AS from_member, too.fqn AS to_type, c.name AS name
+    SELECT fo.fqn AS from_type, fm.value AS from_member, too.fqn AS to_type, n.value AS name
     FROM calls c
+    JOIN call_strings fm ON fm.id = c.from_member_id
+    JOIN call_strings n ON n.id = c.name_id
     JOIN owners fo ON fo.id = c.from_owner
     JOIN owners too ON too.id = c.to_owner
-    WHERE c.kind = 'call' AND c.from_member <> ''
-      AND c.from_member GLOB '[a-z]*'
-      AND c.name GLOB '[a-z]*'
-      AND EXISTS (SELECT 1 FROM types t JOIN members m ON m.type_id = t.id WHERE t.fqn = too.fqn AND m.name = c.name)
+    WHERE c.kind = 'call' AND fm.value <> ''
+      AND fm.value GLOB '[a-z]*'
+      AND n.value GLOB '[a-z]*'
+      AND EXISTS (SELECT 1 FROM types t JOIN members m ON m.type_id = t.id WHERE t.fqn = too.fqn AND m.name = n.value)
     LIMIT 1
   `).get()
   if (edge) {
@@ -141,7 +143,7 @@ async function main() {
     SELECT t.fqn AS fqn, m.name AS name, m.line AS line, f.path AS path
     FROM members m JOIN types t ON t.id = m.type_id JOIN files f ON f.id = m.file_id
     WHERE m.kind = 'method' AND t.fqn <> '' AND m.name GLOB '[a-z]*'
-      AND EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.to_owner = o.id WHERE o.fqn = t.fqn AND c.name = m.name)
+      AND EXISTS (SELECT 1 FROM owners o JOIN calls c ON c.to_owner = o.id JOIN call_strings n ON n.id = c.name_id WHERE o.fqn = t.fqn AND n.value = m.name)
     LIMIT 1
   `).get()
   if (called) {
@@ -162,9 +164,10 @@ async function main() {
         SELECT 1 FROM types t2
         JOIN members m2 ON m2.type_id = t2.id
         JOIN owners o2 ON o2.fqn = t2.fqn
-        JOIN calls c ON c.to_owner = o2.id AND c.name = m2.name
+        JOIN calls c ON c.to_owner = o2.id AND c.name_id = (SELECT id FROM call_strings WHERE value = m2.name)
         JOIN owners o3 ON o3.id = c.from_owner
-        WHERE o3.fqn = t.fqn AND c.from_member = m.name
+        JOIN call_strings fm ON fm.id = c.from_member_id
+        WHERE o3.fqn = t.fqn AND fm.value = m.name
       )
     LIMIT 1
   `).get()
@@ -238,7 +241,7 @@ async function main() {
   const candidates = db.prepare(`
     SELECT DISTINCT t.fqn AS fqn, m.name AS name FROM members m JOIN types t ON t.id = m.type_id
     WHERE m.kind = 'method' AND m.name GLOB '[a-z]*' AND EXISTS (
-      SELECT 1 FROM owners o JOIN calls c ON c.from_owner = o.id WHERE o.fqn = t.fqn AND c.from_member = m.name
+      SELECT 1 FROM owners o JOIN calls c ON c.from_owner = o.id JOIN call_strings fm ON fm.id = c.from_member_id WHERE o.fqn = t.fqn AND fm.value = m.name
     ) LIMIT 40
   `).all()
   let expanded = null

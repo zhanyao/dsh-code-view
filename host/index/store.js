@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '27'
+const SCHEMA_VERSION = '31'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -91,12 +91,16 @@ CREATE TABLE IF NOT EXISTS owners (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   fqn TEXT UNIQUE NOT NULL
 );
+CREATE TABLE IF NOT EXISTS call_strings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  value TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   file_id INTEGER NOT NULL,
   from_owner INTEGER NOT NULL,
-  from_member TEXT NOT NULL,
-  name TEXT NOT NULL,
+  from_member_id INTEGER NOT NULL REFERENCES call_strings(id),
+  name_id INTEGER NOT NULL REFERENCES call_strings(id),
   arity INTEGER,
   kind TEXT,
   to_owner INTEGER,
@@ -104,8 +108,8 @@ CREATE TABLE IF NOT EXISTS calls (
   line INTEGER NOT NULL,
   col INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_calls_from ON calls(from_owner, from_member);
-CREATE INDEX IF NOT EXISTS idx_calls_to ON calls(to_owner, name);
+CREATE INDEX IF NOT EXISTS idx_calls_from ON calls(from_owner, from_member_id);
+CREATE INDEX IF NOT EXISTS idx_calls_to ON calls(to_owner, name_id);
 CREATE INDEX IF NOT EXISTS idx_calls_file ON calls(file_id);
 -- Tables named by mapper SQL. One row per (statement, table): schema changes and
 -- "who reads this table" questions start here.
@@ -144,8 +148,7 @@ CREATE TABLE IF NOT EXISTS docs (
   line INTEGER NOT NULL,
   kind TEXT,
   name TEXT NOT NULL,
-  body TEXT NOT NULL,
-  tokens TEXT NOT NULL
+  body TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_docs_file ON docs(file_id);
 -- Plain identifier list per file: a leading-wildcard LIKE over this table finds
@@ -170,17 +173,20 @@ CREATE INDEX IF NOT EXISTS idx_content_chunks_path ON content_chunks(path);
 -- Java file.
 -- Annotations per type/member: needed for rules that are invisible in the call
 -- graph (@Transactional boundaries, @Scheduled jobs, DI wiring hints).
+CREATE TABLE IF NOT EXISTS annotation_names (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS annotations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   file_id INTEGER NOT NULL,
-  owner_type TEXT NOT NULL,
+  owner_type_id INTEGER NOT NULL REFERENCES owners(id),
   owner_member TEXT,
   member_kind TEXT,
-  name TEXT NOT NULL,
+  name_id INTEGER NOT NULL REFERENCES annotation_names(id),
   line INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_annotations_name ON annotations(name);
-CREATE INDEX IF NOT EXISTS idx_annotations_type ON annotations(owner_type);
+CREATE INDEX IF NOT EXISTS idx_annotations_type ON annotations(owner_type_id);
 CREATE INDEX IF NOT EXISTS idx_annotations_file ON annotations(file_id);
 -- Raw supertype declarations keep generic arguments (BaseMapper<Order>), which
 -- the Java-side extends/implements lists intentionally strip.
@@ -232,6 +238,7 @@ export function openStore(indexDir, roots) {
   // built under. Adopt it instead of silently rebuilding from scratch.
   adoptForeignDatabase(indexDir, file)
   const db = new DatabaseSync(file)
+  try { db.exec('PRAGMA journal_size_limit = 67108864') } catch { /* optional */ }
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA synchronous = NORMAL')
   // A 60 MB call graph does not fit in the 2 MB default page cache; without
@@ -240,7 +247,7 @@ export function openStore(indexDir, roots) {
   try { db.exec('PRAGMA mmap_size = 268435456') } catch { /* optional */ }
   db.exec(SCHEMA)
   try {
-    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(name UNINDEXED, body UNINDEXED, tokens, content='docs', content_rowid='id', tokenize='unicode61')")
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(tokens, content='', contentless_delete=1, tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: concept search degrades to an empty result */ }
   try {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS terms_fts USING fts5(terms, content='file_terms', content_rowid='file_id', tokenize='unicode61')")
@@ -342,6 +349,86 @@ export function openStore(indexDir, roots) {
     }
   } catch { /* older SQLite or missing file_terms keeps the previous table */ }
 
+  // v28: annotation names are dictionary-encoded. Rebuild the table when an
+  // older layout stored the full string on every row.
+  try {
+    const columns = db.prepare('PRAGMA table_info(annotations)').all().map(row => row.name)
+    if (!columns.includes('owner_type_id') || !columns.includes('name_id')) {
+      db.exec('DROP TABLE IF EXISTS annotations')
+      db.exec('DROP TABLE IF EXISTS annotation_names')
+      db.exec(`CREATE TABLE annotation_names (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE
+      );
+      CREATE TABLE annotations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_id INTEGER NOT NULL,
+        owner_type_id INTEGER NOT NULL REFERENCES owners(id),
+        owner_member TEXT,
+        member_kind TEXT,
+        name_id INTEGER NOT NULL REFERENCES annotation_names(id),
+        line INTEGER
+      );
+      CREATE INDEX idx_annotations_type ON annotations(owner_type_id);
+      CREATE INDEX idx_annotations_file ON annotations(file_id);`)
+      setMeta('needsFullReparse', '1')
+    }
+  } catch { /* missing/legacy table: SCHEMA creates the current layout */ }
+
+  // v30: documentation tokens live only in the contentless FTS index; the docs
+  // table no longer stores the token string a second time.
+  try {
+    const docsColumns = db.prepare('PRAGMA table_info(docs)').all().map(row => row.name)
+    const ftsInfo = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'docs_fts'").get()
+    const ftsSql = String(ftsInfo && ftsInfo.sql || '')
+    if (docsColumns.includes('tokens') || !ftsSql || !/content\s*=\s*''/.test(ftsSql)) {
+      db.exec('DROP TABLE IF EXISTS docs_fts')
+      db.exec('DROP TABLE IF EXISTS docs')
+      db.exec(`CREATE TABLE docs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_id INTEGER NOT NULL,
+        line INTEGER NOT NULL,
+        kind TEXT,
+        name TEXT NOT NULL,
+        body TEXT NOT NULL
+      );
+      CREATE INDEX idx_docs_file ON docs(file_id);`)
+      db.exec("CREATE VIRTUAL TABLE docs_fts USING fts5(tokens, content='', contentless_delete=1, tokenize='unicode61')")
+      setMeta('needsFullReparse', '1')
+    }
+  } catch { /* missing/legacy docs layout */ }
+
+  // v31: call member/name strings are dictionary-encoded, so the 269k-row call
+  // table and its two large indexes store integers instead of repeated names.
+  try {
+    const callColumns = db.prepare('PRAGMA table_info(calls)').all().map(row => row.name)
+    if (!callColumns.includes('from_member_id')) {
+      db.exec('DROP TABLE IF EXISTS calls')
+      db.exec('DROP TABLE IF EXISTS call_strings')
+      db.exec(`CREATE TABLE call_strings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        value TEXT NOT NULL UNIQUE
+      );
+      CREATE TABLE calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_id INTEGER NOT NULL,
+        from_owner INTEGER NOT NULL,
+        from_member_id INTEGER NOT NULL REFERENCES call_strings(id),
+        name_id INTEGER NOT NULL REFERENCES call_strings(id),
+        arity INTEGER,
+        kind TEXT,
+        to_owner INTEGER,
+        to_simple TEXT,
+        line INTEGER NOT NULL,
+        col INTEGER NOT NULL
+      );
+      CREATE INDEX idx_calls_from ON calls(from_owner, from_member_id);
+      CREATE INDEX idx_calls_to ON calls(to_owner, name_id);
+      CREATE INDEX idx_calls_file ON calls(file_id);`)
+      setMeta('needsFullReparse', '1')
+    }
+  } catch { /* missing/legacy calls layout */ }
+
   const statements = {
     upsertFile: db.prepare(`
       INSERT INTO files (path, rel, size, mtime, pkg, error) VALUES (?, ?, ?, ?, ?, ?)
@@ -385,10 +472,16 @@ export function openStore(indexDir, roots) {
     deleteConfigFileRefs: db.prepare("DELETE FROM config_refs WHERE kind = 'file'"),
     countConfigRefs: db.prepare('SELECT COUNT(*) AS n FROM config_refs'),
     deleteDocsByFile: db.prepare('DELETE FROM docs WHERE file_id = ?'),
-    insertDoc: db.prepare('INSERT INTO docs (file_id, line, kind, name, body, tokens) VALUES (?, ?, ?, ?, ?, ?)'),
+    deleteDocsFtsByFile: db.prepare('DELETE FROM docs_fts WHERE rowid IN (SELECT id FROM docs WHERE file_id = ?)'),
+    insertDoc: db.prepare('INSERT INTO docs (file_id, line, kind, name, body) VALUES (?, ?, ?, ?, ?) RETURNING id'),
+    insertDocsFts: db.prepare('INSERT INTO docs_fts (rowid, tokens) VALUES (?, ?)'),
     countDocs: db.prepare('SELECT COUNT(*) AS n FROM docs'),
     deleteAnnotationsByFile: db.prepare('DELETE FROM annotations WHERE file_id = ?'),
-    insertAnnotation: db.prepare('INSERT INTO annotations (file_id, owner_type, owner_member, member_kind, name, line) VALUES (?, ?, ?, ?, ?, ?)'),
+    insertAnnotationName: db.prepare('INSERT OR IGNORE INTO annotation_names (name) VALUES (?)'),
+    annotationNameId: db.prepare('SELECT id FROM annotation_names WHERE name = ?'),
+    insertAnnotation: db.prepare('INSERT INTO annotations (file_id, owner_type_id, owner_member, member_kind, name_id, line) VALUES (?, ?, ?, ?, ?, ?)'),
+    insertCallString: db.prepare('INSERT OR IGNORE INTO call_strings (value) VALUES (?)'),
+    callStringId: db.prepare('SELECT id FROM call_strings WHERE value = ?'),
     insertSuper: db.prepare('INSERT INTO type_supers (type_fqn, keyword, raw) VALUES (?, ?, ?)'),
     deleteSupersByFile: db.prepare('DELETE FROM type_supers WHERE type_fqn IN (SELECT fqn FROM types WHERE file_id = ?)'),
     insertTypeTable: db.prepare('INSERT OR REPLACE INTO type_tables (type_fqn, table_name) VALUES (?, ?)'),
@@ -411,6 +504,30 @@ export function openStore(indexDir, roots) {
     contentChunkIds: db.prepare('SELECT id FROM content_chunks WHERE path = ?'),
     deleteContentChunks: db.prepare('DELETE FROM content_chunks WHERE path = ?'),
     insertContentChunk: db.prepare('INSERT INTO content_chunks (path, start_line, kind) VALUES (?, ?, ?) RETURNING id'),
+  }
+  const annotationNameCache = new Map()
+  try {
+    for (const row of db.prepare('SELECT id, name FROM annotation_names').all()) annotationNameCache.set(row.name, row.id)
+  } catch { /* annotation names are created on first write */ }
+  const annotationNameId = name => {
+    let id = annotationNameCache.get(name)
+    if (id !== undefined) return id
+    statements.insertAnnotationName.run(name)
+    id = (statements.annotationNameId.get(name) || {}).id
+    if (id !== undefined) annotationNameCache.set(name, id)
+    return id
+  }
+  const callStringCache = new Map()
+  try {
+    for (const row of db.prepare('SELECT id, value FROM call_strings').all()) callStringCache.set(row.value, row.id)
+  } catch { /* call strings are created on first write */ }
+  const callStringId = value => {
+    let id = callStringCache.get(value)
+    if (id !== undefined) return id
+    statements.insertCallString.run(value)
+    id = (statements.callStringId.get(value) || {}).id
+    if (id !== undefined) callStringCache.set(value, id)
+    return id
   }
   // FTS5 is optional at build time: without it references fall back to a scan.
   try {
@@ -481,7 +598,7 @@ export function openStore(indexDir, roots) {
       const placeholders = Array.from({ length: chunk.length }, () => '(?,?,?,?,?,?,?,?,?,?)').join(',')
       let statement = callStatements.get(chunk.length)
       if (!statement) {
-        statement = db.prepare('INSERT INTO calls (file_id, from_owner, from_member, name, arity, kind, to_owner, to_simple, line, col) VALUES ' + placeholders)
+        statement = db.prepare('INSERT INTO calls (file_id, from_owner, from_member_id, name_id, arity, kind, to_owner, to_simple, line, col) VALUES ' + placeholders)
         callStatements.set(chunk.length, statement)
       }
       statement.run(...chunk.flat())
@@ -575,6 +692,7 @@ export function openStore(indexDir, roots) {
         statements.deleteTypesByFile.run(fileId)
         statements.deleteCallsByFile.run(fileId)
         statements.deleteConfigRefsByPath.run(filePath)
+        statements.deleteDocsFtsByFile.run(fileId)
         statements.deleteDocsByFile.run(fileId)
         statements.deleteAnnotationsByFile.run(fileId)
       }
@@ -628,7 +746,7 @@ export function openStore(indexDir, roots) {
           const fromOwner = ownerIdOf(call.fromType)
           if (fromOwner === null) continue
           callRows.push([
-            fileId, fromOwner, call.fromMember, call.name, call.arity ?? null, call.kind || 'call',
+            fileId, fromOwner, callStringId(call.fromMember), callStringId(call.name), call.arity ?? null, call.kind || 'call',
             ownerIdOf(call.toType), call.toSimple || '', call.line, call.col,
           ])
         }
@@ -647,7 +765,8 @@ export function openStore(indexDir, roots) {
       for (const item of documented) {
         const tokens = tokenize(item.body + ' ' + item.name)
         if (tokens.length === 0) continue
-        statements.insertDoc.run(fileId, item.line || 1, item.kind || '', item.name || '', item.body || '', tokens.join(' '))
+        const docRow = statements.insertDoc.get(fileId, item.line || 1, item.kind || '', item.name || '', item.body || '')
+        if (docRow && docRow.id) statements.insertDocsFts.run(docRow.id, tokens.join(' '))
       }
       const identifiers = Array.isArray(parsed.identifiers) ? parsed.identifiers : []
       // terms_fts is an external-content index over file_terms: delete the old
@@ -657,16 +776,20 @@ export function openStore(indexDir, roots) {
       else statements.deleteFileTerms.run(fileId)
       if (statements.insertTerms && identifiers.length > 0) statements.insertTerms.run(fileId, identifiers.join(' '))
       for (const type of parsed.types || []) {
+        const typeOwnerId = ownerIdOf(type.fqn)
         for (const annotation of type.annotations || []) {
-          if (!annotation) continue
-          statements.insertAnnotation.run(fileId, type.fqn, null, 'type', annotation, type.line || 1)
+          if (!annotation || !typeOwnerId) continue
+          const nameId = annotationNameId(annotation)
+          if (nameId !== undefined) statements.insertAnnotation.run(fileId, typeOwnerId, null, 'type', nameId, type.line || 1)
         }
       }
       for (const member of parsed.members || []) {
         if (!member.owner) continue
+        const memberOwnerId = ownerIdOf(member.owner)
         for (const annotation of member.annotations || []) {
-          if (!annotation) continue
-          statements.insertAnnotation.run(fileId, member.owner, member.name, member.kind, annotation, member.line || 1)
+          if (!annotation || !memberOwnerId) continue
+          const nameId = annotationNameId(annotation)
+          if (nameId !== undefined) statements.insertAnnotation.run(fileId, memberOwnerId, member.name, member.kind, nameId, member.line || 1)
         }
       }
       if (text) writeContent(filePath, 'java', text)
@@ -681,6 +804,9 @@ export function openStore(indexDir, roots) {
     statements.deleteMembersByFile.run(fileId)
     statements.deleteTypesByFile.run(fileId)
     statements.deleteCallsByFile.run(fileId)
+    statements.deleteDocsFtsByFile.run(fileId)
+    statements.deleteDocsByFile.run(fileId)
+    statements.deleteAnnotationsByFile.run(fileId)
     if (statements.deleteTermsByFile) statements.deleteTermsByFile.run(fileId)
     statements.deleteFileTerms.run(fileId)
     statements.deleteFile.run(fileId)
@@ -731,12 +857,8 @@ export function openStore(indexDir, roots) {
   }
 
   function rebuildDocs() {
-    try {
-      db.exec("INSERT INTO docs_fts(docs_fts) VALUES('rebuild')")
-      return true
-    } catch {
-      return false
-    }
+    // Documentation rows are indexed at write time; a rebuild is unnecessary.
+    return true
   }
 
 
@@ -795,10 +917,15 @@ export function openStore(indexDir, roots) {
           try { db.exec(`INSERT INTO ${table}(${table}) VALUES('optimize')`) } catch { /* missing FTS5/table */ }
         }
         db.exec('VACUUM')
+        try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)') } catch { /* active readers keep the WAL */ }
         setMeta('lastReclaim', String(Date.now()))
         setMeta('buildsSinceReclaim', '0')
         return true
       } catch { return false }
+    },
+    /** Truncate a checkpointed WAL after a build; busy readers leave it for later. */
+    checkpoint() {
+      try { return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() } catch { return null }
     },
     /** Count one completed build and return the new counter. */
     noteBuild() {

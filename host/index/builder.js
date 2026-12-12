@@ -542,6 +542,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         }
         lastFinished = Date.now()
         running = null
+        if (!progress.error) {
+          try { store.checkpoint?.() } catch { /* active readers keep the WAL */ }
+        }
         if (typeof onIndexFinish === 'function') {
           try { void onIndexFinish(progress) } catch { /* export must not break indexing */ }
         }

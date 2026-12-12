@@ -53,9 +53,10 @@ function memberMap(db) {
 function callersOf(db, member, limit) {
   const owner = db.prepare('SELECT id FROM owners WHERE fqn = ?').get(member.fqn)
   if (!owner) return []
-  const rows = db.prepare(`SELECT fo.fqn AS from_type, c.from_member AS member, f.path AS path, c.line AS line, c.arity AS arity
-    FROM calls c JOIN owners fo ON fo.id = c.from_owner JOIN files f ON f.id = c.file_id
-    WHERE c.to_owner = ? AND c.name = ? LIMIT ?`).all(owner.id, member.name, Math.max(1, limit))
+  const rows = db.prepare(`SELECT fo.fqn AS from_type, fm.value AS member, f.path AS path, c.line AS line, c.arity AS arity
+    FROM calls c JOIN call_strings fm ON fm.id = c.from_member_id JOIN call_strings n ON n.id = c.name_id
+    JOIN owners fo ON fo.id = c.from_owner JOIN files f ON f.id = c.file_id
+    WHERE c.to_owner = ? AND n.value = ? LIMIT ?`).all(owner.id, member.name, Math.max(1, limit))
   return rows
     .filter(row => member.arity === null || member.arity === undefined || row.arity === null || Number(row.arity) === Number(member.arity))
     .map(row => ({ type: row.from_type, member: row.member, path: row.path, line: row.line }))

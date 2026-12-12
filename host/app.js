@@ -8,7 +8,7 @@
  * picks a directory from the page, and the choice persists under DSH_HOME.
  */
 
-import { promises as fs, readFileSync, renameSync, statSync } from 'node:fs'
+import { promises as fs, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { createBuilder } from './index/builder.js'
@@ -309,9 +309,34 @@ function pluginVersionOf(dir) {
  * tree: a recursive fs.watch on a large repository costs handles and wakeups for
  * every build output and editor temp file.
  */
+/**
+ * A query-layer failure renames the index to `<db>.broken-<timestamp>` before a
+ * clean rebuild. Those copies can be hundreds of MB and older code never
+ * removed them, so startup prunes them and a successful recovery deletes its
+ * own backup. The index is reproducible from source; the backup only protects a
+ * recovery that is still in progress.
+ */
+function pruneBrokenIndexes(indexDir, log) {
+  let names = []
+  try { names = readdirSync(indexDir) } catch { return 0 }
+  let removed = 0
+  for (const name of names) {
+    if (!/\.broken-\d+(?:-(?:wal|shm))?$/.test(name)) continue
+    const file = join(indexDir, name)
+    try {
+      const bytes = statSync(file).size
+      unlinkSync(file)
+      removed += 1
+      log(`removed stale index backup ${name} (${Math.round(bytes / 1048576)} MB)`)
+    } catch { /* a host may still hold the sidecar; retry next start */ }
+  }
+  return removed
+}
+
 async function createSession({ roots, exclude, indexDir, log, onIndexFinish, pluginVersion }) {
   if (roots.length === 0) return null
   await prepareStateDirectory({ root: roots[0], stateDir: dirname(indexDir), pluginVersion, log })
+  pruneBrokenIndexes(indexDir, log)
   let store = openStore(indexDir, roots)
   let builder = createBuilder({ roots, exclude, store, log, onIndexFinish })
   let query = null
@@ -328,6 +353,12 @@ async function createSession({ roots, exclude, indexDir, log, onIndexFinish, plu
     store = openStore(indexDir, roots)
     builder = createBuilder({ roots, exclude, store, log, onIndexFinish })
     query = createQuery({ store, log })
+    try {
+      for (const suffix of ['', '-wal', '-shm']) {
+        try { unlinkSync(broken + suffix) } catch { /* sidecars may be held */ }
+      }
+      log('removed recovered index backup ' + basename(broken))
+    } catch { /* recovered backup cleanup is best effort */ }
   }
   const timer = setTimeout(() => builder.autoStart(), 2500)
   return {
