@@ -4,12 +4,18 @@ All notable changes to dsh-code-view. Versions follow the package version in
 `package.json`; a release is cut only when the maintainer bumps it and pushes a
 tag (`.github/workflows/publish.yml`).
 
-## Unreleased
+## 1.7.0 - 2026-12-12
 
 ### Report
 
 - Header chart button opens an **Agent report** popup: all agent tool calls (`pwsh`/`read`/`grep` included), success rate, duration, output tokens, `code_*` share, tool breakdown, project profile, recent calls, 7/30/90/all ranges, CSV export and clear.
 - Token savings are estimated only for `code_*` calls; records live in `$DSH_HOME/code-view/report.db` (180-day retention), page-run panels are excluded.
+
+### Visibility and packaging
+
+- Code view registers before Trace (order 5) and declares the conversation/settings slot dependencies, so the tab survives narrow headers and restarts.
+- Local package name aligns with the DSH loader id; the npm artifact keeps the scoped name via a rename + rebuild in the publish workflow.
+- Client caches are recoverable; a bundled client id must equal the package name the module graph uses.
 
 ### Enforcement and write tools
 

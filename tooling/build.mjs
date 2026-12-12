@@ -14,10 +14,10 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 const source = await readFile(join(root, 'client', 'main.js'), 'utf8')
-// The npm package name may be scoped (@scope/name); the plugin id the host
-// registers stays the stable, unscoped name exported by index.js.
-const indexSource = await readFile(join(root, 'index.js'), 'utf8')
-const pluginId = (/export const name\s*=\s*'([^']+)'/.exec(indexSource) || [])[1] || 'dsh-code-view'
+// The browser registration id must equal the package name DSH's client module
+// graph uses: `dsh-code-view` for the local/profile link and the scoped name for
+// the npm artifact (the publish workflow renames and rebuilds).
+const pluginId = pkg.name || 'dsh-code-view'
 
 const build = Date.now().toString(36)
 const stamped = source.replace("'__BUILD_ID__'", JSON.stringify(build))

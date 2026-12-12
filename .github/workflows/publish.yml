@@ -61,6 +61,7 @@ jobs:
           pkg.name = '@zhanyao666/dsh-code-view'
           fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n')
           NODE
+          npm run build
           npm publish --provenance --access public
           git checkout -- package.json
 
@@ -99,6 +100,7 @@ jobs:
           NODE
           npm config set @zhanyao:registry https://npm.pkg.github.com
           npm config set //npm.pkg.github.com/:_authToken "$NODE_AUTH_TOKEN"
+          npm run build
           if npm view "@zhanyao/dsh-code-view@$VERSION" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
             echo "mirror @zhanyao/dsh-code-view@$VERSION already exists"
           else
