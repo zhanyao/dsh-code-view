@@ -511,16 +511,16 @@ const STYLES = `
   --cv-bg: var(--dsw-alias-bg-base, #131519);
   --cv-panel: var(--dsw-alias-bg-layer-1, #191c22);
   --cv-panel-2: var(--dsw-alias-bg-overlay, #1e222a);
-  --cv-code-bg: var(--dsw-alias-bg-document-preview, #0f1115);
-  --cv-border: var(--dsw-alias-border-l3, #272c35);
+  --cv-code-bg: var(--dsw-alias-bg-document-preview, var(--dsw-alias-bg-base, #0f1115));
+  --cv-border: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2, #272c35));
   --cv-border-soft: var(--dsw-alias-border-l1, #20242b);
   --cv-text: var(--dsw-alias-label-primary, #dce0e6);
   --cv-muted: var(--dsw-alias-label-secondary, #8d95a3);
-  --cv-faint: var(--dsw-alias-label-tertiary, #5d6472);
-  --cv-accent: var(--dsw-alias-state-business-primary, #4d8dff);
+  --cv-faint: var(--dsw-alias-label-tertiary, color-mix(in srgb, var(--dsw-alias-label-secondary, #8d95a3) 62%, transparent));
+  --cv-accent: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #4d8dff));
   --cv-accent-soft: color-mix(in srgb, var(--cv-accent) 16%, transparent);
-  --cv-hover: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.045));
-  --cv-active: var(--dsw-alias-interactive-bg-hover-accent, rgba(77,141,255,.14));
+  --cv-hover: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--dsw-alias-label-primary, #dce0e6) 6%, transparent));
+  --cv-active: var(--dsw-alias-interactive-bg-hover-accent, color-mix(in srgb, var(--dsw-alias-brand-primary, #4d8dff) 16%, transparent));
   --cv-kw: #c792ea; --cv-typ: #ffcb6b; --cv-str: #c3e88d; --cv-num: #f78c6c;
   --cv-cmt: #667085; --cv-ann: #82aaff; --cv-op: #89ddff; --cv-ident: var(--cv-text);
   --cv-shadow: 0 18px 48px var(--dsw-alias-bg-mask-3, rgba(0,0,0,.5));
@@ -531,16 +531,16 @@ const STYLES = `
   --cv-bg: var(--dsw-alias-bg-base, #ffffff);
   --cv-panel: var(--dsw-alias-bg-layer-1, #f7f8fa);
   --cv-panel-2: var(--dsw-alias-bg-overlay, #eef1f5);
-  --cv-code-bg: var(--dsw-alias-bg-document-preview, #ffffff);
-  --cv-border: var(--dsw-alias-border-l3, #e2e6ec);
+  --cv-code-bg: var(--dsw-alias-bg-document-preview, var(--dsw-alias-bg-base, #ffffff));
+  --cv-border: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2, #e2e6ec));
   --cv-border-soft: var(--dsw-alias-border-l1, #edf0f4);
   --cv-text: var(--dsw-alias-label-primary, #1f2328);
   --cv-muted: var(--dsw-alias-label-secondary, #5f6b7a);
-  --cv-faint: var(--dsw-alias-label-tertiary, #99a2b1);
-  --cv-accent: var(--dsw-alias-state-business-primary, #0969da);
+  --cv-faint: var(--dsw-alias-label-tertiary, color-mix(in srgb, var(--dsw-alias-label-secondary, #5f6b7a) 72%, transparent));
+  --cv-accent: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #0969da));
   --cv-accent-soft: color-mix(in srgb, var(--cv-accent) 12%, transparent);
-  --cv-hover: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.045));
-  --cv-active: var(--dsw-alias-interactive-bg-hover-accent, rgba(9,105,218,.10));
+  --cv-hover: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--dsw-alias-label-primary, #1f2328) 6%, transparent));
+  --cv-active: var(--dsw-alias-interactive-bg-hover-accent, color-mix(in srgb, var(--dsw-alias-brand-primary, #0969da) 12%, transparent));
   --cv-kw: #cf222e; --cv-typ: #953800; --cv-str: #0a3069; --cv-num: #0550ae;
   --cv-cmt: #6e7781; --cv-ann: #8250df; --cv-op: #57606a; --cv-ident: var(--cv-text);
   --cv-shadow: 0 18px 48px var(--dsw-alias-bg-mask-3, rgba(31,35,40,.16));
@@ -613,7 +613,7 @@ const STYLES = `
 .cv-crumb:hover { background: var(--cv-hover); color: var(--cv-text); }
 .cv-crumb-sep { color: var(--cv-faint); opacity:.7; }
 .cv-code-wrap { flex:1 1 auto; min-height:0; overflow:auto; background: var(--cv-code-bg);
-  font-family: var(--dsw-alias-font-mono, ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace);
+  font-family: var(--dsh-font-family-code, var(--dsw-alias-font-mono, ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace));
   font-size: 12.8px; line-height: 20px; tab-size: 4; }
 .cv-code { min-width:100%; padding:10px 0 40px; }
 .cv-code-area { flex:1 1 auto; min-height:0; position:relative; display:flex; }
