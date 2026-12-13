@@ -36,11 +36,20 @@ const DICT = {
     emptyHint: '从左侧项目树选择，或使用快速打开',
     emptyKeys: [['Ctrl+P', '快速打开'], ['Ctrl+Click', '跳转定义'], ['Shift+F12', '查找引用'], ['Ctrl+Shift+F', '全项目搜索']],
     loading: '加载中…', close: '关闭', refresh: '刷新', collapse: '折叠全部', lines: '行',
-    settingsTitle: '代码索引设置', save: '保存', savedToast: '设置已保存',
+    settingsTitle: '代码查看', save: '保存', savedToast: '设置已保存',
     excludeLabel: '排除目录（逗号分隔）', refreshLabel: '后台增量刷新（分钟，0 = 关闭）',
     exportLabel: '构建后导出索引文档', instrLabel: '向系统提示注入工具路由说明', nudgeLabel: 'grep/read 时提示使用 code_* 工具',
     enforceLabel: '强制 code_*（拦截原生 read/grep/shell 读与 edit/write）',
-    settingsHint: '排除目录立即生效；其余项在下次插件加载/导出时生效',
+    settingsHint: '排除目录、后台刷新和强制 code_* 立即生效；导出在下次构建时生效；Agent 提示开关在下次插件加载时生效',
+    settingsSubtitle: '配置索引范围、刷新策略与 Agent 工具行为',
+    settingsStatus: '索引状态', settingsFiles: '文件', settingsTypes: '类型', settingsMembers: '成员', settingsCalls: '调用边',
+    settingsScope: '索引范围', settingsScopeHint: '逗号分隔的目录名；留空时仍会排除插件自己的 .dsh-code-view 目录。',
+    settingsMaintenance: '索引维护', settingsRefreshHint: '0 表示关闭定时刷新；修改后立即重新计时。',
+    settingsAgent: 'Agent 行为', settingsAgentHint: '控制系统提示、工具提示和原生工具拦截。',
+    settingsRefreshIndex: '刷新索引', settingsCompactIndex: '压缩索引', settingsRefreshStarted: '索引刷新已开始',
+    settingsCompacted: '索引已压缩', settingsStatusError: '索引异常',
+    settingsChecking: '检测中…', settingsNoProject: '未选择项目',
+    settingsNoProjectHint: '打开「代码」页并选择项目目录后，这里会显示索引状态。',
     searchPlaceholder: '按文件名搜索…', noResult: '没有匹配的文件', quickOpen: '快速打开',
     outline: '大纲', references: '引用', candidates: '选择声明', noDefinition: '这里没有可跳转的定义', peekOpen: '打开文件', noTestPair: '没有找到对应的测试/源码文件',
     noReferences: '没有找到引用', indexBuilding: '索引中', indexReady: '索引就绪',
@@ -60,11 +69,20 @@ const DICT = {
     emptyHint: 'Pick one from the project tree, or use quick open',
     emptyKeys: [['Ctrl+P', 'Quick open'], ['Ctrl+Click', 'Go to definition'], ['Shift+F12', 'Find references']],
     loading: 'Loading…', close: 'Close', refresh: 'Refresh', collapse: 'Collapse all', lines: 'lines',
-    settingsTitle: 'Code index settings', save: 'Save', savedToast: 'Settings saved',
+    settingsTitle: 'Code View', save: 'Save', savedToast: 'Settings saved',
     excludeLabel: 'Excluded folders (comma separated)', refreshLabel: 'Background refresh (minutes, 0 = off)',
     exportLabel: 'Export index documents after a build', instrLabel: 'Inject tool routing into the system prompt', nudgeLabel: 'Nudge grep/read toward code_* tools',
     enforceLabel: 'Enforce code_* (block native read/grep/shell reads and edit/write)',
-    settingsHint: 'Excluded folders apply now; the rest apply on the next plugin load/export',
+    settingsHint: 'Exclusion, refresh and enforcement apply now; export applies on the next build; agent hints apply on the next plugin load',
+    settingsSubtitle: 'Configure index scope, refresh policy and agent tooling behaviour',
+    settingsStatus: 'Index status', settingsFiles: 'Files', settingsTypes: 'Types', settingsMembers: 'Members', settingsCalls: 'Call edges',
+    settingsScope: 'Index scope', settingsScopeHint: 'Comma-separated folder names; the plugin always excludes its own .dsh-code-view directory.',
+    settingsMaintenance: 'Index maintenance', settingsRefreshHint: '0 disables periodic refresh; changes restart the timer immediately.',
+    settingsAgent: 'Agent behaviour', settingsAgentHint: 'Control prompt routing, tool nudges and native-tool enforcement.',
+    settingsRefreshIndex: 'Refresh index', settingsCompactIndex: 'Compact index', settingsRefreshStarted: 'Index refresh started',
+    settingsCompacted: 'Index compacted', settingsStatusError: 'Index error',
+    settingsChecking: 'Checking…', settingsNoProject: 'No project selected',
+    settingsNoProjectHint: 'Open the Code page and choose a project directory to see its index status here.',
     searchPlaceholder: 'Search by file name…', noResult: 'No matching files', quickOpen: 'Quick open',
     outline: 'Outline', references: 'References', candidates: 'Choose declaration', noDefinition: 'No definition here', peekOpen: 'Open file', noTestPair: 'No matching test/source file',
     noReferences: 'No references found', indexBuilding: 'Indexing', indexReady: 'Index ready',
@@ -734,6 +752,40 @@ const STYLES = `
 .cv-settings-check { display:flex; align-items:center; gap:8px; font-size:12px; color: var(--cv-text); }
 .cv-settings-hint { font-size:11px; color: var(--cv-faint); line-height:1.5; }
 .cv-settings-actions { display:flex; justify-content:flex-end; gap:8px; padding:10px 16px 14px; }
+
+/* native Settings → Code index page */
+.cv-settings-section { display:flex; flex-direction:column; height:100%; overflow:auto; z-index:auto; background:var(--cv-bg); }
+.cv-settings-wrap { display:flex; flex:1 1 auto; flex-direction:column; gap:16px; max-width:780px; min-height:100%; margin:0 auto; padding:28px 28px 18px; box-sizing:border-box; }
+.cv-settings-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
+.cv-settings-heading { margin:0; font-size:20px; font-weight:650; letter-spacing:-.2px; color:var(--cv-text); }
+.cv-settings-subheading { margin-top:6px; font-size:12px; line-height:1.5; color:var(--cv-muted); }
+.cv-settings-badge { display:inline-flex; align-items:center; gap:6px; flex:0 0 auto; padding:4px 9px; border:1px solid var(--cv-border); border-radius:999px; background:var(--cv-panel-2); font-size:10.5px; color:var(--cv-muted); white-space:nowrap; }
+.cv-settings-badge::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--cv-faint); }
+.cv-settings-badge.is-ready::before { background:#3fb950; }
+.cv-settings-badge.is-building::before { background:#d29922; }
+.cv-settings-badge.is-error::before { background:#f85149; }
+.cv-settings-card { background:var(--cv-panel); border:1px solid var(--cv-border); border-radius:12px; padding:16px 18px; box-sizing:border-box; }
+.cv-settings-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.cv-settings-card-title { margin:0; font-size:13px; font-weight:600; color:var(--cv-text); }
+.cv-settings-card-desc { margin-top:4px; font-size:11.5px; line-height:1.5; color:var(--cv-faint); }
+.cv-settings-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(96px,1fr)); gap:8px; margin-top:12px; }
+.cv-settings-stat { display:flex; flex-direction:column; gap:2px; padding:9px 10px; border:1px solid var(--cv-border-soft); border-radius:8px; background:var(--cv-panel-2); min-width:0; }
+.cv-settings-stat b { font-size:15px; font-weight:600; color:var(--cv-text); }
+.cv-settings-stat span { font-size:10px; color:var(--cv-faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-settings-root { margin-top:10px; font-size:11px; color:var(--cv-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cv-settings-card .cv-settings-row { margin-top:12px; }
+.cv-settings-section .cv-settings-form { display:flex; flex:1 1 auto; flex-direction:column; gap:16px; padding:0; }
+.cv-settings-section .cv-settings-label { font-size:12px; font-weight:500; color:var(--cv-text); }
+.cv-settings-section .cv-settings-input { width:100%; height:32px; box-sizing:border-box; padding:0 10px; background:var(--cv-panel-2); }
+.cv-settings-check { display:flex; align-items:flex-start; gap:9px; margin-top:10px; padding-top:10px; border-top:1px solid var(--cv-border-soft); font-size:12px; line-height:1.45; color:var(--cv-text); }
+.cv-settings-check input { flex:0 0 auto; margin:2px 0 0; accent-color:var(--cv-accent); }
+.cv-settings-check span { min-width:0; }
+.cv-settings-actions-row { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+.cv-settings-message { padding:9px 11px; border-radius:7px; background:var(--cv-panel-2); color:var(--cv-muted); font-size:11.5px; }
+.cv-settings-footer { position:sticky; bottom:0; display:flex; justify-content:flex-end; gap:10px; margin-top:0; padding:8px 0 4px; background:linear-gradient(to top, var(--cv-bg) 70%, transparent); }
+.cv-settings-footer-note { margin-top:auto; padding:2px 2px 0; font-size:11px; line-height:1.5; color:var(--cv-faint); }
+.cv-settings-footer .cv-settings-hint { margin-right:auto; }
+.cv-settings-footer .cv-find-btn { flex:0 0 auto; white-space:nowrap; min-width:72px; height:30px; }
 .cv-side { width:300px; min-width:240px; max-width:420px; display:flex; flex-direction:column;
   border-left:1px solid var(--cv-border); background: var(--cv-panel); flex:0 0 auto; }
 .cv-side-head { display:flex; align-items:center; gap:4px; height:34px; padding:0 8px;
@@ -5061,12 +5113,15 @@ function AboutModal({ t, onClose }) {
 }
 
 function SettingsSection({ t }) {
+  const theme = useTheme()
   const [form, setForm] = React.useState(null)
+  const [status, setStatus] = React.useState(null)
   const [saving, setSaving] = React.useState(false)
+  const [busy, setBusy] = React.useState('')
   const [message, setMessage] = React.useState('')
   React.useEffect(() => {
     let alive = true
-    api('/settings').then(result => {
+    Promise.all([api('/settings'), api('/status').catch(() => null)]).then(([result, current]) => {
       if (!alive) return
       const stored = result.settings || {}
       setForm({
@@ -5077,10 +5132,12 @@ function SettingsSection({ t }) {
         agentNudges: stored.agentNudges !== false,
         enforceCodeFirst: stored.enforceCodeFirst !== false,
       })
+      setStatus(current)
     }).catch(failure => { if (alive) setMessage(String(failure.message || failure)) })
     return () => { alive = false }
   }, [])
   const update = (key, value) => setForm(current => (current ? { ...current, [key]: value } : current))
+  const refreshStatus = () => api('/status').then(setStatus).catch(() => {})
   const save = async () => {
     if (!form) return
     setSaving(true)
@@ -5095,15 +5152,45 @@ function SettingsSection({ t }) {
         enforceCodeFirst: form.enforceCodeFirst === true,
       })
       setMessage(t('savedToast'))
+      await refreshStatus()
     } catch (failure) {
       setMessage(String(failure.message || failure))
     } finally {
       setSaving(false)
     }
   }
-  const row = (label, control) => h('div', { className: 'cv-settings-row' }, [
+  const refreshIndex = async () => {
+    if (!hasProject) return
+    setBusy('refresh')
+    setMessage('')
+    try {
+      await api('/reindex', {})
+      setMessage(t('settingsRefreshStarted'))
+      await refreshStatus()
+    } catch (failure) {
+      setMessage(String(failure.message || failure))
+    } finally {
+      setBusy('')
+    }
+  }
+  const compactIndex = async () => {
+    if (!hasProject) return
+    setBusy('compact')
+    setMessage('')
+    try {
+      const result = await api('/index/compact', {})
+      setMessage(result && result.ok ? t('settingsCompacted') : t('failed'))
+      await refreshStatus()
+    } catch (failure) {
+      setMessage(String(failure.message || failure))
+    } finally {
+      setBusy('')
+    }
+  }
+  const row = (label, control, hint) => h('div', { key: label, className: 'cv-settings-row' }, [
     h('span', { key: 'l', className: 'cv-settings-label' }, label),
     control,
+    hint ? h('span', { key: 'h', className: 'cv-settings-hint' }, hint) : null,
   ])
   const text = (key, value, placeholder) => h('input', {
     key,
@@ -5116,23 +5203,81 @@ function SettingsSection({ t }) {
     h('input', { type: 'checkbox', checked: checked === true, onChange: event => update(key, event.target.checked) }),
     h('span', null, label),
   ])
-  return h('div', { className: 'cv-root cv-settings-section' }, [
+  const card = (title, description, children) => h('section', { key: title, className: 'cv-settings-card' }, [
+    h('div', { key: 'head', className: 'cv-settings-card-head' }, [
+      h('div', null, [
+        h('h3', { key: 'title', className: 'cv-settings-card-title' }, title),
+        description ? h('p', { key: 'desc', className: 'cv-settings-card-desc' }, description) : null,
+      ]),
+    ]),
+    ...(Array.isArray(children) ? children : [children]),
+  ])
+  const index = status && status.index ? status.index : {}
+  const stats = index.stats || {}
+  const hasProject = Boolean(status && Array.isArray(status.roots) && status.roots[0])
+  const checking = status === null
+  const noProject = !checking && !hasProject
+  const unavailable = checking || noProject
+  const indexState = index.state || ''
+  const badgeClass = checking ? 'is-checking' : noProject ? 'is-empty' : indexState === 'ready' ? 'is-ready' : indexState === 'building' ? 'is-building' : indexState === 'error' ? 'is-error' : ''
+  const stateText = checking
+    ? t('settingsChecking')
+    : noProject
+      ? t('settingsNoProject')
+      : indexState === 'ready'
+        ? t('indexReady')
+        : indexState === 'building'
+          ? t('indexBuilding') + ' ' + String(index.done || 0) + '/' + String(index.total || 0)
+          : indexState === 'error' ? t('settingsStatusError') : t('indexIdle')
+  const stat = (label, value) => h('div', { key: label, className: 'cv-settings-stat' }, [
+    h('b', null, unavailable ? '—' : formatNumber(value || 0)),
+    h('span', null, label),
+  ])
+  return h('div', { className: 'cv-root cv-settings-section cv-' + theme }, [
     h('style', { key: 'style' }, STYLES),
-    form
-      ? h('div', { key: 'form', className: 'cv-settings-form' }, [
-          row(t('excludeLabel'), text('excludeText', form.excludeText, 'target, node_modules, .git')),
-          row(t('refreshLabel'), text('indexRefreshMinutes', String(form.indexRefreshMinutes ?? 5), '5')),
-          check('exportDocs', form.exportDocs, t('exportLabel')),
-          check('agentInstructions', form.agentInstructions, t('instrLabel')),
-          check('agentNudges', form.agentNudges, t('nudgeLabel')),
-        check('enforceCodeFirst', form.enforceCodeFirst, t('enforceLabel')),
-          h('div', { key: 'hint', className: 'cv-settings-hint' }, t('settingsHint')),
-          h('div', { key: 'actions', className: 'cv-settings-actions' }, [
-            h('button', { key: 'save', className: 'cv-find-btn is-on', disabled: saving, onClick: () => void save() }, saving ? t('loading') : t('save')),
-          ]),
-          message ? h('div', { key: 'msg', className: 'cv-settings-hint' }, message) : null,
-        ])
-      : h('div', { key: 'load', className: 'cv-msg' }, message || t('loading')),
+    h('div', { className: 'cv-settings-wrap' }, [
+      h('header', { key: 'header', className: 'cv-settings-header' }, [
+        h('div', null, [
+          h('h2', { key: 'title', className: 'cv-settings-heading' }, t('settingsTitle')),
+          h('p', { key: 'subtitle', className: 'cv-settings-subheading' }, t('settingsSubtitle')),
+        ]),
+        h('span', { key: 'state', className: 'cv-settings-badge ' + badgeClass }, stateText),
+      ]),
+      card(t('settingsStatus'), null, [
+        h('div', { key: 'stats', className: 'cv-settings-stats' }, [
+          stat(t('settingsFiles'), stats.files),
+          stat(t('settingsTypes'), stats.types),
+          stat(t('settingsMembers'), stats.members),
+          stat(t('settingsCalls'), stats.calls),
+        ]),
+        h('div', { key: 'actions', className: 'cv-settings-actions-row' }, [
+          h('button', { key: 'refresh', className: 'cv-find-btn', disabled: busy !== '' || !hasProject, onClick: () => void refreshIndex() }, busy === 'refresh' ? t('loading') : t('settingsRefreshIndex')),
+          h('button', { key: 'compact', className: 'cv-find-btn', disabled: busy !== '' || !hasProject, onClick: () => void compactIndex() }, busy === 'compact' ? t('loading') : t('settingsCompactIndex')),
+        ]),
+        noProject ? h('div', { key: 'no-project', className: 'cv-settings-hint' }, t('settingsNoProjectHint')) : null,
+      ]),
+      form
+        ? h('div', { key: 'form', className: 'cv-settings-form' }, [
+            card(t('settingsScope'), t('settingsScopeHint'), [
+              row(t('excludeLabel'), text('excludeText', form.excludeText, 'target, node_modules, .git')),
+            ]),
+            card(t('settingsMaintenance'), t('settingsRefreshHint'), [
+              row(t('refreshLabel'), text('indexRefreshMinutes', String(form.indexRefreshMinutes ?? 5), '5')),
+              check('exportDocs', form.exportDocs, t('exportLabel')),
+            ]),
+            card(t('settingsAgent'), t('settingsAgentHint'), [
+              check('agentInstructions', form.agentInstructions, t('instrLabel')),
+              check('agentNudges', form.agentNudges, t('nudgeLabel')),
+              check('enforceCodeFirst', form.enforceCodeFirst, t('enforceLabel')),
+            ]),
+            message ? h('div', { key: 'msg', className: 'cv-settings-message' }, message) : null,
+            h('div', { key: 'hint', className: 'cv-settings-footer-note' }, t('settingsHint')),
+            h('div', { key: 'footer', className: 'cv-settings-footer' }, [
+              h('button', { key: 'save', className: 'cv-find-btn is-on', disabled: saving || busy !== '', onClick: () => void save() }, saving ? t('loading') : t('save')),
+            ]),
+          ])
+        : h('div', { key: 'load', className: 'cv-settings-message' }, message || t('loading')),
+    ]),
   ])
 }
 

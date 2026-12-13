@@ -42,7 +42,9 @@ function normalizeRoots(config) {
 
 function normalizeExclude(config) {
   const raw = Array.isArray(config?.exclude) ? config.exclude : DEFAULT_EXCLUDE
-  return new Set(raw.filter(value => typeof value === 'string' && value !== ''))
+  const set = new Set(raw.filter(value => typeof value === 'string' && value !== ''))
+  set.add('.dsh-code-view')
+  return set
 }
 
 function normalizeMaxBytes(config) {
@@ -387,7 +389,7 @@ export async function createApp({ ctx, config, version, dir }) {
   }
   const disposers = []
   void installAgentSkill({ log })
-  const autoExportDocs = config?.exportDocs === true
+  let autoExportDocs = config?.exportDocs === true
   const pluginVersion = pluginVersionOf(dir)
   let session = null
   let sessionOpening = null
@@ -405,7 +407,7 @@ export async function createApp({ ctx, config, version, dir }) {
         // A wedged open (locked database, slow disk) must not leave the session
         // pending forever; the request path waits at most 8 s on this promise.
         const created = await Promise.race([
-          createSession({ roots: targets, exclude, indexDir: indexDirectory(config, targets), log, pluginVersion, onIndexFinish: autoExportDocs ? () => { void exportDocs() } : undefined }),
+          createSession({ roots: targets, exclude, indexDir: indexDirectory(config, targets), log, pluginVersion, onIndexFinish: () => { if (autoExportDocs) void exportDocs() } }),
           new Promise(resolve => { timer = setTimeout(() => resolve(null), 20000) }),
         ]).finally(() => { if (timer) clearTimeout(timer) })
         if (!created) {
@@ -458,8 +460,6 @@ export async function createApp({ ctx, config, version, dir }) {
       log('index document export failed: %s', error?.message)
     }
   }
-  if (autoExportDocs) setTimeout(() => { void exportDocs() }, 3500)
-
   // User settings edited from the page; they override the bundle config and are
   // stored under DSH_HOME so a plugin update does not lose them.
   const settingsFile = join(configDirectory(config), 'settings.json')
@@ -473,6 +473,9 @@ export async function createApp({ ctx, config, version, dir }) {
   }
   const applyExclude = list => {
     const next = new Set(list)
+    // Never index the plugin's own state directory, even when the user clears
+    // every exclusion in the settings page.
+    next.add('.dsh-code-view')
     state.exclude = next
     exclude.clear()
     for (const item of next) exclude.add(item)
@@ -481,13 +484,17 @@ export async function createApp({ ctx, config, version, dir }) {
     const stored = JSON.parse(await fs.readFile(settingsFile, 'utf8'))
     if (Array.isArray(stored.exclude)) {
       const list = stored.exclude.filter(item => typeof item === 'string' && item.trim() !== '').slice(0, 50)
-      if (list.length > 0) { settings.exclude = list; applyExclude(list) }
+      settings.exclude = list
+      applyExclude(list)
     }
     if (Number.isFinite(Number(stored.indexRefreshMinutes))) {
       settings.indexRefreshMinutes = Math.max(0, Math.min(120, Number(stored.indexRefreshMinutes)))
       scheduleRefresh(settings.indexRefreshMinutes)
     }
-    if (typeof stored.exportDocs === 'boolean') settings.exportDocs = stored.exportDocs
+    if (typeof stored.exportDocs === 'boolean') {
+      settings.exportDocs = stored.exportDocs
+      autoExportDocs = stored.exportDocs
+    }
     if (typeof stored.agentInstructions === 'boolean') settings.agentInstructions = stored.agentInstructions
     if (typeof stored.agentNudges === 'boolean') settings.agentNudges = stored.agentNudges
     if (typeof stored.enforceCodeFirst === 'boolean') settings.enforceCodeFirst = stored.enforceCodeFirst
@@ -828,14 +835,18 @@ export async function createApp({ ctx, config, version, dir }) {
       const body = await readJson(req)
       if (Array.isArray(body.exclude)) {
         const list = body.exclude.filter(item => typeof item === 'string' && item.trim() !== '').slice(0, 50)
-        if (list.length > 0) { settings.exclude = list; applyExclude(list) }
+        settings.exclude = list
+        applyExclude(list)
       }
       if (body.indexRefreshMinutes !== undefined) {
         const minutes = Math.max(0, Math.min(120, Number(body.indexRefreshMinutes) || 0))
         settings.indexRefreshMinutes = minutes
         scheduleRefresh(minutes)
       }
-      if (typeof body.exportDocs === 'boolean') settings.exportDocs = body.exportDocs
+      if (typeof body.exportDocs === 'boolean') {
+        settings.exportDocs = body.exportDocs
+        autoExportDocs = body.exportDocs
+      }
       if (typeof body.agentInstructions === 'boolean') settings.agentInstructions = body.agentInstructions
       if (typeof body.agentNudges === 'boolean') settings.agentNudges = body.agentNudges
       if (typeof body.enforceCodeFirst === 'boolean') settings.enforceCodeFirst = body.enforceCodeFirst

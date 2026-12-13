@@ -181,7 +181,7 @@ node tooling/index.mjs --root . --json
 
 ### 页面设置
 
-顶部 `⚙`（或「更多操作 → 设置」）打开页内设置面板，DSH 设置面板里也有 **代码索引设置** 分区；两处写同一份 `$DSH_HOME/code-view/settings.json`，优先于 bundle 配置：
+顶部 `⚙`（或「更多操作 → 设置」）打开页内设置面板，DSH 设置面板里也有 **代码查看** 分区；两处写同一份 `$DSH_HOME/code-view/settings.json`，优先于 bundle 配置：
 
 - **排除目录**：逗号分隔，立即生效（项目树与后续构建都使用新集合）
 - **后台增量刷新**：分钟数，0 表示只手动刷新，立即生效
@@ -466,7 +466,7 @@ Set `DSH_CODE_VIEW_WORKERS=0` to disable worker parsing.
 
 ### Page settings
 
-The `⚙` button (or **More actions → Settings**) opens the in-page settings panel; the DSH Settings panel also has a **Code index settings** section. Both write the same
+The `⚙` button (or **More actions → Settings**) opens the in-page settings panel; the DSH Settings panel also has a **Code View** section. Both write the same
 `$DSH_HOME/code-view/settings.json` and override the bundle config:
 
 - **Excluded folders** (comma separated) — applies immediately to the tree and later builds
