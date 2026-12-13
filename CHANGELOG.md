@@ -4,7 +4,13 @@ All notable changes to dsh-code-view. Versions follow the package version in
 `package.json`; a release is cut only when the maintainer bumps it and pushes a
 tag (`.github/workflows/publish.yml`).
 
-## Unreleased
+## 1.7.1 - 2026-12-13
+
+### DSH 0.3 compatibility
+
+- `engines.dsh` now accepts the 0.3 line (`>=0.2.2-rc.5 <0.4.0`), so DSH 0.3 stable is not refused while 0.2.2 remains supported.
+- Theme tokens use the DSH 0.3 equivalents (`bg-base`, `border-l2`, `brand-primary`, `label-secondary`) with 0.2 fallbacks.
+- Verified on DSH 0.3.0-rc.1: host row active, Code view active, settings section active, `code_*` tools and the native-tool guard working.
 
 ### Index footprint
 
@@ -14,6 +20,7 @@ tag (`.github/workflows/publish.yml`).
 - Annotation names and owner types are dictionary IDs (`annotation_names`, `owners`).
 - Call member/name strings are dictionary IDs (`call_strings`).
 - FTS `optimize` + `VACUUM` run for a full pass and automatically after 15 builds or 7 days; **More actions → Compact index** / `POST /code-view/index/compact` forces it now.
+- Stale `.broken-*` index backups are pruned; WAL is checkpointed and capped after builds/reclaim.
 - Schema 31; older layouts self-heal and force one full reparse. Sample backend: **280.8 MB → 101.3 MB** (~16 s from scratch).
 
 ## 1.7.0 - 2026-12-12
