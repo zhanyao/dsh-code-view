@@ -92,6 +92,53 @@ function asText(value) {
   return JSON.stringify(value, null, 2)
 }
 
+/**
+ * DSH validates tool results as lossless JSON. Tool payloads assembled from
+ * optional query columns naturally contain `undefined` (for example a text
+ * match without a column, or `next` on the final page); JSON.stringify hides
+ * them but the validator rejects the raw object. Strip undefined properties,
+ * normalize non-finite numbers, and keep the value JSON-safe.
+ */
+function losslessJson(value, seen = new WeakSet()) {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return undefined
+  if (value === null) return null
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null
+    return Object.is(value, -0) ? 0 : value
+  }
+  if (typeof value === 'bigint') return String(value)
+  if (typeof value !== 'object') return value
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
+  if (seen.has(value)) return null
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      return value.map(item => {
+        const next = losslessJson(item, seen)
+        return next === undefined ? null : next
+      })
+    }
+    if (value instanceof Map) {
+      return Object.fromEntries([...value.entries()].map(([key, item]) => [String(key), losslessJson(item, seen)]).filter(([, item]) => item !== undefined))
+    }
+    if (value instanceof Set) {
+      return [...value].map(item => {
+        const next = losslessJson(item, seen)
+        return next === undefined ? null : next
+      })
+    }
+    const out = {}
+    for (const [key, item] of Object.entries(value)) {
+      const next = losslessJson(item, seen)
+      if (next !== undefined) out[key] = next
+    }
+    return out
+  } finally {
+    // Only ancestor references are cycles; repeated sibling objects stay valid.
+    seen.delete(value)
+  }
+}
+
 function lineTag(number, text) {
   return String(number).padStart(5, ' ') + '  ' + text
 }
@@ -213,7 +260,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       async execute(args, exec) {
         const started = Date.now()
         try {
-          const value = await execute(args || {}, exec || {})
+          const value = losslessJson(await execute(args || {}, exec || {}))
           const text = value && typeof value === 'object' && value.text ? value.text : asText(value)
           record(name, started, false, text)
           if (typeof onToolCall === 'function') {

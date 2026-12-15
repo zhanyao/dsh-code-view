@@ -8,15 +8,20 @@
  * Everything is configurable through `enforceCodeFirst`.
  */
 
-import { isAbsolute, resolve, sep } from 'node:path'
+import { basename, isAbsolute, resolve, sep } from 'node:path'
 
 const INDEXED = /\.(java|xml|ya?ml|properties|md|markdown|sql)$/i
+const NON_INDEXED = /\.(js|mjs|cjs|jsx|tsx|ts|css|scss|html|json|txt|sh|ps1|bat|cmd|py|go|rs|php|rb)$/i
+/* The shell command carries filters and pipes after the extension, so the path
+   checks above (which are end-anchored) cannot be reused for its detection. */
+const INDEXED_IN_COMMAND = /\.(java|xml|ya?ml|properties|md|markdown|sql)\b/i
+const NON_INDEXED_IN_COMMAND = /\.(js|mjs|cjs|jsx|tsx|ts|css|scss|html|json|txt|sh|ps1|bat|cmd|py|go|rs|php|rb)\b/i
 const SHELL = /^(?:pwsh|powershell|bash|sh|shell|exec|run_command|terminal)$/i
 const SHELL_READ = /(?:get-childitem|select-string|get-content|grep|rg\b|find\b|cat\b|sed\b|awk\b)/i
 const SHELL_NOT_READ = /(?:mvn|mvnw|gradle|git\b|npm|pnpm|yarn|node\b|javac|curl|invoke-webrequest|set-content|out-file|remove-item|new-item|move-item|copy-item|python|pytest|docker|kubectl|>)/i
 const LOG_PATH = /(?:[\\/]logs?[\\/]|\.log\b)/i
 const INTERNAL_PATH = /(?:\.dsh-code-view|node_modules|\.git[\\/]|target[\\/]|dist[\\/]|build[\\/])/i
-const REPO_HINT = /(?:\.java\b|\.xml\b|src[\\/]|backend|controller|service|mapper|java\b)/i
+const SOURCE_PATH = /(?:^|[\\/])(?:src|backend|controller|service|mapper|repository)(?:[\\/_-]|$)/i
 
 function inside(root, path) {
   if (!root || !path) return false
@@ -33,6 +38,35 @@ function argPath(args) {
   return String(args?.path || args?.file || args?.file_path || '')
 }
 
+/**
+ * A shell command is a read/search of the code index only when it actually
+ * points at the selected root, an indexed file type, or a directory inside the
+ * shell's working directory. A generic `service`/`backend` word in a path must
+ * not block reading an unrelated JS/TS plugin file.
+ */
+function shellReadsIndexed(command, root, args = {}) {
+  const text = String(command || '')
+  if (NON_INDEXED_IN_COMMAND.test(text) && !INDEXED_IN_COMMAND.test(text)) return false
+  const normalizedRoot = resolve(root || '').replace(/\\/g, '/').toLowerCase()
+  const normalizedCommand = text.replace(/\\/g, '/').toLowerCase()
+  const rootName = basename(root || '').toLowerCase()
+  const touchesRoot = normalizedRoot !== '' && (
+    normalizedCommand.includes(normalizedRoot) ||
+    (rootName !== '' && normalizedCommand.includes(rootName))
+  )
+  const workdir = String(args.workdir || args.cwd || '')
+  const workdirInside = Boolean(root && workdir && inside(root, workdir))
+  return touchesRoot || workdirInside || INDEXED_IN_COMMAND.test(text) || SOURCE_PATH.test(text)
+}
+
+function classifyShellRead(args) {
+  const command = String(args.command || args.cmd || args.script || '')
+  return command && SHELL_READ.test(command)
+    && !SHELL_NOT_READ.test(command)
+    && !LOG_PATH.test(command)
+    && !INTERNAL_PATH.test(command)
+}
+
 export function classifyToolCall(exec, { root = '', ready = false } = {}) {
   if (!exec || !exec.agent) return null
   const name = String(exec.name || '')
@@ -46,20 +80,24 @@ export function classifyToolCall(exec, { root = '', ready = false } = {}) {
     }
   }
 
-  if ((name === 'grep' || name === 'rg' || name === 'search') && outsideLog(path) && inside(root, path || root)) {
-    const query = String(args.query || args.pattern || args.regex || '')
-    return {
-      deny: true,
-      reason: 'dsh-code-view blocked native ' + name + ': use `code_search { kind: "text" }` for Java/XML/config/Markdown/SQL source text. Retry with code_search {"kind":"text","query":' + JSON.stringify(query || '<text>') + '}; it supports glob/scope/regex flags.',
+  if (name === 'grep' || name === 'rg' || name === 'search') {
+    const glob = String(args.glob || '')
+    const nonIndexedTarget = NON_INDEXED.test(path) || NON_INDEXED.test(glob)
+    if (!nonIndexedTarget && outsideLog(path) && inside(root, path || root)) {
+      const query = String(args.query || args.pattern || args.regex || '')
+      return {
+        deny: true,
+        reason: 'dsh-code-view blocked native ' + name + ': use `code_search { kind: "text" }` for Java/XML/config/Markdown/SQL source text. Retry with code_search {"kind":"text","query":' + JSON.stringify(query || '<text>') + '}; it supports glob/scope/regex flags.',
+      }
     }
   }
 
   if (SHELL.test(name)) {
-    const command = String(args.command || args.cmd || args.script || '')
-    if (command && SHELL_READ.test(command) && !SHELL_NOT_READ.test(command) && !LOG_PATH.test(command) && !INTERNAL_PATH.test(command) && REPO_HINT.test(command)) {
+    const argsForShell = args || {}
+    if (classifyShellRead(argsForShell) && shellReadsIndexed(argsForShell.command || argsForShell.cmd || argsForShell.script || '', root, argsForShell)) {
       return {
         deny: true,
-        reason: 'dsh-code-view blocked a shell read/search: use `code_search` (find), `code_outline` + `code_read` (read lines), `code_nav` (references), or `code_flow`/`code_impact`. Keep pwsh for mvn, git, logs, binaries and non-indexed languages.',
+        reason: 'dsh-code-view blocked a shell read/search of indexed source: use `code_search` (find), `code_outline` + `code_read` (read lines), `code_nav` (references), or `code_flow`/`code_impact`. Shell for mvn, git, logs, binaries and non-indexed JS/TS/CSS stays allowed.',
       }
     }
   }
