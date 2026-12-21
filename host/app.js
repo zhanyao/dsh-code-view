@@ -24,6 +24,7 @@ import { CODE_VIEW_PROMPT } from './instructions.js'
 import { installCodeViewNudge } from './nudge.js'
 import { registerAgentTools, workingSetSnapshot } from './agent-tools.js'
 import { installCodeFirstGuard } from './enforce.js'
+import { defineInJavaScript } from './js-define.js'
 
 /** Bumped on every behaviour change; surfaced by /code-view/ping. */
 export const HOST_VERSION = 4
@@ -1098,6 +1099,21 @@ export async function createApp({ ctx, config, version, dir }) {
   }
 
   const preciseOps = new Set(['define', 'implementations', 'references', 'hover'])
+
+  register('/code-view/js-define', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    try {
+      const body = await readJson(req)
+      const result = await defineInJavaScript({
+        path: resolve(String(body.path || '')),
+        line: Number(body.line),
+        column: Number(body.column),
+      })
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, 500, 'internal', String(error?.message ?? error))
+    }
+  })
 
   // Navigation must not kick off a repository scan: previously every click
   // after one idle minute started an incremental build (config + Markdown
