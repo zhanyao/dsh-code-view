@@ -12,6 +12,7 @@ import { lex } from '../java/lexer.js'
 import { parseMapperXml } from '../java/mapper-xml.js'
 import { parseJava } from '../java/parser.js'
 import { matchExpression, tokenize } from './tokens.js'
+import { encodeCsr, readCsr } from './csr.js'
 
 const CACHE_LIMIT = 40
 const cache = new Map()
@@ -20,18 +21,11 @@ const lineCache = new Map()
 const TEXT_CACHE_LIMIT = 3000
 
 async function readTextCached(path) {
-  const cached = textCache.get(path)
-  const stat = await fs.stat(path)
-  if (cached && cached.mtime === stat.mtimeMs && cached.ctime === stat.ctimeMs
-    && cached.size === stat.size && cached.ino === String(stat.ino || '')) {
-    textCache.delete(path)
-    textCache.set(path, cached)
-    return cached.text
-  }
   const text = decode(await fs.readFile(path))
-  textCache.set(path, {
-    mtime: stat.mtimeMs, ctime: stat.ctimeMs, ino: String(stat.ino || ''), size: stat.size, text,
-  })
+  // Do not key a correctness-sensitive path on a timestamp: a same-size edit
+  // can land in the same mtime/ctime tick. The OS page cache makes this read
+  // cheap, while a stale hit would answer content search with old text.
+  textCache.set(path, { text })
   if (textCache.size > TEXT_CACHE_LIMIT) {
     const oldest = textCache.keys().next().value
     if (oldest !== undefined) textCache.delete(oldest)
@@ -2007,13 +2001,74 @@ export function createQuery({ store, log }) {
    * Call sites that reach a member. A field also reaches through its Lombok
    * accessors, so `code_impact` on `Order#amount` lists getAmount/setAmount calls.
    */
+  let csrState = null
+
+  function ensureCsr() {
+    if (csrState) return csrState
+    const rows = db.prepare('SELECT id, from_owner, from_member_id, name_id, to_owner, to_simple, arity, kind, file_id, line, col FROM calls ORDER BY id').all()
+    const owners = new Map(db.prepare('SELECT id, fqn FROM owners').all().map(row => [row.id, row.fqn]))
+    const stringRows = db.prepare('SELECT id, value FROM call_strings').all()
+    const strings = new Map(stringRows.map(row => [row.id, row.value]))
+    const stringIds = new Map(stringRows.map(row => [row.value, row.id]))
+    const files = new Map(db.prepare('SELECT id, path FROM files').all().map(row => [row.id, row.path]))
+    const simpleIds = new Map()
+    const simpleValues = []
+    const kindIds = new Map()
+    const kindValues = []
+    const encoded = rows.map(call => {
+      if (!simpleIds.has(call.to_simple || '')) {
+        simpleIds.set(call.to_simple || '', simpleValues.length)
+        simpleValues.push(call.to_simple || '')
+      }
+      if (!kindIds.has(call.kind || '')) {
+        kindIds.set(call.kind || '', kindValues.length)
+        kindValues.push(call.kind || '')
+      }
+      return {
+        ...call,
+        to_simple_id: simpleIds.get(call.to_simple || ''),
+        kind_id: kindIds.get(call.kind || ''),
+      }
+    })
+    const reader = readCsr(encodeCsr(encoded))
+    const edgeRow = edge => ({
+      from_type: owners.get(edge.from_owner) || '',
+      from_member: strings.get(edge.from_member_id) || '',
+      name: strings.get(edge.name_id) || '',
+      to_type: owners.get(edge.to_owner) || '',
+      to_simple: simpleValues[edge.to_simple_id] || '',
+      arity: edge.arity > 0 ? edge.arity - 1 : null,
+      kind: kindValues[edge.kind_id] || '',
+      path: files.get(edge.file_id) || '',
+      line: edge.line,
+      col: edge.col,
+    })
+    csrState = { reader, edgeRow, stringIds }
+    return csrState
+  }
+
+  function csrRows(type, member, direction) {
+    const owner = ownerIdOf(type)
+    if (owner === null) return []
+    try {
+      const { reader, edgeRow, stringIds } = ensureCsr()
+      const memberId = stringIds.get(member)
+      if (memberId === undefined) return []
+      return (direction === 'callers' ? reader.callers(owner, memberId) : reader.callees(owner, memberId)).map(edgeRow)
+    } catch {
+      return null
+    }
+  }
+
   function callSitesOf(type, member) {
     if (!member) return statements.callsToType.all(ownerIdOf(type))
-    const rows = statements.callsTo.all(ownerIdOf(type), member)
+    const csr = csrRows(type, member, 'callers')
+    const rows = csr == null ? statements.callsTo.all(ownerIdOf(type), member) : csr
     if (!isFieldMember(type, member)) return rows
     const extra = []
     for (const accessor of accessorNamesOf(member)) {
-      for (const row of statements.callsTo.all(ownerIdOf(type), accessor)) {
+      const accessorRows = csr == null ? statements.callsTo.all(ownerIdOf(type), accessor) : csrRows(type, accessor, 'callers')
+      for (const row of accessorRows || []) {
         extra.push({ ...row, viaAccessor: accessor })
       }
     }
@@ -2336,7 +2391,8 @@ export function createQuery({ store, log }) {
     if (!type || !member) return { symbol, type, member, locations: [] }
     const locations = []
     const seen = new Set()
-    for (const row of statements.callsFrom.all(ownerIdOf(type), member)) {
+    const csr = csrRows(type, member, 'callees')
+    for (const row of (csr == null ? statements.callsFrom.all(ownerIdOf(type), member) : csr)) {
       if (locations.length >= max) break
       for (const target of callTargets(row)) {
         if (locations.length >= max) break

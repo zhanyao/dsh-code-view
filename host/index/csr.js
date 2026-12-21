@@ -113,12 +113,20 @@ export function encodeCsr(calls) {
   for (const [owner, member] of outKeys) {
     const ids = out.get(keyOf(owner, member))
     writer.uint(ids.length)
-    for (const id of ids) writer.varint(id)
+    let previous = 0
+    for (const id of ids) {
+      writer.varint(id - previous)
+      previous = id
+    }
   }
   for (const [owner, member] of inKeys) {
     const ids = incoming.get(keyOf(owner, member))
     writer.uint(ids.length)
-    for (const id of ids) writer.varint(id)
+    let previous = 0
+    for (const id of ids) {
+      writer.varint(id - previous)
+      previous = id
+    }
   }
   return writer.finish()
 }
