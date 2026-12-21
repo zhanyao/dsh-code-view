@@ -188,6 +188,23 @@ function symbolLine(outline, symbol) {
   return 0
 }
 
+/**
+ * `code_read` returns lines joined with `\n`, so an agent copying a snippet
+ * from a CRLF file would never match `code_edit`'s raw text. Match on
+ * LF-normalized text and restore the file's dominant newline on write.
+ */
+function replaceNormalized(before, oldText, newText, replaceAll) {
+  const newline = before.includes('\r\n') ? '\r\n' : (before.includes('\r') ? '\r' : '\n')
+  const normalize = value => String(value).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const source = normalize(before)
+  const needle = normalize(oldText)
+  const matches = source.split(needle).length - 1
+  if (matches === 0) return { matches: 0, after: before }
+  const replacement = normalize(newText)
+  const next = replaceAll ? source.split(needle).join(replacement) : source.replace(needle, replacement)
+  return { matches, after: newline === '\n' ? next : next.replace(/\n/g, newline) }
+}
+
 function findMember(outline, line) {
   let type = null
   for (const candidate of (outline && outline.types) || []) {
@@ -614,7 +631,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_outline', {
     name: 'code_outline',
-    description: 'List the types, methods and fields of one file with line numbers, without method bodies. Use it before reading a Java file; prefer it over shell Get-Content for indexed source.',
+    description: 'List the declarations or sections of one file with line numbers, without bodies. Covers Java types/members plus Markdown headings, YAML/JSON keys and SQL tables. Use it before reading indexed source.',
     parameters: {
       type: 'object',
       properties: {
@@ -630,7 +647,12 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const gate = indexGate(active)
       if (gate) return gate
       const file = withinRoot(root(), args.path)
-      const outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : await active.query.outline({ path: file })
+      let outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : null
+      // Documents and content-only files have no Java symbols; fall back to the
+      // document outline instead of returning an empty list.
+      if (!outline || !Array.isArray(outline.types) || outline.types.length === 0) {
+        outline = await active.query.outline({ path: file })
+      }
       const includeFields = args.includeFields !== false
       noteFile({ path: file, tool: 'code_outline', root: root(), line: outline.types && outline.types[0] ? outline.types[0].line : 0 })
       const rows = []
@@ -649,13 +671,13 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_read', {
     name: 'code_read',
-    description: 'Read one symbol body or a bounded line range with line numbers. Use symbol/path instead of reading a whole file; the result is capped and reports truncation. Prefer it over shell Get-Content/cat for indexed files.',
+    description: 'Read one indexed file or a bounded line range with line numbers. Pass only path to start at line 1, line to continue, or symbol to locate a Java declaration. Prefer it over native read and shell Get-Content/cat for Java, mapper XML, config, Markdown and SQL.',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'File path, absolute or relative to the project root' },
         symbol: { type: 'string', description: 'Type or member name to locate; optional if line is given' },
-        line: { type: 'integer', description: '1-based start line; defaults to the symbol line' },
+        line: { type: 'integer', description: '1-based start line; defaults to the symbol line, or line 1 when neither is given' },
         maxLines: { type: 'integer', description: 'Max lines to return, 1-400; defaults to 120' },
       },
       required: ['path'],
@@ -669,12 +691,15 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
       const file = withinRoot(root(), args.path)
       const maxLines = Math.max(1, Math.min(MAX_READ_LINES, Number(args.maxLines) || DEFAULT_READ_LINES))
       let start = Number(args.line) || 0
-      let outline = null
-      if (args.symbol || !start) {
-        outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : await active.query.outline({ path: file })
-        if (!start) start = symbolLine(outline, args.symbol)
+      if (!start && args.symbol) {
+        const outline = active.query.fileSymbols ? await active.query.fileSymbols(file) : await active.query.outline({ path: file })
+        start = symbolLine(outline, args.symbol)
+        if (!start) fail('symbol was not found in ' + relativeTo(root(), file), 'not-found')
       }
-      if (!start) fail('line or a matching symbol is required', 'not-found')
+      // A bare path is a normal read request. Requiring `line` made agents fall
+      // back to native read for Markdown, SQL and config files whose outline has
+      // no Java symbols.
+      if (!start) start = 1
       noteFile({ path: file, tool: 'code_read', root: root(), line: start })
       const lines = active.query && active.query.readLines ? await active.query.readLines(file) : (await readFileLines(file)).lines
       const end = Math.min(lines.length, start - 1 + maxLines)
@@ -698,7 +723,7 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
 
   register('code_edit', {
     name: 'code_edit',
-    description: 'Replace text in one indexed file and refresh the index. Use this instead of native edit for Java/XML/config/Markdown/SQL: it re-indexes the file and reports the replacement count. Prefer code_search/code_read first to locate the exact oldText.',
+    description: 'Replace text in one indexed file and refresh the index. Use this instead of native edit for Java/XML/config/Markdown/SQL: it re-indexes the file and reports the replacement count. For several hunks or files, use code_edits instead.',
     parameters: {
       type: 'object',
       properties: {
@@ -727,19 +752,97 @@ export function registerAgentTools({ ctx, getSession, getSessionForRoot, getRoot
         fail('file changed on disk since it was read', 'conflict')
       }
       const before = await fs.readFile(file, 'utf8')
-      const matches = before.split(oldText).length - 1
-      if (matches === 0) fail('oldText was not found in ' + relativeTo(base, file), 'not-found')
-      const after = args.replaceAll === true ? before.split(oldText).join(newText) : before.replace(oldText, newText)
-      await fs.writeFile(file, after, 'utf8')
+      const replaced = replaceNormalized(before, oldText, newText, args.replaceAll === true)
+      if (replaced.matches === 0) {
+        fail('oldText was not found in ' + relativeTo(base, file) + ' (line endings are normalized; re-read the file after earlier edits)', 'not-found')
+      }
+      await fs.writeFile(file, replaced.after, 'utf8')
       try { await active.builder.reindexFile(file) } catch { /* the next scan catches up */ }
       noteFile({ path: file, tool: 'code_edit', root: base, line: 1 })
-      const changed = args.replaceAll === true ? matches : 1
+      const changed = args.replaceAll === true ? replaced.matches : 1
       return {
         ok: true,
         path: file,
         rel: relativeTo(base, file),
         replacements: changed,
         text: 'edited ' + relativeTo(base, file) + ' (' + changed + ' replacement' + (changed === 1 ? '' : 's') + '); index refreshed',
+      }
+    },
+  })
+
+  register('code_edits', {
+    name: 'code_edits',
+    description: 'Apply multiple exact-text edits across one or more indexed files in one call, then refresh the index. Use this instead of native apply_patch/edit when a change spans several hunks or files in Java/XML/config/Markdown/SQL. Every oldText is validated before any file is written.',
+    parameters: {
+      type: 'object',
+      properties: {
+        edits: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          description: 'Edits to apply in order; a file may appear more than once.',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'File path (absolute or relative to the project root)' },
+              oldText: { type: 'string', description: 'Exact text to replace; line endings are normalized' },
+              newText: { type: 'string', description: 'Replacement text (may be empty to delete)' },
+              replaceAll: { type: 'boolean', description: 'Replace every occurrence in this edit; defaults to the first one' },
+            },
+            required: ['path', 'oldText', 'newText'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['edits'],
+      additionalProperties: false,
+    },
+    output,
+    async execute(args, exec) {
+      const active = await activeFor(exec)
+      const gate = indexGate(active)
+      if (gate) return gate
+      const base = root() || sessionCwd(exec)
+      const edits = Array.isArray(args.edits) ? args.edits : []
+      if (edits.length === 0) fail('edits is required', 'bad-request')
+      if (edits.length > 50) fail('at most 50 edits are allowed per call', 'bad-request')
+      const staged = new Map()
+      // Validate every edit against the current in-memory content first. A
+      // failed oldText then leaves all files untouched instead of half-applied.
+      for (let index = 0; index < edits.length; index += 1) {
+        const edit = edits[index] || {}
+        const file = withinRoot(base, edit.path)
+        const oldText = String(edit.oldText ?? '')
+        const newText = String(edit.newText ?? '')
+        if (!oldText) fail('edits[' + index + '].oldText is required', 'bad-request')
+        let stage = staged.get(file)
+        if (!stage) {
+          let before = ''
+          try { before = await fs.readFile(file, 'utf8') } catch { fail('file not found: ' + relativeTo(base, file), 'not-found') }
+          stage = { file, before, after: before, replacements: 0 }
+          staged.set(file, stage)
+        }
+        const replaced = replaceNormalized(stage.after, oldText, newText, edit.replaceAll === true)
+        if (replaced.matches === 0) {
+          fail('edits[' + index + '].oldText was not found in ' + relativeTo(base, file) + ' (line endings are normalized; re-read the file after earlier edits)', 'not-found')
+        }
+        stage.after = replaced.after
+        stage.replacements += edit.replaceAll === true ? replaced.matches : 1
+      }
+      const files = []
+      let replacements = 0
+      for (const stage of staged.values()) {
+        if (stage.after !== stage.before) await fs.writeFile(stage.file, stage.after, 'utf8')
+        try { await active.builder.reindexFile(stage.file) } catch { /* the next scan catches up */ }
+        noteFile({ path: stage.file, tool: 'code_edits', root: base, line: 1 })
+        files.push({ path: stage.file, rel: relativeTo(base, stage.file), replacements: stage.replacements })
+        replacements += stage.replacements
+      }
+      return {
+        ok: true,
+        files,
+        replacements,
+        text: 'edited ' + files.length + ' file' + (files.length === 1 ? '' : 's') + ' (' + replacements + ' replacement' + (replacements === 1 ? '' : 's') + '); index refreshed',
       }
     },
   })

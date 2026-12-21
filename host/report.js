@@ -22,7 +22,7 @@ const MAX_BASELINE_TOKENS = 2000000
 const ZERO_BASELINE = new Set([
   'code_status', 'code_sync', 'code_verify', 'code_test', 'code_audit',
   'code_review', 'code_conventions', 'code_diff', 'code_merge_check',
-  'code_edit', 'code_write',
+  'code_edit', 'code_edits', 'code_write',
 ])
 
 /** Estimate tokens without a model tokenizer: ASCII ~4 chars, CJK ~1.5 chars. */
@@ -56,7 +56,7 @@ function collectPaths(value, paths, depth = 0) {
   if (typeof value !== 'object') return
   for (const [key, item] of Object.entries(value)) {
     if (typeof item === 'string') {
-      if (key === 'path' && /\.(java|xml|md|markdown|sql|ya?ml|properties|json|gradle|kts|ts|tsx|js|jsx|py|go|rs|vue|svelte)$/i.test(item)) paths.add(item)
+      if ((key === 'path' || key === 'file_path') && /\.(java|xml|md|markdown|sql|ya?ml|properties|json|gradle|kts|ts|tsx|js|jsx|py|go|rs|vue|svelte)$/i.test(item)) paths.add(item)
       else if ((key === 'file' || key === 'absPath') && /[\\/]/.test(item)) paths.add(item)
       continue
     }
@@ -65,7 +65,7 @@ function collectPaths(value, paths, depth = 0) {
 }
 
 function deriveSubject(args, value) {
-  const direct = args && (args.query || args.entry || args.subject || args.path || args.action || args.table || args.key)
+  const direct = args && (args.query || args.entry || args.subject || args.path || args.file_path || args.action || args.table || args.key)
   if (typeof direct === 'string' && direct.trim() !== '') return direct.trim().slice(0, 200)
   const paths = new Set()
   collectPaths(value, paths)
@@ -229,6 +229,11 @@ export function createReport({ file, log = () => {} }) {
                COALESCE(SUM(CASE WHEN substr(tool, 1, 5) = 'code_' THEN 1 ELSE 0 END), 0) AS code_calls,
                COALESCE(SUM(CASE WHEN substr(tool, 1, 5) = 'code_' THEN output_tokens ELSE 0 END), 0) AS code_output_tokens,
                COALESCE(SUM(CASE WHEN substr(tool, 1, 5) = 'code_' THEN saved_tokens ELSE 0 END), 0) AS code_saved_tokens,
+               COALESCE(SUM(CASE WHEN tool IN ('code_read','code_search','code_outline','code_nav','code_context','code_path','code_flow','code_impact') THEN 1 ELSE 0 END), 0) AS code_read_search_calls,
+               COALESCE(SUM(CASE WHEN tool IN ('read','grep','rg','search') THEN 1 ELSE 0 END), 0) AS native_read_search_calls,
+               COALESCE(SUM(CASE WHEN tool IN ('code_edit','code_edits','code_write') THEN 1 ELSE 0 END), 0) AS code_edit_calls,
+               COALESCE(SUM(CASE WHEN tool IN ('edit','write','apply_patch') THEN 1 ELSE 0 END), 0) AS native_edit_calls,
+               COALESCE(SUM(CASE WHEN tool IN ('read','grep','rg','search','edit','write','apply_patch') THEN 1 ELSE 0 END), 0) AS native_code_calls,
                COALESCE(SUM(CASE WHEN ms > 0 THEN 1 ELSE 0 END), 0) AS timed_calls,
                COUNT(DISTINCT session_id) AS sessions
         FROM calls WHERE ${where}
@@ -255,6 +260,11 @@ export function createReport({ file, log = () => {} }) {
       const saved = Number(summary?.saved_tokens || 0)
       const output = Number(summary?.output_tokens || 0)
       const timedCalls = Number(summary?.timed_calls || 0)
+      const codeReadSearch = Number(summary?.code_read_search_calls || 0)
+      const nativeReadSearch = Number(summary?.native_read_search_calls || 0)
+      const codeEdit = Number(summary?.code_edit_calls || 0)
+      const nativeEdit = Number(summary?.native_edit_calls || 0)
+      const nativeCode = Number(summary?.native_code_calls || 0)
       return {
         ok: true,
         summary: {
@@ -262,6 +272,12 @@ export function createReport({ file, log = () => {} }) {
           codeCalls,
           nativeCalls: Math.max(0, totalCalls - codeCalls),
           codeShare: totalCalls > 0 ? codeCalls / totalCalls : 0,
+          // Shell, job control, Office, web, MCP and orchestration calls are not
+          // substitutes for code tools. Keep them out of the adoption ratio;
+          // the all-call codeShare stays available for transparency.
+          codeTaskShare: codeCalls + nativeCode > 0 ? codeCalls / (codeCalls + nativeCode) : 0,
+          nativeCodeCalls: nativeCode,
+          excludedCalls: Math.max(0, totalCalls - codeCalls - nativeCode),
           errors: Number(summary?.errors || 0),
           successRate: totalCalls > 0 ? (totalCalls - Number(summary?.errors || 0)) / totalCalls : 0,
           totalMs: Number(summary?.ms || 0),
@@ -269,6 +285,12 @@ export function createReport({ file, log = () => {} }) {
           avgMs: timedCalls > 0 ? Number(summary?.ms || 0) / timedCalls : 0,
           outputTokens: output,
           codeOutputTokens: codeOutput,
+          codeReadSearchCalls: codeReadSearch,
+          nativeReadSearchCalls: nativeReadSearch,
+          readSearchShare: codeReadSearch + nativeReadSearch > 0 ? codeReadSearch / (codeReadSearch + nativeReadSearch) : 0,
+          codeEditCalls: codeEdit,
+          nativeEditCalls: nativeEdit,
+          editShare: codeEdit + nativeEdit > 0 ? codeEdit / (codeEdit + nativeEdit) : 0,
           baselineTokens: Number(summary?.baseline_tokens || 0),
           savedTokens: saved,
           savedRatio: saved + codeOutput > 0 ? saved / (saved + codeOutput) : 0,
@@ -306,7 +328,7 @@ export function createReport({ file, log = () => {} }) {
         methodology: {
           tokenEstimator: 'ceil(ascii_chars / 4 + non_ascii_chars / 1.5)',
           fileBaseline: 'ceil(file_bytes / 4), capped at 20 files / 400k tokens per file',
-          note: 'All agent tool calls are counted; token savings are estimated only for code_* calls (native tools have no baseline). Not billing data; page-run panels are excluded.',
+          note: 'All agent tool calls are counted; codeTaskShare excludes shell, job control, file discovery, Office, web, MCP and orchestration calls, and compares code_* with native read/grep/edit/write/apply_patch only. Token savings are estimated only for code_* calls (native tools have no baseline). Not billing data; page-run panels are excluded.',
         },
       }
     } catch (error) {

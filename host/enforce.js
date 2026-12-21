@@ -67,6 +67,16 @@ function classifyShellRead(args) {
     && !INTERNAL_PATH.test(command)
 }
 
+/** File headers in the DSH apply_patch format, including a move destination. */
+function patchPaths(patch) {
+  const text = Array.isArray(patch) ? patch.join('\n') : String(patch || '')
+  const paths = []
+  const pattern = /^\s*\*\*\* (?:Update File|Add File|Delete File|Move to):\s*(.+?)\s*$/gm
+  let match
+  while ((match = pattern.exec(text))) paths.push(match[1])
+  return [...new Set(paths)]
+}
+
 export function classifyToolCall(exec, { root = '', ready = false } = {}) {
   if (!exec || !exec.agent) return null
   const name = String(exec.name || '')
@@ -106,6 +116,17 @@ export function classifyToolCall(exec, { root = '', ready = false } = {}) {
     return {
       deny: true,
       reason: 'dsh-code-view blocked native edit for an indexed file: use `code_edit` (it re-indexes after writing). Retry with code_edit {"path":' + JSON.stringify(path) + ',"oldText":<same old_string>,"newText":<same new_string>,"replaceAll":false}.',
+    }
+  }
+
+  if (name === 'apply_patch') {
+    const patch = args.patch ?? args.input ?? args.content ?? args.text ?? ''
+    const touched = patchPaths(patch).filter(candidate => INDEXED.test(candidate) && inside(root, candidate))
+    if (touched.length > 0) {
+      return {
+        deny: true,
+        reason: 'dsh-code-view blocked native apply_patch for indexed source (' + touched.slice(0, 5).join(', ') + '): use `code_edits` for several hunks/files, `code_edit` for one file, or `code_write` for a new file; they refresh the index and keep verification aligned.',
+      }
     }
   }
 

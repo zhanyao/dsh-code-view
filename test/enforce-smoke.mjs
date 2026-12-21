@@ -34,6 +34,10 @@ const markdown = decision('write', { path: join(root, 'README.md'), content: '' 
 if (!markdown || !markdown.deny) throw new Error('Markdown write should be redirected too')
 if (decision('edit', { path: join(root, 'web', 'app.ts') })) throw new Error('non-indexed edit should stay allowed')
 
+const patch = decision('apply_patch', { input: '*** Begin Patch\n*** Update File: src/Main.java\n@@\n-old\n+new\n*** End Patch' })
+if (!patch || !patch.deny || !patch.reason.includes('code_edits')) throw new Error('indexed apply_patch should be redirected to code_edits')
+if (decision('apply_patch', { input: '*** Begin Patch\n*** Update File: web/app.ts\n@@\n-old\n+new\n*** End Patch' })) throw new Error('non-indexed apply_patch should stay allowed')
+
 let guard = null
 const ctx = { tools: { guard: fn => { guard = fn; return () => {} } } }
 const disabled = installCodeFirstGuard({ ctx, getSession: () => ({ builder: { status: () => ({ state: 'ready' }) } }), getRoots: () => [root], enabled: () => false })

@@ -34,7 +34,8 @@ non-indexed ranges, non-Java files, and regex over many files.
    (\`kind: "concept"\`, Chinese included) or source text (\`kind: "text"\`, the
    grep replacement; supports regex/case/whole-word/glob).
 3. \`code_outline { path }\` — see types/methods/fields with line numbers.
-4. \`code_read { path, symbol | line, maxLines }\` — read only the snippet you need.
+4. \`code_read { path, symbol | line, maxLines }\` — read only the snippet you need;
+   a bare \`path\` starts at line 1, so Markdown/SQL/config reads do not need a line.
 5. \`code_context { path, line | symbol }\` — get the target body plus type header,
    imports, callees, callers, mapper/endpoint and related tests in one budgeted call.
 6. \`code_nav { action, path, line }\` — definition, references, implementations,
@@ -65,6 +66,12 @@ non-indexed ranges, non-Java files, and regex over many files.
 14. \`code_merge_check { branch? }\` — index the target branch in a throwaway
     worktree and report call sites there that would break after the merge.
 
+## Editing
+
+\`code_edit\` replaces one hunk in one indexed file; \`code_edits\` applies several
+hunks/files in one call; \`code_write\` creates or overwrites a file. They refresh
+the index after writing, so verification and the next search see the change.
+
 ## Rules
 
 - Do not read a whole Java file first; outline, then read the symbol.
@@ -80,7 +87,7 @@ non-indexed ranges, non-Java files, and regex over many files.
   trust only diagnostics in the files you passed (related-file ones can come
   from Lombok on implicitly compiled sources).
 - Every result reports \`truncated\` and often \`next\`; continue only if needed.
-- All tools are read-only and root-scoped.
+- Read/search tools are read-only; edit/write tools are root-scoped and refresh the index.
 `
 
 export async function installAgentSkill({ log } = {}) {

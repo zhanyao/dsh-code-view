@@ -5,7 +5,7 @@
 <a id="chinese"></a>
 ## 中文
 
-`dsh-code-view` 把项目索引以代码工具的形式提供给 DSH Agent（读/搜工具只读，`code_edit` / `code_write` 写单个索引文件并刷新索引）。目标是在 Java 导航上比
+`dsh-code-view` 把项目索引以代码工具的形式提供给 DSH Agent（读/搜工具只读，`code_edit` / `code_edits` / `code_write` 写索引文件并刷新索引）。目标是在 Java 导航上比
 `read` + `grep` 使用更少的工具调用和更少的上下文，同时保留精确行读取。
 
 ### 工具
@@ -16,8 +16,8 @@
 | `code_sync` | 按需更新索引（不监听文件） | 重建了哪些文件、索引状态 |
 | `code_conventions` | 归纳项目约定：类型后缀、方法前缀、响应包装、分层、异常、测试占比 | 带计数的统计摘要 |
 | `code_search` | 查找符号、文件、Spring 接口、Mapper statement、注解、文档文本（`kind: "concept"`）、源码文本（`kind: "text"`，grep 替代，支持 regex/整词/glob/范围） | 位置 + 少量元数据 |
-| `code_outline` | 查看文件的类型/方法/字段（带注解） | 带行号的骨架 |
-| `code_read` | 读取一个符号或有限行区间 | 带行号的代码片段 |
+| `code_outline` | 查看文件声明/章节：Java 类型/方法/字段、Markdown 标题、YAML/JSON 键、SQL 表 | 带行号的骨架 |
+| `code_read` | 读取文件、一个符号或有限行区间；裸 `path` 从第 1 行开始 | 带行号的代码片段 |
 | `code_nav` | 定义 / 引用 / 实现 / 调用者 / 被调用 / 类型层次 | 位置与使用统计 |
 | `code_path` | 两个方法之间的最短调用链 | 逐跳的方法位置与调用点 |
 | `code_flow` | 一个请求的压缩调用链（Controller → Service → Mapper） | 带 SQL 表的分层调用树 |
@@ -29,8 +29,14 @@
 | `code_review` | 一次给出改动审阅包：改动符号、调用者、风险、验证与审计 | 逐文件的符号/风险清单 + 汇总 |
 | `code_merge_check` | 语义级合并预检：索引目标分支，找出合并后会编译失败的调用点 | 双向断链清单 + 签名变化 |
 | `code_context` | 组装带预算的上下文包 | 目标方法体、类型头、imports、Mapper、测试 |
+| `code_edit` | Replace one hunk in one indexed file and refresh the index | Replacement count |
+| `code_edits` | Replace several hunks/files in one call | Per-file replacement counts |
+| `code_write` | Create or overwrite one indexed file and refresh the index | Bytes, created flag |
+| `code_edit` | 单文件单段替换并刷新索引 | 替换数 |
+| `code_edits` | 多文件/多段替换（一次调用） | 逐文件替换数 |
+| `code_write` | 创建或覆盖一个文件并刷新索引 | 字节数、是否新建 |
 
-读/搜工具只读；`code_edit` / `code_write` 写单个索引文件并刷新索引。默认 `enforceCodeFirst` 会拦截原生 `read` / `grep` / shell 读搜以及索引文件的 `edit` / `write`，并返回具体替代调用；shell 仍用于 mvn、git、日志、二进制和非索引语言。工具优先使用会话工作区（含 `pom.xml` / `build.gradle`）作为项目根；没有构建文件时回退到页面手动选择的根。
+读/搜工具只读；`code_edit` / `code_edits` / `code_write` 写索引文件并刷新索引。默认 `enforceCodeFirst` 会拦截原生 `read` / `grep` / shell 读搜以及索引文件的 `edit` / `write` / `apply_patch`，并返回具体替代调用；shell 仍用于 mvn、git、日志、二进制和非索引语言。工具优先使用会话工作区（含 `pom.xml` / `build.gradle`）作为项目根；没有构建文件时回退到页面手动选择的根。
 
 ### 什么时候使用
 
@@ -38,7 +44,7 @@
 - **动手写代码前** → `code_conventions`：看这个项目用什么响应包装、什么类后缀、Controller 会不会直接调 Mapper。
 - **按含义找代码** → `code_search { kind: "concept" }`：匹配 Javadoc/注释（中文按二元组切分，"退款" 能命中 "计算退款金额"）。
 - **找源码文本（grep 的替代）** → `code_search { kind: "text" }`：走分块内容索引，覆盖 Java / Mapper XML / 配置 / Markdown，支持 `regex` / `caseSensitive` / `wholeWord` / `glob` / `scope`，返回 `文件:行:列 + 预览`；比 grep 快且 token 少。
-- **读一个方法** → 先 `code_outline`，再 `code_read`；默认不要读整个 Java 文件。
+- **读一个方法或文档** → 先 `code_outline`，再 `code_read`；`code_read` 只给 `path` 时从第 1 行开始，Markdown/SQL/配置不需要先找行号。
 - **解释调用流程** → `code_context`（可配合 `code_nav` 的 callers/callees），或直接用 `code_path` 拿整条链。
 - **审查改动** → 先 `code_diff`，再对变更符号 `code_read`。
 - **改完验证** → `code_verify`（默认验证工作区改动的 Java 文件）：用 javac 编译所在 Maven 模块，返回错误/警告；只看请求文件里的诊断，相关文件的报错多来自 Lombok 对隐式编译源文件的限制。
@@ -166,7 +172,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 
 ### 安全
 
-- 读/搜只读；`code_edit` / `code_write` 只写项目根内的一个文件并刷新索引；不执行任意命令、不访问网络。
+- 读/搜只读；`code_edit` / `code_edits` / `code_write` 只写项目根内的文件并刷新索引；不执行任意命令、不访问网络。
 - 路径必须解析到已选项目根目录内。
 - callers/callees 的精确解析依赖可选的 javac 引擎；不可用时返回
   `engine-unavailable`，不会猜测。
@@ -203,7 +209,7 @@ The plugin also registers a short system-prompt section (`dsh-code-view:routing`
 <a id="english"></a>
 ## English
 
-`dsh-code-view` exposes the project index to DSH agents as code tools (read/search tools are read-only; `code_edit` / `code_write` write one indexed file and refresh the index). The
+`dsh-code-view` exposes the project index to DSH agents as code tools (read/search tools are read-only; `code_edit` / `code_edits` / `code_write` write indexed files and refresh the index). The
 goal is fewer tool calls and less prompt context than `read` + `grep` for Java
 navigation, while keeping exact line reads available.
 
@@ -215,8 +221,8 @@ navigation, while keeping exact line reads available.
 | `code_sync` | Update the index on demand (no file watching) | Which files were rebuilt, index state |
 | `code_conventions` | Distil project conventions: suffixes, prefixes, response wrapper, layers, exceptions, test ratio | Counted summary |
 | `code_search` | Find symbols, files, Spring endpoints, mapper statements, annotations, documentation text (`kind: "concept"`) or source text (`kind: "text"`, the grep replacement with regex/whole-word/glob/scope) | Locations + small metadata |
-| `code_outline` | See a file's types/methods/fields (annotations included) | Skeleton with line numbers |
-| `code_read` | Read one symbol body or a bounded range | Line-numbered snippet |
+| `code_outline` | See declarations/sections: Java types/members, Markdown headings, YAML/JSON keys, SQL tables | Skeleton with line numbers |
+| `code_read` | Read a file, one symbol body, or a bounded range; a bare `path` starts at line 1 | Line-numbered snippet |
 | `code_nav` | Definition / references / implementations / callers / callees / type hierarchy | Locations and usage counts |
 | `code_path` | Shortest call chain between two methods | Hop-by-hop locations and call sites |
 | `code_flow` | Compressed request chain (controller → service → mapper) | Layered call tree with SQL tables |
@@ -229,7 +235,7 @@ navigation, while keeping exact line reads available.
 | `code_merge_check` | Semantic merge pre-check: index the target branch and find call sites that break after the merge | Breaks in both directions plus signature changes |
 | `code_context` | Assemble a budgeted context pack | Target body, type header, imports, mapper, tests |
 
-Read/search tools are read-only; `code_edit` / `code_write` write one indexed file and refresh the index. `enforceCodeFirst` (default on) blocks native `read` / `grep` / shell reads and indexed-file `edit` / `write` with a concrete replacement; shell remains for mvn, git, logs, binaries and non-indexed languages. Tools prefer the session workspace (when it contains a `pom.xml` or `build.gradle`) as the project root and fall back to the manually selected root otherwise.
+Read/search tools are read-only; `code_edit` / `code_edits` / `code_write` write indexed files and refresh the index. `enforceCodeFirst` (default on) blocks native `read` / `grep` / shell reads and indexed-file `edit` / `write` / `apply_patch` with a concrete replacement; shell remains for mvn, git, logs, binaries and non-indexed languages. Tools prefer the session workspace (when it contains a `pom.xml` or `build.gradle`) as the project root and fall back to the manually selected root otherwise.
 
 ### When to use them
 
@@ -237,7 +243,7 @@ Read/search tools are read-only; `code_edit` / `code_write` write one indexed fi
 - **Before writing code** → `code_conventions`: which response wrapper, which class suffixes, whether controllers call mappers directly.
 - **Find code by meaning** → `code_search { kind: "concept" }` matches Javadoc/comments (CJK is indexed as bigrams, so "退款" hits "计算退款金额").
 - **Find source text (replace grep)** → `code_search { kind: "text" }` uses the chunked content index over Java / mapper XML / config / Markdown, supports `regex` / `caseSensitive` / `wholeWord` / `glob` / `scope`, and returns `file:line:col + preview` rows; faster than grep and far fewer tokens.
-- **Read a method** → `code_outline` first, then `code_read`; do not read a whole Java file by default.
+- **Read a method or document** → `code_outline` first, then `code_read`; a bare `path` starts at line 1, so Markdown/SQL/config reads need no line.
 - **Explain a call flow** → `code_context` (optionally with `code_nav` callers/callees), or `code_path` for the whole chain in one call.
 - **Review edits** → `code_diff` first, then `code_read` on the changed symbols.
 - **Verify an edit** → `code_verify` (defaults to working-tree Java files): javac compiles the owning Maven module and reports errors/warnings; trust diagnostics in the files you passed, related-file ones can come from Lombok on implicitly compiled sources.
@@ -378,7 +384,7 @@ Use them to compare a task with the `read` + `grep` baseline.
 
 ### Safety
 
-- Read/search tools are read-only; `code_edit` / `code_write` write one file inside the project root and refresh the index. No arbitrary command execution, no network.
+- Read/search tools are read-only; `code_edit` / `code_edits` / `code_write` write files inside the project root and refresh the index. No arbitrary command execution, no network.
 - Paths must resolve inside the selected project root.
 - Callers/callees answer from the index first; the optional javac engine is a
   fallback, so the tools still work without a JDK.
