@@ -4,6 +4,7 @@
  */
 
 import { promises as fs } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { parentPort } from 'node:worker_threads'
 import { parseJava } from '../java/parser.js'
 
@@ -33,7 +34,11 @@ parentPort.on('message', async message => {
       const buffer = await fs.readFile(entry.path)
       const text = decode(buffer)
       const parsed = parseJava(text)
-      batch.push({ path: entry.path, size: entry.size, mtime: entry.mtime, parsed, text })
+      const hash = createHash('blake2b512').update(buffer).digest().subarray(0, 32)
+      batch.push({
+        path: entry.path, size: entry.size, mtime: entry.mtime,
+        ctime: entry.ctime, ino: entry.ino, hash, parsed, text,
+      })
     } catch (error) {
       batch.push({ path: entry.path, size: entry.size, mtime: entry.mtime, error: String(error?.message || error) })
     }

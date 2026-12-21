@@ -4,7 +4,7 @@
  *
  *   node test/incremental-smoke.mjs
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createBuilder } from '../host/index/builder.js'
@@ -28,10 +28,26 @@ try {
 
   const before = await query.fileSymbols(file)
   check('initial index should contain add, got ' + JSON.stringify(before.types.map(t => t.children.map(c => c.name))), before.types.some(type => type.children.some(child => child.name === 'add')))
+  const beforeRow = store.statements.fileByPath.get(file)
+  check('the index should store a 32-byte content hash, got ' + (beforeRow && beforeRow.hash && beforeRow.hash.length), Boolean(beforeRow && beforeRow.hash && beforeRow.hash.length === 32))
+
+  const unchanged = await builder.reindexFile(file)
+  check('reindexFile should skip an unchanged file, got ' + JSON.stringify(unchanged), unchanged.ok === true && unchanged.skipped === true)
+
+  // Same size and mtime, different bytes: ctime/ino must force a rebuild.
+  const sameSizeEdit = readFileSync(file, 'utf8').replace('add', 'sum')
+  writeFileSync(file, sameSizeEdit)
+  utimesSync(file, new Date(beforeRow.mtime), new Date(beforeRow.mtime))
+  const restored = statSync(file)
+  check('the same-size edit should restore size/mtime, got ' + JSON.stringify({ size: restored.size, mtime: Math.floor(restored.mtimeMs), before: beforeRow.mtime }), restored.size === beforeRow.size && Math.floor(restored.mtimeMs) === beforeRow.mtime)
+  const sameSizeUpdated = await builder.reindexFile(file)
+  check('ctime must rebuild a same-size/same-mtime edit, got ' + JSON.stringify(sameSizeUpdated), sameSizeUpdated.ok === true && sameSizeUpdated.parsed === true)
 
   writeFileSync(file, 'package com.example;\n\npublic class Calc {\n\n  public int sum(int a, int b) {\n    return a + b;\n  }\n}\n')
   const updated = await builder.reindexFile(file)
   check('reindexFile should report success, got ' + JSON.stringify(updated), updated.ok === true)
+  const afterRow = store.statements.fileByPath.get(file)
+  check('editing the file should change its content hash, got ' + JSON.stringify({ before: beforeRow && beforeRow.hash, after: afterRow && afterRow.hash }), Boolean(afterRow && beforeRow && !Buffer.from(afterRow.hash).equals(Buffer.from(beforeRow.hash))))
 
   const after = await query.fileSymbols(file)
   const names = after.types.flatMap(type => type.children.map(child => child.name))

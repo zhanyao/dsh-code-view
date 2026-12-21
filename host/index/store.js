@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '31'
+const SCHEMA_VERSION = '32'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS files (
   rel TEXT NOT NULL,
   size INTEGER NOT NULL,
   mtime INTEGER NOT NULL,
+  hash BLOB,
+  ctime INTEGER,
+  ino TEXT,
   pkg TEXT,
   error TEXT
 );
@@ -246,6 +249,15 @@ export function openStore(indexDir, roots) {
   try { db.exec('PRAGMA cache_size = -32000') } catch { /* optional */ }
   try { db.exec('PRAGMA mmap_size = 268435456') } catch { /* optional */ }
   db.exec(SCHEMA)
+  // v32: content identity for incremental updates. The three columns are
+  // additive so an existing index stays readable while the next build fills
+  // them; a missing hash makes that file pending once.
+  try {
+    const columns = new Set(db.prepare('PRAGMA table_info(files)').all().map(row => row.name))
+    if (!columns.has('hash')) db.exec('ALTER TABLE files ADD COLUMN hash BLOB')
+    if (!columns.has('ctime')) db.exec('ALTER TABLE files ADD COLUMN ctime INTEGER')
+    if (!columns.has('ino')) db.exec('ALTER TABLE files ADD COLUMN ino TEXT')
+  } catch { /* a legacy table is repaired by SCHEMA on the next open */ }
   try {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(tokens, content='', contentless_delete=1, tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: concept search degrades to an empty result */ }
@@ -431,8 +443,9 @@ export function openStore(indexDir, roots) {
 
   const statements = {
     upsertFile: db.prepare(`
-      INSERT INTO files (path, rel, size, mtime, pkg, error) VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO files (path, rel, size, mtime, hash, ctime, ino, pkg, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(path) DO UPDATE SET rel=excluded.rel, size=excluded.size, mtime=excluded.mtime,
+        hash=excluded.hash, ctime=excluded.ctime, ino=excluded.ino,
         pkg=excluded.pkg, error=excluded.error
       RETURNING id
     `),
@@ -449,7 +462,7 @@ export function openStore(indexDir, roots) {
     deleteMembersByFile: db.prepare('DELETE FROM members WHERE file_id = ?'),
     deleteCallsByFile: db.prepare('DELETE FROM calls WHERE file_id = ?'),
     deleteFile: db.prepare('DELETE FROM files WHERE id = ?'),
-    allFiles: db.prepare('SELECT id, path, size, mtime FROM files'),
+    allFiles: db.prepare('SELECT id, path, size, mtime, hash, ctime, ino FROM files'),
     typesByFile: db.prepare('SELECT * FROM types WHERE file_id = ?'),
     deleteMissing: db.prepare('DELETE FROM files WHERE path = ?'),
     countFiles: db.prepare('SELECT COUNT(*) AS n FROM files'),
@@ -681,9 +694,14 @@ export function openStore(indexDir, roots) {
   }
 
   /** Insert one parsed file; members are keyed by their owner fqn. */
-  function writeFile(filePath, rel, size, mtime, parsed, inTransaction = false, existed = false, text = '') {
+  function writeFile(filePath, rel, size, mtime, parsed, inTransaction = false, existed = false, text = '', meta = {}) {
     const write = () => {
-      const inserted = statements.upsertFile.get(filePath, rel, size, mtime, parsed.package || '', null)
+      const inserted = statements.upsertFile.get(
+        filePath, rel, size, mtime, meta.hash || null,
+        Number.isFinite(Number(meta.ctime)) ? Number(meta.ctime) : null,
+        meta.ino == null ? null : String(meta.ino),
+        parsed.package || '', null,
+      )
       const fileId = Number(inserted.id)
       if (existed) {
         statements.deleteMembersByFile.run(fileId)
@@ -988,8 +1006,6 @@ export function openStore(indexDir, roots) {
     },
   }
 }
-
-
 
 
 

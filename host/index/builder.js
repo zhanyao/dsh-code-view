@@ -8,6 +8,7 @@
  */
 
 import { promises as fs } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { cpus } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -17,6 +18,14 @@ import { parseJava } from '../java/parser.js'
 
 const MAX_FILES = 200_000
 const WORKER_FILE = new URL('./parser-worker.js', import.meta.url)
+
+function hashBuffer(buffer) {
+  return createHash('blake2b512').update(buffer).digest().subarray(0, 32)
+}
+
+function hashText(text) {
+  return hashBuffer(Buffer.from(String(text ?? ''), 'utf8'))
+}
 
 function decode(buffer) {
   try {
@@ -61,7 +70,13 @@ async function collectJavaFiles(roots, exclude) {
     const chunk = paths.slice(index, index + CONCURRENCY)
     const stats = await Promise.all(chunk.map(candidate => fs.stat(candidate).catch(() => null)))
     stats.forEach((stat, offset) => {
-      if (stat && stat.isFile()) found.push({ path: chunk[offset], size: stat.size, mtime: Math.floor(stat.mtimeMs) })
+      if (stat && stat.isFile()) found.push({
+        path: chunk[offset],
+        size: stat.size,
+        mtime: Math.floor(stat.mtimeMs),
+        ctime: Math.floor(stat.ctimeMs),
+        ino: String(stat.ino || ''),
+      })
     })
   }
   return found
@@ -141,9 +156,13 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   const fullWarmup = () => process.env.DSH_CODE_VIEW_WARMUP === 'always'
   const workers = new Set()
 
-  function writeEntry(entry, parsed, text = '') {
+  function writeEntry(entry, parsed, text = '', hash = null) {
     const rel = relative(roots[0], entry.path).split(sep).join('/')
-    store.writeFile(entry.path, rel, entry.size, entry.mtime, parsed, true, knownPaths.has(entry.path), text)
+    store.writeFile(entry.path, rel, entry.size, entry.mtime, parsed, true, knownPaths.has(entry.path), text, {
+      hash: hash || (text ? hashText(text) : null),
+      ctime: entry.ctime,
+      ino: entry.ino,
+    })
     progress.parsed += 1
   }
 
@@ -158,9 +177,10 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       for (const entry of list) {
         if (stopped) break
         try {
-          const text = decode(await fs.readFile(entry.path))
+          const buffer = await fs.readFile(entry.path)
+          const text = decode(buffer)
           const parsed = parseJava(text)
-          writeEntry(entry, parsed, text)
+          writeEntry(entry, parsed, text, hashBuffer(buffer))
           batch += 1
           if (batch >= COMMIT_EVERY) {
             store.commit()
@@ -209,7 +229,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
             try {
               for (const result of message.results) {
                 progress.done += 1
-                if (result.parsed) writeEntry(result, result.parsed, result.text)
+                if (result.parsed) writeEntry(result, result.parsed, result.text, result.hash)
               }
               store.commit()
             } catch (error) {
@@ -254,7 +274,10 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     for (const entry of rootFiles) {
       seen.add(entry.path)
       const previous = known.get(entry.path)
-      if (forced || !previous || previous.size !== entry.size || previous.mtime !== entry.mtime) pending.push(entry)
+      if (forced || !previous || !previous.hash
+        || previous.size !== entry.size || previous.mtime !== entry.mtime
+        || String(previous.ctime || '') !== String(entry.ctime || '')
+        || String(previous.ino || '') !== String(entry.ino || '')) pending.push(entry)
     }
     progress.total = rootFiles.length
     progress.done = forced ? 0 : rootFiles.length - pending.length
@@ -488,15 +511,31 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     }
 
     try {
-      const text = decode(await fs.readFile(normalized))
+      const ctime = Math.floor(stat.ctimeMs)
+      const ino = String(stat.ino || '')
+      const existing = store.statements.fileByPath.get(normalized)
+      // The fast path is metadata only. ctime/ino catch a same-size, same-mtime
+      // rewrite that size/mtime alone would miss.
+      if (existing && existing.hash
+        && existing.size === stat.size
+        && existing.mtime === Math.floor(stat.mtimeMs)
+        && String(existing.ctime || '') === String(ctime)
+        && String(existing.ino || '') === ino) {
+        return { ok: true, skipped: true, unchanged: true }
+      }
+      const buffer = await fs.readFile(normalized)
+      const text = decode(buffer)
+      const hash = hashBuffer(buffer)
       const parsed = parseJava(text)
       const rel = relative(root, normalized).split(sep).join('/')
-      const existed = Boolean(store.statements.fileByPath.get(normalized))
-      store.writeFile(normalized, rel, stat.size, Math.floor(stat.mtimeMs), parsed, false, existed, text)
+      const existed = Boolean(existing)
+      store.writeFile(normalized, rel, stat.size, Math.floor(stat.mtimeMs), parsed, false, existed, text, {
+        hash, ctime, ino,
+      })
       try { store.rebuildDocs() } catch { /* optional */ }
       progress.parsed += 1
       progress.finishedAt = Date.now()
-      return { ok: true, parsed: true }
+      return { ok: true, parsed: true, hash }
     } catch (error) {
       log('reindex file failed', normalized, error?.message)
       return { ok: false, reason: String(error?.message || error) }
