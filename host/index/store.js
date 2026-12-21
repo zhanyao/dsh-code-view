@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '33'
+const SCHEMA_VERSION = '34'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -282,7 +282,7 @@ export function openStore(indexDir, roots) {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS terms_fts USING fts5(terms, content='file_terms', content_rowid='file_id', tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: references fall back to the full scan */ }
   try {
-    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(text, content='', contentless_delete=1, tokenize='unicode61')")
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(text, content='', contentless_delete=1, detail=none, tokenize='unicode61')")
   } catch { /* FTS5 unavailable: content search falls back to the full scan */ }
   // Older experimental builds used a trigram table; it made full rebuilds ~4x
   // slower, so it is replaced by the plain file_terms LIKE lookup.
