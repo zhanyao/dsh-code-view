@@ -15,7 +15,7 @@ import { createBuilder } from './index/builder.js'
 import { createQuery } from './index/query.js'
 import { openStore } from './index/store.js'
 import { createReport } from './report.js'
-import { gitDiff, gitStatus } from './git.js'
+import { gitCommitDiff, gitDiff, gitLog, gitStatus } from './git.js'
 import { createJavacService, findModuleRoot } from './javac/engine.js'
 import { exportIndexDocuments } from './index/export.js'
 import { prepareStateDirectory } from './index/compat.js'
@@ -926,9 +926,40 @@ export async function createApp({ ctx, config, version, dir }) {
       const body = await readJson(req)
       const base = body.path ? await resolveTarget(state.roots, String(body.path)) : state.roots[0]
       const result = await gitStatus(base)
-      const root = state.roots[0] || ''
-      const files = (result.files || []).filter(file => !root || file.path.toLowerCase().startsWith(root.toLowerCase()))
-      sendJson(res, 200, { ok: true, ...result, files })
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/git-log', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = await needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const requested = body.path ? String(body.path) : ''
+      const file = requested || state.roots[0] || ''
+      const result = await gitLog(file, requested)
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
+    }
+  })
+
+  register('/code-view/git-commit-diff', async (req, res) => {
+    if (!guard(req, res, 'POST')) return
+    const active = await needSession(res)
+    if (!active) return
+    try {
+      const body = await readJson(req)
+      const file = body.path ? String(body.path) : ''
+      let base = file || state.roots[0] || ''
+      try {
+        if (file && (await fs.stat(file)).isDirectory()) base = file
+      } catch { /* keep the supplied path */ }
+      const result = await gitCommitDiff(base, file, body.hash)
+      sendJson(res, 200, { ok: true, ...result })
     } catch (error) {
       sendError(res, errorStatus(error), error?.code ?? 'internal', String(error?.message ?? error))
     }
@@ -952,7 +983,13 @@ export async function createApp({ ctx, config, version, dir }) {
     if (!active) return
     try {
       const body = await readJson(req)
-      const base = state.roots[0]
+      let base = state.roots[0]
+      if (body.path) {
+        base = await resolveTarget(state.roots, String(body.path))
+        try {
+          if ((await fs.stat(base)).isFile()) base = dirname(base)
+        } catch { /* keep the supplied directory */ }
+      }
       const result = await gitDiff(base, String(body.rel || ''))
       sendJson(res, 200, result)
     } catch (error) {
@@ -1041,6 +1078,7 @@ export async function createApp({ ctx, config, version, dir }) {
     sendJson(res, 200, {
       ok: true,
       roots: state.roots,
+      pluginDir: dir,
       index,
       starting: Boolean(sessionOpening),
       workingSet: workingSetSnapshot({ root: state.roots[0], limit: 80 }),

@@ -451,6 +451,17 @@ Adoption is deliberately conservative: it requires exactly one foreign `java-*.d
 | Close tab | Ctrl+W |
 | Close popup | Esc |
 
+### Compatibility matrix
+
+| DSH host | dsh-code-view |
+|---|---|
+| `>=0.3.0-rc.1 <0.4.0` | `1.8.x` |
+| `>=0.2.3-alpha.4 <0.3.0` | `1.7.x / 1.8.x` |
+| `>=0.2.2-rc.5 <0.3.0` | `1.7.x / 1.8.x` |
+
+`dsh-code-view` is self-contained: the Code tab, index, Git view and agent tools
+do not require any sidebar plugin.
+
 ### Configuration (`cordis.patch.yml`)
 
 ```yaml

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 
 const MAX_BUFFER = 8 * 1024 * 1024
 const TIMEOUT_MS = 12_000
@@ -97,7 +97,9 @@ export async function gitStatus(root) {
       hunks = count > 0 ? [{ line: 1, count }] : []
     }
     if (deleted) removed = await lineCount(absolute)
-    return { path: absolute, rel: entry.rel, status: untracked ? 'U' : (entry.code.trim() || 'M'), code: entry.code, added, removed, hunks }
+    let mtime = 0
+    try { mtime = Math.floor((await fs.stat(absolute)).mtimeMs) } catch { /* deleted or unreadable */ }
+    return { path: absolute, rel: entry.rel, status: untracked ? 'U' : (entry.code.trim() || 'M'), code: entry.code, added, removed, hunks, mtime }
   }
   const workers = Array.from({ length: Math.min(4, entries.length) }, () => (async () => {
     while (cursor < entries.length) {
@@ -137,4 +139,53 @@ export async function gitDiff(root, rel) {
   const text = await fs.readFile(join(repo, safe), 'utf8').catch(() => '')
   const diff = text.split(/\r?\n/).map(line => '+' + line).join('\n')
   return { ok: true, repo, rel: safe, diff: diff.slice(0, 1024 * 1024) }
+}
+
+/** Recent commits for a file (or the whole repository when no file is given). */
+export async function gitLog(root, file = '') {
+  let cwd = root
+  try {
+    const info = await fs.stat(cwd)
+    if (info.isFile()) cwd = dirname(cwd)
+  } catch { /* keep the supplied path */ }
+  const top = await run(cwd, ['rev-parse', '--show-toplevel'])
+  if (top.missing) return { ok: false, available: false, repo: null, commits: [], error: 'git unavailable' }
+  const repo = top.stdout.trim()
+  if (top.code !== 0 || !repo) return { ok: false, available: true, repo: null, commits: [], error: 'not a git repository' }
+  const args = ['log', '-n', '30', '--format=%H%x00%h%x00%an%x00%aI%x00%s']
+  if (file) {
+    const rel = relative(repo, file).replace(/\\/g, '/')
+    if (rel && !rel.startsWith('..')) args.push('--', rel)
+  }
+  const result = await run(repo, args)
+  if (result.code !== 0) return { ok: false, available: true, repo, commits: [], error: result.stderr.trim().slice(0, 300) }
+  const commits = result.stdout.split(/\r?\n/).filter(Boolean).map(line => {
+    const [hash, short, author, date, subject] = line.split('\u0000')
+    return { hash, short, author, date, subject }
+  })
+  return { ok: true, available: true, repo, commits }
+}
+
+/** Diff introduced by one commit, restricted to a file when supplied. */
+export async function gitCommitDiff(root, file, revision) {
+  const hash = String(revision || '').trim()
+  if (!/^[0-9a-f]{7,40}$/i.test(hash)) return { ok: false, error: 'invalid revision' }
+  let cwd = root
+  try {
+    const info = await fs.stat(cwd)
+    if (info.isFile()) cwd = dirname(cwd)
+  } catch { /* keep the supplied path */ }
+  const top = await run(cwd, ['rev-parse', '--show-toplevel'])
+  const repo = top.stdout.trim()
+  if (top.code !== 0 || !repo) return { ok: false, error: 'not a git repository' }
+  const args = ['show', hash, '--format=', '--no-color', '--unified=3']
+  let rel = ''
+  if (file) {
+    rel = relative(repo, file).replace(/\\/g, '/')
+    if (!rel || rel.startsWith('..')) return { ok: false, error: 'file is outside the repository' }
+    args.push('--', rel)
+  }
+  const result = await run(repo, args)
+  if (result.code !== 0) return { ok: false, error: result.stderr.trim().slice(0, 300) || 'commit not found' }
+  return { ok: true, repo, rel, revision: hash, diff: result.stdout.slice(0, 1024 * 1024) }
 }
