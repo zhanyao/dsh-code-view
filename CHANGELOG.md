@@ -4,6 +4,41 @@ All notable changes to dsh-code-view. Versions follow the package version in
 `package.json`; a release is cut only when the maintainer bumps it and pushes a
 tag (`.github/workflows/publish.yml`).
 
+## 1.8.0 - 2026-12-21
+
+### Incremental index
+
+- Java files store a BLAKE2b content hash plus ctime/ino; unchanged files skip
+  parsing and a same-size/same-mtime rewrite is caught by ctime.
+- Content files live in `content_files`, while `content_chunks` keep only
+  `file_id`, start line and kind.
+- Full builds tokenize content in one pass and insert files/chunks/content FTS
+  in batches; config/Markdown/SQL deletion is pruned on the next scan.
+- Content FTS uses `detail=none`; document FTS keeps full detail for bm25.
+
+### Call graph
+
+- `callersOf`, `calleesOf`, `flowOf` and `callPath` use a CSR shadow of direct
+  calls, with SQLite `calls` retained for interface aliases, field accessors,
+  table impact and fallback.
+- The CSR is persisted in the index and Brotli-compressed; schema 35 also keeps
+  its compact string/kind dictionaries in `meta`.
+- Members columnar encoding is exercised by a parity test and currently stays a
+  measurement artifact (5.61 MB raw, 1.84 MB compressed for 88,720 rows).
+
+### Index lifecycle and UI
+
+- Schema upgrades delete and rebuild the disposable index instead of migrating
+  old layouts; stale empty root-spelling variants are ignored when a populated
+  `java-*.db` exists.
+- Settings polls `/status` while the host opens the index, so files/types/
+  members/calls fill in instead of staying at `—`.
+- JavaScript/TypeScript tabs tokenize identifiers and support Ctrl+Click via a
+  lightweight local/import definition resolver.
+- Java schema 35 sample: 8,192 files / 270,042 calls / ~99 MB; cold rebuild
+  ~18.8 s, warm full rebuild ~1.9 s.
+- Tests: 20 unit, 22 smoke, call-graph and agent-tool suites.
+
 ## 1.7.1 - 2026-12-13
 
 ### DSH 0.3 compatibility
