@@ -519,11 +519,40 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
 
     if (!stat || !stat.isFile()) {
       const row = store.statements.fileByPath.get(normalized)
-      if (!row) return { ok: false, reason: 'missing' }
-      store.removeFile(row.id)
+      if (row) {
+        store.removeFile(row.id)
+      } else if (store.removeXmlByPath(normalized)) {
+        // XML content and mapper rows are gone with the file.
+      } else if (store.statements.contentFileByPath.get(normalized)) {
+        store.removeContent(normalized)
+      } else {
+        return { ok: false, reason: 'missing' }
+      }
       try { store.rebuildDocs() } catch { /* optional */ }
       progress.removed += 1
       return { ok: true, removed: true }
+    }
+
+    const ext = normalized.slice(normalized.lastIndexOf('.') + 1).toLowerCase()
+    if (ext !== 'java') {
+      const ctime = Math.floor(stat.ctimeMs)
+      const ino = String(stat.ino || '')
+      const buffer = await fs.readFile(normalized)
+      const text = decode(buffer)
+      const hash = hashBuffer(buffer)
+      if (ext === 'xml') {
+        const parsed = parseMapperXml(text)
+        store.writeXmlFile(normalized, stat.size, Math.floor(stat.mtimeMs), parsed, text, { hash, ctime, ino })
+        progress.parsed += 1
+        return { ok: true, parsed: true, hash }
+      }
+      const kind = ext === 'md' || ext === 'markdown' ? 'markdown' : ext === 'sql' ? 'sql' : isConfigFile(normalized) ? 'config' : ''
+      if (!kind) return { ok: false, reason: 'unsupported' }
+      store.writeContentFile(normalized, kind, text, {
+        size: stat.size, mtime: Math.floor(stat.mtimeMs), ctime, ino, hash,
+      })
+      progress.parsed += 1
+      return { ok: true, parsed: true, hash }
     }
 
     try {

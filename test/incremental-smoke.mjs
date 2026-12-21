@@ -60,6 +60,27 @@ try {
   const gone = await query.fileSymbols(file)
   check('a deleted file should have no symbols, got ' + JSON.stringify(gone.types), gone.types.length === 0)
 
+  // Markdown/SQL/config are content files, not Java symbol files: reindexFile
+  // must update content search without creating a Java `files` row.
+  const notes = join(root, 'notes.md')
+  writeFileSync(notes, 'ContentSearchMarkerA\n')
+  const notesAdded = await builder.reindexFile(notes)
+  check('reindexFile should accept a content file, got ' + JSON.stringify(notesAdded), notesAdded.ok === true && notesAdded.parsed === true)
+  check('a Markdown file must not become a Java file row', store.statements.fileByPath.get(notes) == null)
+  const notesHitA = await query.searchContent({ query: 'ContentSearchMarkerA' })
+  check('content search should find the new Markdown content, got ' + JSON.stringify(notesHitA.groups.map(g => g.name)), notesHitA.groups.some(group => group.path === notes))
+
+  writeFileSync(notes, 'ContentSearchMarkerB\n')
+  await builder.reindexFile(notes)
+  const notesHitB = await query.searchContent({ query: 'ContentSearchMarkerB' })
+  check('content search should see the updated Markdown content, got ' + JSON.stringify(notesHitB.groups.map(g => g.name)), notesHitB.groups.some(group => group.path === notes))
+
+  rmSync(notes)
+  const notesRemoved = await builder.reindexFile(notes)
+  check('deleting a content file should remove it, got ' + JSON.stringify(notesRemoved), notesRemoved.ok === true && notesRemoved.removed === true)
+  const notesGone = await query.searchContent({ query: 'ContentSearchMarkerB' })
+  check('deleted Markdown content must leave the index, got ' + JSON.stringify(notesGone.groups.map(g => g.name)), notesGone.groups.length === 0)
+
   store.close()
 } catch (error) {
   failures.push('threw: ' + (error && error.message ? error.message : error))

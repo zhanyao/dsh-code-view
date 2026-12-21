@@ -354,6 +354,7 @@ export function openStore(indexDir, roots) {
     upsertOwner: db.prepare('INSERT INTO owners (fqn) VALUES (?) ON CONFLICT(fqn) DO UPDATE SET fqn=excluded.fqn RETURNING id'),
     allFilePaths: db.prepare('SELECT path FROM files'),
     allXmlFiles: db.prepare('SELECT id, path, size, mtime FROM xml_files'),
+    xmlFileByPath: db.prepare('SELECT id FROM xml_files WHERE path = ?'),
     upsertXmlFile: db.prepare('INSERT INTO xml_files (path, size, mtime) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime RETURNING id'),
     deleteMappersByPath: db.prepare('DELETE FROM mappers WHERE path = ?'),
     deleteStatementsByPath: db.prepare('DELETE FROM mapper_statements WHERE path = ?'),
@@ -818,6 +819,13 @@ export function openStore(indexDir, roots) {
     writeXmlFile,
     removeXmlFile,
     writeContentFile: (path, kind, text, meta = {}) => writeContent(path, kind, text, meta),
+    removeContent: path => clearContent(path),
+    removeXmlByPath(path) {
+      const row = statements.xmlFileByPath.get(path)
+      if (!row) return false
+      removeXmlFile(row.id, path)
+      return true
+    },
     /** Drop indexed text for config/Markdown/SQL files deleted from disk. */
     pruneContent() {
       try {

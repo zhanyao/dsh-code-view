@@ -18,24 +18,17 @@ const cache = new Map()
 const textCache = new Map()
 const lineCache = new Map()
 const TEXT_CACHE_LIMIT = 3000
-const TEXT_CACHE_FRESH_MS = 3000
 
 async function readTextCached(path) {
   const cached = textCache.get(path)
-  if (cached && Date.now() - (cached.checkedAt || 0) < TEXT_CACHE_FRESH_MS) {
-    textCache.delete(path)
-    textCache.set(path, cached)
-    return cached.text
-  }
   const stat = await fs.stat(path)
   if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) {
-    cached.checkedAt = Date.now()
     textCache.delete(path)
     textCache.set(path, cached)
     return cached.text
   }
   const text = decode(await fs.readFile(path))
-  textCache.set(path, { mtime: stat.mtimeMs, size: stat.size, text, checkedAt: Date.now() })
+  textCache.set(path, { mtime: stat.mtimeMs, size: stat.size, text })
   if (textCache.size > TEXT_CACHE_LIMIT) {
     const oldest = textCache.keys().next().value
     if (oldest !== undefined) textCache.delete(oldest)
