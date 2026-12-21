@@ -2065,6 +2065,7 @@ export function createQuery({ store, log }) {
   }
 
   function csrRows(type, member, direction) {
+    if (process.env.DSH_CODE_VIEW_CSR === '0') return null
     const owner = ownerIdOf(type)
     if (owner === null) return []
     try {
