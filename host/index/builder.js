@@ -331,6 +331,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     try { progress.contentPruned = store.pruneContent() } catch { progress.contentPruned = 0 }
     if (progress.parsed > 0 || progress.removed > 0) {
       try { progress.docsFts = store.rebuildDocs() } catch { progress.docsFts = false }
+      try { store.rebuildCsr() } catch { /* CSR cache is optional */ }
     }
 
     // The whole tree has been re-parsed, so the next run can skip unchanged files.
@@ -532,7 +533,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     if (!stat || !stat.isFile()) {
       const row = store.statements.fileByPath.get(normalized)
       if (row) {
-        store.removeFile(row.id)
+      store.removeFile(row.id)
       } else if (store.removeXmlByPath(normalized)) {
         // XML content and mapper rows are gone with the file.
       } else if (store.statements.contentFileByPath.get(normalized)) {
@@ -542,6 +543,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       }
       try { store.rebuildDocs() } catch { /* optional */ }
       progress.removed += 1
+      try { store.clearCsr() } catch { /* optional */ }
       return { ok: true, removed: true }
     }
 
@@ -556,6 +558,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         const parsed = parseMapperXml(text)
         store.writeXmlFile(normalized, stat.size, Math.floor(stat.mtimeMs), parsed, text, { hash, ctime, ino })
         progress.parsed += 1
+        try { store.clearCsr() } catch { /* optional */ }
         return { ok: true, parsed: true, hash }
       }
       const kind = ext === 'md' || ext === 'markdown' ? 'markdown' : ext === 'sql' ? 'sql' : isConfigFile(normalized) ? 'config' : ''
@@ -564,6 +567,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         size: stat.size, mtime: Math.floor(stat.mtimeMs), ctime, ino, hash,
       })
       progress.parsed += 1
+      try { store.clearCsr() } catch { /* optional */ }
       return { ok: true, parsed: true, hash }
     }
 
@@ -589,6 +593,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
       store.writeFile(normalized, rel, stat.size, Math.floor(stat.mtimeMs), parsed, false, existed, text, {
         hash, ctime, ino,
       })
+      try { store.clearCsr() } catch { /* optional */ }
       try { store.rebuildDocs() } catch { /* optional */ }
       progress.parsed += 1
       progress.finishedAt = Date.now()

@@ -7,10 +7,11 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, closeSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { encodeCsr } from './csr.js'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '34'
+const SCHEMA_VERSION = '35'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -180,6 +181,12 @@ CREATE TABLE IF NOT EXISTS content_files (
   ctime INTEGER,
   ino TEXT,
   hash BLOB
+);
+CREATE TABLE IF NOT EXISTS csr_cache (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  data BLOB NOT NULL,
+  edge_count INTEGER NOT NULL,
+  built_at INTEGER NOT NULL
 );
 -- Per-file identifiers live in an FTS5 table (rowid = files.id): the reference
 -- search asks which files can even contain a name instead of scanning every
@@ -855,6 +862,48 @@ export function openStore(indexDir, roots) {
     statements.deleteXmlFile.run(fileId)
   }
 
+  function loadCsr() {
+    try { return db.prepare('SELECT data, edge_count, built_at FROM csr_cache WHERE id = 1').get() || null } catch { return null }
+  }
+
+  function saveCsr(data, edgeCount, simpleValues = [], kindValues = []) {
+    try {
+      db.prepare('INSERT OR REPLACE INTO csr_cache (id, data, edge_count, built_at) VALUES (1, ?, ?, ?)')
+        .run(data, Number(edgeCount), Date.now())
+      setMeta('csrSimple', JSON.stringify(simpleValues))
+      setMeta('csrKind', JSON.stringify(kindValues))
+    } catch { /* cache is optional */ }
+  }
+
+  function clearCsr() {
+    try { db.prepare('DELETE FROM csr_cache WHERE id = 1').run() } catch { /* optional */ }
+    try { setMeta('csrSimple', '[]'); setMeta('csrKind', '[]') } catch { /* optional */ }
+  }
+
+  /** Persist the direct-call CSR after a build; it is rebuilt on the next edit. */
+  function rebuildCsr() {
+    try {
+      const rows = db.prepare('SELECT id, from_owner, from_member_id, name_id, to_owner, to_simple, arity, kind, file_id, line, col FROM calls ORDER BY id').all()
+      const simple = new Map()
+      const simpleValues = []
+      const kind = new Map()
+      const kindValues = []
+      const encoded = rows.map(call => {
+        if (!simple.has(call.to_simple || '')) {
+          simple.set(call.to_simple || '', simpleValues.length)
+          simpleValues.push(call.to_simple || '')
+        }
+        if (!kind.has(call.kind || '')) {
+          kind.set(call.kind || '', kindValues.length)
+          kindValues.push(call.kind || '')
+        }
+        return { ...call, to_simple_id: simple.get(call.to_simple || ''), kind_id: kind.get(call.kind || '') }
+      })
+      saveCsr(encodeCsr(encoded), rows.length, simpleValues, kindValues)
+      return rows.length
+    } catch { return 0 }
+  }
+
   return {
     file,
     db,
@@ -876,6 +925,10 @@ export function openStore(indexDir, roots) {
     removeXmlFile,
     writeContentFile: (path, kind, text, meta = {}) => writeContent(path, kind, text, meta),
     writeContentBulk,
+    loadCsr,
+    saveCsr,
+    clearCsr,
+    rebuildCsr,
     removeContent: path => clearContent(path),
     removeXmlByPath(path) {
       const row = statements.xmlFileByPath.get(path)

@@ -32,7 +32,7 @@ try {
   // Re-open: the stale cache is removed, so the store starts empty.
   const storeB = openStore(indexDir, [root])
   check('a schema bump should delete the stale cache, got ' + storeB.stats().files, storeB.stats().files === 0)
-  check('the new schema version should be current, got ' + storeB.getMeta('schemaVersion'), storeB.getMeta('schemaVersion') === '34')
+  check('the new schema version should be current, got ' + storeB.getMeta('schemaVersion'), storeB.getMeta('schemaVersion') === '35')
   const queryB = createQuery({ store: storeB, log: () => {} })
   const symbols = await queryB.fileSymbols(file)
   check('a deleted cache should answer with no symbols before the rebuild, got ' + JSON.stringify(symbols.types), (symbols.types || []).length === 0)

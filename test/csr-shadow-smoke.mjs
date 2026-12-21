@@ -19,6 +19,7 @@ await builder.run()
 const failures = []
 const check = (reason, ok) => { if (!ok) failures.push(reason) }
 const calls = store.db.prepare('SELECT * FROM calls ORDER BY id').all()
+check('the build should persist a CSR cache, got ' + JSON.stringify(store.loadCsr() && store.loadCsr().edge_count), store.loadCsr() && Number(store.loadCsr().edge_count) === calls.length)
 const simpleIds = new Map()
 const kindIds = new Map()
 for (const call of calls) {

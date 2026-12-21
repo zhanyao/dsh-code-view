@@ -2005,32 +2005,49 @@ export function createQuery({ store, log }) {
 
   function ensureCsr() {
     if (csrState) return csrState
-    const rows = db.prepare('SELECT id, from_owner, from_member_id, name_id, to_owner, to_simple, arity, kind, file_id, line, col FROM calls ORDER BY id').all()
     const owners = new Map(db.prepare('SELECT id, fqn FROM owners').all().map(row => [row.id, row.fqn]))
     const stringRows = db.prepare('SELECT id, value FROM call_strings').all()
     const strings = new Map(stringRows.map(row => [row.id, row.value]))
     const stringIds = new Map(stringRows.map(row => [row.value, row.id]))
     const files = new Map(db.prepare('SELECT id, path FROM files').all().map(row => [row.id, row.path]))
-    const simpleIds = new Map()
-    const simpleValues = []
-    const kindIds = new Map()
-    const kindValues = []
-    const encoded = rows.map(call => {
-      if (!simpleIds.has(call.to_simple || '')) {
-        simpleIds.set(call.to_simple || '', simpleValues.length)
-        simpleValues.push(call.to_simple || '')
-      }
-      if (!kindIds.has(call.kind || '')) {
-        kindIds.set(call.kind || '', kindValues.length)
-        kindValues.push(call.kind || '')
-      }
-      return {
-        ...call,
-        to_simple_id: simpleIds.get(call.to_simple || ''),
-        kind_id: kindIds.get(call.kind || ''),
-      }
-    })
-    const reader = readCsr(encodeCsr(encoded))
+    const edgeCount = Number(db.prepare('SELECT COUNT(*) AS n FROM calls').get().n || 0)
+    const cached = store.loadCsr?.()
+    let reader = null
+    let simpleValues = []
+    let kindValues = []
+    if (cached && Number(cached.edge_count) === edgeCount) {
+      try {
+        reader = readCsr(cached.data)
+        simpleValues = JSON.parse(store.getMeta('csrSimple') || '[]')
+        kindValues = JSON.parse(store.getMeta('csrKind') || '[]')
+        if (!Array.isArray(simpleValues) || !Array.isArray(kindValues)) reader = null
+      } catch { reader = null }
+    }
+    if (!reader) {
+      const rows = db.prepare('SELECT id, from_owner, from_member_id, name_id, to_owner, to_simple, arity, kind, file_id, line, col FROM calls ORDER BY id').all()
+      const simpleIds = new Map()
+      const kindIds = new Map()
+      simpleValues = []
+      kindValues = []
+      const encoded = rows.map(call => {
+        if (!simpleIds.has(call.to_simple || '')) {
+          simpleIds.set(call.to_simple || '', simpleValues.length)
+          simpleValues.push(call.to_simple || '')
+        }
+        if (!kindIds.has(call.kind || '')) {
+          kindIds.set(call.kind || '', kindValues.length)
+          kindValues.push(call.kind || '')
+        }
+        return {
+          ...call,
+          to_simple_id: simpleIds.get(call.to_simple || ''),
+          kind_id: kindIds.get(call.kind || ''),
+        }
+      })
+      const buffer = encodeCsr(encoded)
+      reader = readCsr(buffer)
+      try { store.saveCsr?.(buffer, rows.length, simpleValues, kindValues) } catch { /* optional */ }
+    }
     const edgeRow = edge => ({
       from_type: owners.get(edge.from_owner) || '',
       from_member: strings.get(edge.from_member_id) || '',
