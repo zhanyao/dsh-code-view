@@ -5141,6 +5141,17 @@ function SettingsSection({ t }) {
     }).catch(failure => { if (alive) setMessage(String(failure.message || failure)) })
     return () => { alive = false }
   }, [])
+  // The host opens the index in the background. Keep the status card live so a
+  // settings page opened during that window fills in instead of staying "—".
+  React.useEffect(() => {
+    let alive = true
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      api('/status').then(next => { if (alive) setStatus(next) }).catch(() => {})
+    }
+    const timer = setInterval(poll, 3000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [])
   const update = (key, value) => setForm(current => (current ? { ...current, [key]: value } : current))
   const refreshStatus = () => api('/status').then(setStatus).catch(() => {})
   const save = async () => {

@@ -661,7 +661,7 @@ export async function createApp({ ctx, config, version, dir }) {
     log('code-first guard registration failed: %s', error?.message)
   }
 
-  const emptyIndex = () => ({ state: 'idle', done: 0, total: 0, parsed: 0, removed: 0, startedAt: 0, finishedAt: 0, error: null, generation: 0, stats: { files: 0, types: 0, members: 0 } })
+  const emptyIndex = () => ({ state: 'idle', done: 0, total: 0, parsed: 0, removed: 0, startedAt: 0, finishedAt: 0, error: null, generation: 0, stats: { files: 0, types: 0, members: 0, calls: 0 } })
 
   const register = (path, handler) => {
     disposers.push(ctx.webServer.register({ kind: 'exact', path, handler }))
@@ -1031,10 +1031,17 @@ export async function createApp({ ctx, config, version, dir }) {
 
   register('/code-view/status', async (req, res) => {
     if (!guard(req, res, 'GET')) return
+    let index
+    try {
+      index = session ? session.builder.status() : emptyIndex()
+    } catch (error) {
+      index = { ...emptyIndex(), state: 'error', error: String(error?.message ?? error) }
+    }
     sendJson(res, 200, {
       ok: true,
       roots: state.roots,
-      index: session ? session.builder.status() : emptyIndex(),
+      index,
+      starting: Boolean(sessionOpening),
       workingSet: workingSetSnapshot({ root: state.roots[0], limit: 80 }),
     })
   })
