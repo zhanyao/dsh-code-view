@@ -4,13 +4,13 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, closeSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, closeSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
-const SCHEMA_VERSION = '32'
+const SCHEMA_VERSION = '33'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -166,11 +166,21 @@ CREATE TABLE IF NOT EXISTS file_terms (
 -- file. content_fts holds the text (rowid = content_chunks.id).
 CREATE TABLE IF NOT EXISTS content_chunks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  path TEXT NOT NULL,
+  file_id INTEGER NOT NULL,
   start_line INTEGER NOT NULL,
   kind TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_content_chunks_path ON content_chunks(path);
+CREATE INDEX IF NOT EXISTS idx_content_chunks_file ON content_chunks(file_id);
+CREATE TABLE IF NOT EXISTS content_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT UNIQUE NOT NULL,
+  kind TEXT,
+  size INTEGER,
+  mtime INTEGER,
+  ctime INTEGER,
+  ino TEXT,
+  hash BLOB
+);
 -- Per-file identifiers live in an FTS5 table (rowid = files.id): the reference
 -- search asks which files can even contain a name instead of scanning every
 -- Java file.
@@ -240,24 +250,31 @@ export function openStore(indexDir, roots) {
   // A CI-built (or copied) index carries a database named after the path it was
   // built under. Adopt it instead of silently rebuilding from scratch.
   adoptForeignDatabase(indexDir, file)
-  const db = new DatabaseSync(file)
-  try { db.exec('PRAGMA journal_size_limit = 67108864') } catch { /* optional */ }
-  db.exec('PRAGMA journal_mode = WAL')
-  db.exec('PRAGMA synchronous = NORMAL')
-  // A 60 MB call graph does not fit in the 2 MB default page cache; without
-  // these the same query re-reads pages from disk (seconds on cold storage).
-  try { db.exec('PRAGMA cache_size = -32000') } catch { /* optional */ }
-  try { db.exec('PRAGMA mmap_size = 268435456') } catch { /* optional */ }
+  const open = () => {
+    const database = new DatabaseSync(file)
+    try { database.exec('PRAGMA journal_size_limit = 67108864') } catch { /* optional */ }
+    database.exec('PRAGMA journal_mode = WAL')
+    database.exec('PRAGMA synchronous = NORMAL')
+    // A 60 MB call graph does not fit in the 2 MB default page cache; without
+    // these the same query re-reads pages from disk (seconds on cold storage).
+    try { database.exec('PRAGMA cache_size = -32000') } catch { /* optional */ }
+    try { database.exec('PRAGMA mmap_size = 268435456') } catch { /* optional */ }
+    return database
+  }
+  let db = open()
+  let version = null
+  try { version = db.prepare('SELECT v FROM meta WHERE k = ?').get('schemaVersion')?.v || null } catch { /* new database */ }
+  if (version && version !== SCHEMA_VERSION) {
+    // The index is a cache and can be deleted. Do not migrate old layouts:
+    // remove the database (and its WAL sidecars) and create the current schema.
+    try { db.close() } catch { /* already closed */ }
+    for (const suffix of ['', '-wal', '-shm']) {
+      try { rmSync(file + suffix, { force: true }) } catch { /* best effort */ }
+    }
+    db = open()
+  }
   db.exec(SCHEMA)
-  // v32: content identity for incremental updates. The three columns are
-  // additive so an existing index stays readable while the next build fills
-  // them; a missing hash makes that file pending once.
-  try {
-    const columns = new Set(db.prepare('PRAGMA table_info(files)').all().map(row => row.name))
-    if (!columns.has('hash')) db.exec('ALTER TABLE files ADD COLUMN hash BLOB')
-    if (!columns.has('ctime')) db.exec('ALTER TABLE files ADD COLUMN ctime INTEGER')
-    if (!columns.has('ino')) db.exec('ALTER TABLE files ADD COLUMN ino TEXT')
-  } catch { /* a legacy table is repaired by SCHEMA on the next open */ }
+  setMeta('schemaVersion', SCHEMA_VERSION)
   try {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(tokens, content='', contentless_delete=1, tokenize='unicode61')")
   } catch { /* FTS5 not compiled in: concept search degrades to an empty result */ }
@@ -270,38 +287,6 @@ export function openStore(indexDir, roots) {
   // Older experimental builds used a trigram table; it made full rebuilds ~4x
   // slower, so it is replaced by the plain file_terms LIKE lookup.
   try { db.exec('DROP TABLE IF EXISTS ident_trigram') } catch { /* not present */ }
-
-  const version = getMeta('schemaVersion')
-  if (version !== SCHEMA_VERSION) {
-    // Rebuild without a window where the index is empty: the old rows stay in
-    // place and the builder re-parses every file (one transaction per file,
-    // overwriting that file's rows) before the next generation is complete.
-    // Queries keep answering from the previous data meanwhile; rows for files
-    // that no longer exist are removed at the end of the pass.
-    // This only works for additive schema changes (new tables/columns). For a
-    // destructive change set DSH_CODE_VIEW_SCHEMA_RESET=1 to wipe first.
-    if (process.env.DSH_CODE_VIEW_SCHEMA_RESET === '1') {
-      db.exec('DELETE FROM members; DELETE FROM types; DELETE FROM files; DELETE FROM calls; DELETE FROM owners; DELETE FROM table_refs;')
-      // XML state is versioned with the same schema: keep it in step with the
-      // Java side, otherwise mapper files look "unchanged" and never re-parse.
-      db.exec('DELETE FROM xml_files; DELETE FROM mappers; DELETE FROM mapper_statements;')
-      db.exec('DELETE FROM config_refs;')
-      db.exec('DELETE FROM docs;')
-      db.exec('DELETE FROM annotations;')
-      db.exec('DELETE FROM type_supers;')
-      db.exec('DELETE FROM type_tables;')
-    }
-    if (version) setMeta('needsFullReparse', '1')
-    // v27: content FTS stores only the index (contentless), removing a duplicate
-    // copy of every indexed chunk. Recreate it; the full reparse repopulates it.
-    if (version && version !== SCHEMA_VERSION) {
-      try { db.exec('DROP TABLE IF EXISTS content_fts') } catch { /* optional */ }
-      try {
-        db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(text, content='', contentless_delete=1, tokenize='unicode61')")
-      } catch { /* FTS5 unavailable */ }
-    }
-    setMeta('schemaVersion', SCHEMA_VERSION)
-  }
 
   /**
    * Re-point the stored absolute paths when the project moved 闂?the case that
@@ -317,7 +302,7 @@ export function openStore(indexDir, roots) {
     const nextRoots = (currentRoots || []).map(root => resolve(root))
     if (oldRoots.length === 0 || nextRoots.length !== oldRoots.length) return 0
     if (oldRoots.every((root, index) => resolve(root) === nextRoots[index])) return 0
-    const tables = ['files', 'xml_files', 'mappers', 'mapper_statements', 'table_refs', 'config_refs']
+    const tables = ['files', 'content_files', 'xml_files', 'mappers', 'mapper_statements', 'table_refs', 'config_refs']
     let updated = 0
     for (let index = 0; index < oldRoots.length; index += 1) {
       const oldRoot = resolve(oldRoots[index])
@@ -514,9 +499,16 @@ export function openStore(indexDir, roots) {
     insertFileTerms: db.prepare('INSERT OR REPLACE INTO file_terms(file_id, terms) VALUES (?, ?)'),
     deleteFileTerms: db.prepare('DELETE FROM file_terms WHERE file_id = ?'),
     filePathById: db.prepare('SELECT path FROM files WHERE id = ? LIMIT 1'),
-    contentChunkIds: db.prepare('SELECT id FROM content_chunks WHERE path = ?'),
-    deleteContentChunks: db.prepare('DELETE FROM content_chunks WHERE path = ?'),
-    insertContentChunk: db.prepare('INSERT INTO content_chunks (path, start_line, kind) VALUES (?, ?, ?) RETURNING id'),
+    contentFileByPath: db.prepare('SELECT * FROM content_files WHERE path = ?'),
+    upsertContentFile: db.prepare(`
+      INSERT INTO content_files (path, kind, size, mtime, ctime, ino, hash) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET kind=excluded.kind, size=excluded.size, mtime=excluded.mtime,
+        ctime=excluded.ctime, ino=excluded.ino, hash=excluded.hash
+      RETURNING id
+    `),
+    deleteContentFile: db.prepare('DELETE FROM content_files WHERE id = ?'),
+    contentChunkIds: db.prepare('SELECT id FROM content_chunks WHERE file_id = ?'),
+    deleteContentChunks: db.prepare('DELETE FROM content_chunks WHERE file_id = ?'),
   }
   const annotationNameCache = new Map()
   try {
@@ -650,10 +642,13 @@ export function openStore(indexDir, roots) {
   }
 
   function clearContent(path) {
-    for (const row of statements.contentChunkIds.all(path)) {
+    const file = statements.contentFileByPath.get(path)
+    if (!file) return
+    for (const row of statements.contentChunkIds.all(file.id)) {
       if (statements.deleteContentFts) statements.deleteContentFts.run(row.id)
     }
-    statements.deleteContentChunks.run(path)
+    statements.deleteContentChunks.run(file.id)
+    statements.deleteContentFile.run(file.id)
   }
 
   // Chunk ids are allocated by us (not AUTOINCREMENT) so a batch can be inserted
@@ -669,9 +664,27 @@ export function openStore(indexDir, roots) {
   }
 
   /** (Re)index one file's text for content search. */
-  function writeContent(path, kind, text) {
-    clearContent(path)
-    if (!statements.insertContentFts) return
+  function writeContent(path, kind, text, meta = {}) {
+    if (!statements.insertContentFts) return false
+    const size = Number.isFinite(Number(meta.size)) ? Number(meta.size) : Buffer.byteLength(String(text ?? ''), 'utf8')
+    const mtime = Number.isFinite(Number(meta.mtime)) ? Number(meta.mtime) : 0
+    const ctime = Number.isFinite(Number(meta.ctime)) ? Number(meta.ctime) : null
+    const ino = meta.ino == null ? null : String(meta.ino)
+    const hash = meta.hash || null
+    const previous = statements.contentFileByPath.get(path)
+    if (previous && hash && previous.hash
+      && previous.kind === kind
+      && previous.size === size
+      && previous.mtime === mtime
+      && String(previous.ctime || '') === String(ctime || '')
+      && String(previous.ino || '') === String(ino || '')
+      && Buffer.from(previous.hash).equals(Buffer.from(hash))) return false
+    const inserted = statements.upsertContentFile.get(path, kind, size, mtime, ctime, ino, hash)
+    const fileId = Number(inserted.id)
+    for (const row of statements.contentChunkIds.all(fileId)) {
+      if (statements.deleteContentFts) statements.deleteContentFts.run(row.id)
+    }
+    statements.deleteContentChunks.run(fileId)
     const chunks = chunkText(text)
     const BATCH = 80
     for (let offset = 0; offset < chunks.length; offset += BATCH) {
@@ -682,15 +695,16 @@ export function openStore(indexDir, roots) {
       for (const chunk of batch) {
         const id = contentSeq += 1
         ids.push(id)
-        chunkParams.push(id, path, chunk.startLine, kind)
+        chunkParams.push(id, fileId, chunk.startLine, kind)
         ftsParams.push(id, chunk.text)
       }
       const placeholder = '(?, ?, ?, ?)'
-      contentStatement('INSERT INTO content_chunks (id, path, start_line, kind) VALUES ' + batch.map(() => placeholder).join(','))
+      contentStatement('INSERT INTO content_chunks (id, file_id, start_line, kind) VALUES ' + batch.map(() => placeholder).join(','))
         .run(...chunkParams)
       contentStatement('INSERT INTO content_fts (rowid, text) VALUES ' + batch.map(() => '(?, ?)').join(','))
         .run(...ftsParams)
     }
+    return true
   }
 
   /** Insert one parsed file; members are keyed by their owner fqn. */
@@ -810,7 +824,7 @@ export function openStore(indexDir, roots) {
           if (nameId !== undefined) statements.insertAnnotation.run(fileId, memberOwnerId, member.name, member.kind, nameId, member.line || 1)
         }
       }
-      if (text) writeContent(filePath, 'java', text)
+      if (text) writeContent(filePath, 'java', text, { size, mtime, ...meta })
     }
     if (inTransaction) write()
     else transaction(write)
@@ -846,7 +860,7 @@ export function openStore(indexDir, roots) {
 
 
   /** Insert one mapper XML; the namespace and every statement id are replaced. */
-  function writeXmlFile(path, size, mtime, parsed, text = '') {
+  function writeXmlFile(path, size, mtime, parsed, text = '', meta = {}) {
     transaction(() => {
       const row = statements.upsertXmlFile.get(path, size, mtime)
       const fileId = Number(row.id)
@@ -863,7 +877,7 @@ export function openStore(indexDir, roots) {
           statements.insertTableRef.run(table, path, parsed.namespace || '', statement.id, statement.kind, statement.line, statement.col)
         }
       }
-      if (text) writeContent(path, 'xml', text)
+      if (text) writeContent(path, 'xml', text, { size, mtime, ...meta })
       return fileId
     })
   }
@@ -881,6 +895,7 @@ export function openStore(indexDir, roots) {
 
 
   function removeXmlFile(fileId, path) {
+    clearContent(path)
     statements.deleteMappersByPath.run(path)
     statements.deleteStatementsByPath.run(path)
     statements.deleteTableRefsByPath.run(path)
@@ -906,11 +921,11 @@ export function openStore(indexDir, roots) {
     rebuildTermIndex,
     writeXmlFile,
     removeXmlFile,
-    writeContentFile: (path, kind, text) => writeContent(path, kind, text),
+    writeContentFile: (path, kind, text, meta = {}) => writeContent(path, kind, text, meta),
     /** Drop indexed text for config/Markdown/SQL files deleted from disk. */
     pruneContent() {
       try {
-        const rows = db.prepare('SELECT DISTINCT path FROM content_chunks').all()
+        const rows = db.prepare('SELECT path FROM content_files').all()
         let removed = 0
         for (const row of rows) {
           if (row && row.path && !existsSync(row.path)) {
@@ -1006,8 +1021,3 @@ export function openStore(indexDir, roots) {
     },
   }
 }
-
-
-
-
-

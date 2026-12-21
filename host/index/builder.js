@@ -103,7 +103,10 @@ async function collectXmlFiles(roots, exclude) {
     const chunk = paths.slice(index, index + CONCURRENCY)
     const stats = await Promise.all(chunk.map(candidate => fs.stat(candidate).catch(() => null)))
     stats.forEach((stat, offset) => {
-      if (stat && stat.isFile() && stat.size <= 4 * 1024 * 1024) found.push({ path: chunk[offset], size: stat.size, mtime: Math.floor(stat.mtimeMs) })
+      if (stat && stat.isFile() && stat.size <= 4 * 1024 * 1024) found.push({
+        path: chunk[offset], size: stat.size, mtime: Math.floor(stat.mtimeMs),
+        ctime: Math.floor(stat.ctimeMs), ino: String(stat.ino || ''),
+      })
     })
   }
   return found
@@ -127,7 +130,10 @@ async function collectConfigFiles(roots, exclude) {
   for (const path of paths) {
     try {
       const stat = await fs.stat(path)
-      if (stat.isFile() && stat.size <= 2 * 1024 * 1024) found.push({ path, size: stat.size, mtime: Math.floor(stat.mtimeMs) })
+      if (stat.isFile() && stat.size <= 2 * 1024 * 1024) found.push({
+        path, size: stat.size, mtime: Math.floor(stat.mtimeMs),
+        ctime: Math.floor(stat.ctimeMs), ino: String(stat.ino || ''),
+      })
     } catch { /* vanished */ }
   }
   return found
@@ -404,7 +410,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         statement.tables = [...tables]
       }
       try {
-        store.writeXmlFile(entry.path, entry.size, entry.mtime, parsed, source)
+        store.writeXmlFile(entry.path, entry.size, entry.mtime, parsed, source, {
+          hash: hashText(source), ctime: entry.ctime, ino: entry.ino,
+        })
       } catch (error) {
         log('mapper xml failed', entry.path, error?.message)
       }
@@ -421,9 +429,12 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     for (const entry of await collectConfigFiles(roots, exclude)) {
       if (stopped) break
       try {
-        const text = decode(await fs.readFile(entry.path))
+        const buffer = await fs.readFile(entry.path)
+        const text = decode(buffer)
         for (const row of parseConfigFile(entry.path, text)) rows.push({ ...row, path: entry.path })
-        store.writeContentFile(entry.path, 'config', text)
+        store.writeContentFile(entry.path, 'config', text, {
+          size: entry.size, mtime: entry.mtime, ctime: entry.ctime, ino: entry.ino, hash: hashBuffer(buffer),
+        })
         progress.configFiles = (progress.configFiles || 0) + 1
       } catch (error) {
         log('config file failed', entry.path, error?.message)
@@ -457,10 +468,15 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
             if (depth < 8) stack.push({ dir: full, depth: depth + 1 })
           } else if (/\.(md|markdown|sql)$/i.test(entry.name)) {
             try {
-              let text = decode(await fs.readFile(full))
+              const stat = await fs.stat(full)
+              const buffer = await fs.readFile(full)
+              let text = decode(buffer)
               if (text.length > MAX_BYTES) text = text.slice(0, MAX_BYTES)
               const sql = /\.sql$/i.test(entry.name)
-              store.writeContentFile(full, sql ? 'sql' : 'markdown', text)
+              store.writeContentFile(full, sql ? 'sql' : 'markdown', text, {
+                size: stat.size, mtime: Math.floor(stat.mtimeMs),
+                ctime: Math.floor(stat.ctimeMs), ino: String(stat.ino || ''), hash: hashBuffer(buffer),
+              })
               count += 1
               if (sql) sqlCount += 1
             } catch { /* skip unreadable docs */ }

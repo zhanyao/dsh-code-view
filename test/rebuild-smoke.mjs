@@ -1,7 +1,6 @@
 /**
- * Rebuild smoke test: a schema bump must not empty the index. The old rows stay
- * readable, the builder re-parses every file in place, and only then is the
- * generation considered complete.
+ * Rebuild smoke test: a schema bump deletes the cache and rebuilds it from
+ * source. The index is disposable, so no in-place migration is attempted.
  *
  *   node test/rebuild-smoke.mjs
  */
@@ -30,22 +29,20 @@ try {
   storeA.setMeta('schemaVersion', '1') // older schema
   storeA.close()
 
-  // Re-open: the rows must survive and a full re-parse must be requested.
+  // Re-open: the stale cache is removed, so the store starts empty.
   const storeB = openStore(indexDir, [root])
-  check('a schema bump must keep the old rows readable, got ' + storeB.stats().files, storeB.stats().files === 1)
-  check('a schema bump should request a full re-parse, got ' + storeB.getMeta('needsFullReparse'), storeB.getMeta('needsFullReparse') === '1')
+  check('a schema bump should delete the stale cache, got ' + storeB.stats().files, storeB.stats().files === 0)
+  check('the new schema version should be current, got ' + storeB.getMeta('schemaVersion'), storeB.getMeta('schemaVersion') === '33')
   const queryB = createQuery({ store: storeB, log: () => {} })
   const symbols = await queryB.fileSymbols(file)
-  check('queries must keep working while the rebuild is pending, got ' + JSON.stringify((symbols.types || []).map(t => t.fqn)), (symbols.types || []).some(type => type.children.some(child => child.name === 'add')))
+  check('a deleted cache should answer with no symbols before the rebuild, got ' + JSON.stringify(symbols.types), (symbols.types || []).length === 0)
 
-  // The rebuild re-parses everything (not just changed files) and clears the flag.
+  // The rebuild re-parses everything from source.
   const builderB = createBuilder({ roots: [root], exclude: new Set(['.git']), store: storeB, log: () => {}, onIndexFinish: () => {} })
-  const before = storeB.stats().files
   await builderB.run()
   const status = builderB.status()
   check('a forced run should re-parse every file, got parsed=' + status.parsed, status.parsed >= 1)
-  check('the row count should stay stable, got ' + storeB.stats().files, storeB.stats().files === before)
-  check('the flag should be cleared after a complete pass, got ' + storeB.getMeta('needsFullReparse'), storeB.getMeta('needsFullReparse') === '0')
+  check('the rebuild should repopulate the file row, got ' + storeB.stats().files, storeB.stats().files === 1)
   const after = await queryB.fileSymbols(file)
   check('symbols should still resolve after the rebuild, got ' + JSON.stringify((after.types || []).map(t => t.fqn)), (after.types || []).some(type => type.children.some(child => child.name === 'add')))
 
@@ -72,4 +69,4 @@ if (failures.length > 0) {
   for (const failure of failures) console.error('FAIL:', failure)
   process.exit(1)
 }
-console.log('rebuild smoke OK — old index stays readable')
+console.log('rebuild smoke OK — stale cache deleted and rebuilt')

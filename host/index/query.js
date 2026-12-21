@@ -1088,12 +1088,13 @@ export function createQuery({ store, log }) {
   let contentIndexStatus = null
   let contentExtraPaths = null
   try {
-    contentChunkSearch = db.prepare(`SELECT c.path AS path, c.start_line AS start_line FROM content_chunks c
-      WHERE c.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?) ORDER BY c.path, c.start_line LIMIT ?`)
+    contentChunkSearch = db.prepare(`SELECT f.path AS path, c.start_line AS start_line
+      FROM content_chunks c JOIN content_files f ON f.id = c.file_id
+      WHERE c.id IN (SELECT rowid FROM content_fts WHERE content_fts MATCH ?) ORDER BY f.path, c.start_line LIMIT ?`)
     contentIndexStatus = db.prepare(`SELECT
       ((SELECT COUNT(*) FROM files) + (SELECT COUNT(*) FROM xml_files)) AS expected,
-      (SELECT COUNT(DISTINCT path) FROM content_chunks WHERE kind IN ('java', 'xml')) AS actual`)
-    contentExtraPaths = db.prepare("SELECT DISTINCT path FROM content_chunks WHERE kind NOT IN ('java', 'xml')")
+      (SELECT COUNT(*) FROM content_files WHERE kind IN ('java', 'xml')) AS actual`)
+    contentExtraPaths = db.prepare("SELECT path FROM content_files WHERE kind NOT IN ('java', 'xml')")
   } catch { /* FTS5 unavailable: keep the full scan */ }
 
   function globRegExp(glob) {
@@ -3090,4 +3091,3 @@ export function createQuery({ store, log }) {
 
   return { definition, implementations, implementationsAt, mapperAt, endpoints, everywhere, references, typeHierarchy, symbolsByName, fileSymbols, outline, readLines: readLinesCached, hover, quickOpen, symbols, searchContent, status, loadFile, callPath, resolveSymbolRef, callersOf, calleesOf, impactOf, tableImpact, configImpact, testsFor, searchDocs, flowOf, conventions, endpointImpact, springMappings, audit, parseMappings, searchAnnotations }
 }
-
