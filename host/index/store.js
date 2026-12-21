@@ -227,7 +227,38 @@ CREATE INDEX IF NOT EXISTS idx_type_tables_name ON type_tables(table_name);
 `
 
 export function rootFingerprint(roots) {
-  return createHash('sha1').update(roots.join('|')).digest('hex').slice(0, 12)
+  const normalized = (roots || []).map(root => resolve(String(root)))
+  return createHash('sha1').update(normalized.join('|')).digest('hex').slice(0, 12)
+}
+
+function databaseScore(file) {
+  try {
+    const database = new DatabaseSync(file, { readOnly: true })
+    try {
+      const row = database.prepare('SELECT COUNT(*) AS n FROM files').get()
+      return Number(row?.n || 0)
+    } finally { database.close() }
+  } catch { return 0 }
+}
+
+/**
+ * Root spellings (forward vs backslash, case) used to create more than one
+ * java-*.db for the same project. Prefer a populated database over the empty
+ * file the current fingerprint happens to name.
+ */
+function chooseDatabase(indexDir, expected) {
+  if (existsSync(expected) && databaseScore(expected) > 0) return expected
+  let best = null
+  let bestScore = 0
+  try {
+    for (const name of readdirSync(indexDir).filter(name => /^java-[0-9a-f]+\.db$/.test(name))) {
+      const candidate = join(indexDir, name)
+      if (candidate === expected) continue
+      const score = databaseScore(candidate)
+      if (score > bestScore) { best = candidate; bestScore = score }
+    }
+  } catch { /* index directory unreadable */ }
+  return best || expected
 }
 
 /**
@@ -254,10 +285,10 @@ function adoptForeignDatabase(indexDir, expected) {
 
 export function openStore(indexDir, roots) {
   mkdirSync(indexDir, { recursive: true })
-  const file = join(indexDir, `java-${rootFingerprint(roots)}.db`)
+  const expected = join(indexDir, `java-${rootFingerprint(roots)}.db`)
   // A CI-built (or copied) index carries a database named after the path it was
   // built under. Adopt it instead of silently rebuilding from scratch.
-  adoptForeignDatabase(indexDir, file)
+  const file = chooseDatabase(indexDir, expected)
   const open = () => {
     const database = new DatabaseSync(file)
     try { database.exec('PRAGMA journal_size_limit = 67108864') } catch { /* optional */ }
