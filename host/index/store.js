@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, clo
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { encodeCsr } from './csr.js'
+import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib'
 import { tokenize } from './tokens.js'
 import { tablesInSql } from '../java/mapper-xml.js'
 
@@ -863,13 +864,22 @@ export function openStore(indexDir, roots) {
   }
 
   function loadCsr() {
-    try { return db.prepare('SELECT data, edge_count, built_at FROM csr_cache WHERE id = 1').get() || null } catch { return null }
+    try {
+      const row = db.prepare('SELECT data, edge_count, built_at FROM csr_cache WHERE id = 1').get()
+      if (!row) return null
+      if (getMeta('csrCodec') === 'brotli') row.data = brotliDecompressSync(row.data)
+      return row
+    } catch { return null }
   }
 
   function saveCsr(data, edgeCount, simpleValues = [], kindValues = []) {
     try {
+      const payload = brotliCompressSync(Buffer.from(data), {
+        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 0 },
+      })
       db.prepare('INSERT OR REPLACE INTO csr_cache (id, data, edge_count, built_at) VALUES (1, ?, ?, ?)')
-        .run(data, Number(edgeCount), Date.now())
+        .run(payload, Number(edgeCount), Date.now())
+      setMeta('csrCodec', 'brotli')
       setMeta('csrSimple', JSON.stringify(simpleValues))
       setMeta('csrKind', JSON.stringify(kindValues))
     } catch { /* cache is optional */ }

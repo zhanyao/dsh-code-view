@@ -3,6 +3,7 @@
  * production query path yet: rows are dictionary-encoded and packed into one
  * buffer so a future member store can be compared before replacing SQLite.
  */
+import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib'
 
 class Writer {
   constructor() {
@@ -69,7 +70,11 @@ export function encodeMembers(rows) {
   for (const column of NUMBER_COLUMNS) {
     for (const row of rows) writer.varint(row[column] == null ? 0 : Number(row[column]))
   }
-  return writer.finish()
+  const raw = writer.finish()
+  const compressed = brotliCompressSync(raw, {
+    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 1 },
+  })
+  return Buffer.concat([Buffer.from('MBR1'), compressed])
 }
 
 function varint(buffer, state) {
@@ -85,6 +90,9 @@ function varint(buffer, state) {
 
 /** Decode the member columns back into row objects. */
 export function readMembers(buffer) {
+  if (buffer.length > 4 && buffer.subarray(0, 4).toString('utf8') === 'MBR1') {
+    buffer = brotliDecompressSync(buffer.subarray(4))
+  }
   let offset = 0
   const count = buffer.readUInt32LE(offset); offset += 4
   const columns = {}

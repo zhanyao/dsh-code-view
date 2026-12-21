@@ -2320,7 +2320,8 @@ export function createQuery({ store, log }) {
       }
       if (path.length - 1 >= depthLimit) continue
       expansions += 1
-      const calls = statements.callsFrom.all(ownerIdOf(current.type), current.member)
+      const calls = csrRows(current.type, current.member, 'callees')
+        ?? statements.callsFrom.all(ownerIdOf(current.type), current.member)
       const queued = new Set()
       // A path can only end with a call whose name is the goal member, so the
       // direct hit is checked first and independent of the fan-out cap.
@@ -2675,7 +2676,9 @@ export function createQuery({ store, log }) {
       if (level >= maxDepth || count >= limit) return
       const candidates = []
       const local = new Set()
-      for (const call of statements.callsFrom.all(ownerIdOf(node.type), node.member)) {
+      const outgoing = csrRows(node.type, node.member, 'callees')
+        ?? statements.callsFrom.all(ownerIdOf(node.type), node.member)
+      for (const call of outgoing) {
         for (const target of callTargets(call)) {
           if (flowNoise(call, target)) continue
           const key = nodeKey(target.type, target.member, target.arity)
