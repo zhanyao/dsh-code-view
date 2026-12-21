@@ -158,17 +158,22 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
   let stopped = false
   let lastFinished = 0
   let knownPaths = new Set()
+  let bulkContent = false
+  const contentQueue = []
 
   const fullWarmup = () => process.env.DSH_CODE_VIEW_WARMUP === 'always'
   const workers = new Set()
 
   function writeEntry(entry, parsed, text = '', hash = null) {
     const rel = relative(roots[0], entry.path).split(sep).join('/')
-    store.writeFile(entry.path, rel, entry.size, entry.mtime, parsed, true, knownPaths.has(entry.path), text, {
+    const meta = {
       hash: hash || (text ? hashText(text) : null),
       ctime: entry.ctime,
       ino: entry.ino,
-    })
+      deferContent: bulkContent,
+    }
+    store.writeFile(entry.path, rel, entry.size, entry.mtime, parsed, true, knownPaths.has(entry.path), text, meta)
+    if (bulkContent && text) contentQueue.push({ path: entry.path, kind: 'java', text, meta })
     progress.parsed += 1
   }
 
@@ -319,6 +324,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
     await indexXml()
     await indexConfigFiles()
     await indexMarkdownFiles()
+    if (bulkContent && contentQueue.length > 0) {
+      try { store.writeContentBulk(contentQueue) } finally { contentQueue.length = 0 }
+    }
     // Deleted config/Markdown/SQL files must not keep answering content search.
     try { progress.contentPruned = store.pruneContent() } catch { progress.contentPruned = 0 }
     if (progress.parsed > 0 || progress.removed > 0) {
@@ -410,9 +418,9 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         statement.tables = [...tables]
       }
       try {
-        store.writeXmlFile(entry.path, entry.size, entry.mtime, parsed, source, {
-          hash: hashText(source), ctime: entry.ctime, ino: entry.ino,
-        })
+        const meta = { hash: hashText(source), ctime: entry.ctime, ino: entry.ino, deferContent: bulkContent }
+        store.writeXmlFile(entry.path, entry.size, entry.mtime, parsed, source, meta)
+        if (bulkContent) contentQueue.push({ path: entry.path, kind: 'xml', text: source, meta })
       } catch (error) {
         log('mapper xml failed', entry.path, error?.message)
       }
@@ -432,9 +440,11 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         const buffer = await fs.readFile(entry.path)
         const text = decode(buffer)
         for (const row of parseConfigFile(entry.path, text)) rows.push({ ...row, path: entry.path })
-        store.writeContentFile(entry.path, 'config', text, {
+        const meta = {
           size: entry.size, mtime: entry.mtime, ctime: entry.ctime, ino: entry.ino, hash: hashBuffer(buffer),
-        })
+        }
+        if (bulkContent) contentQueue.push({ path: entry.path, kind: 'config', text, meta })
+        else store.writeContentFile(entry.path, 'config', text, meta)
         progress.configFiles = (progress.configFiles || 0) + 1
       } catch (error) {
         log('config file failed', entry.path, error?.message)
@@ -473,10 +483,12 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
               let text = decode(buffer)
               if (text.length > MAX_BYTES) text = text.slice(0, MAX_BYTES)
               const sql = /\.sql$/i.test(entry.name)
-              store.writeContentFile(full, sql ? 'sql' : 'markdown', text, {
+              const meta = {
                 size: stat.size, mtime: Math.floor(stat.mtimeMs),
                 ctime: Math.floor(stat.ctimeMs), ino: String(stat.ino || ''), hash: hashBuffer(buffer),
-              })
+              }
+              if (bulkContent) contentQueue.push({ path: full, kind: sql ? 'sql' : 'markdown', text, meta })
+              else store.writeContentFile(full, sql ? 'sql' : 'markdown', text, meta)
               count += 1
               if (sql) sqlCount += 1
             } catch { /* skip unreadable docs */ }
@@ -600,6 +612,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
         store.setMeta('needsFullReparse', '1')
       }
       try {
+        bulkContent = forcedFull || store.stats().files === 0
         const files = await collectJavaFiles(roots, exclude)
         await index(files)
       } catch (error) {
@@ -625,6 +638,7 @@ export function createBuilder({ roots, exclude, store, log, onIndexFinish }) {
           if (timer && typeof timer.unref === 'function') timer.unref()
         }
         lastFinished = Date.now()
+        bulkContent = false
         running = null
         if (!progress.error) {
           try { store.checkpoint?.() } catch { /* active readers keep the WAL */ }

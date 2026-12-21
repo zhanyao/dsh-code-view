@@ -604,6 +604,62 @@ export function openStore(indexDir, roots) {
     return true
   }
 
+  /**
+   * Full-build path: tokenize in one pass and insert content files, chunks and
+   * FTS rows in bulk instead of paying the per-file clear/upsert cost 9k times.
+   */
+  function writeContentBulk(items) {
+    if (!statements.insertContentFts || !Array.isArray(items) || items.length === 0) return 0
+    transaction(() => {
+      try { db.exec("INSERT INTO content_fts(content_fts) VALUES('delete-all')") } catch { /* contentless delete unsupported */ }
+      db.exec('DELETE FROM content_chunks; DELETE FROM content_files;')
+      let fileSeq = 0
+      try { fileSeq = Number(db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM content_files').get().n) } catch { /* empty */ }
+      let chunkSeq = 0
+      try { chunkSeq = Number(db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM content_chunks').get().n) } catch { /* empty */ }
+      const BATCH = 200
+      let files = []
+      let chunks = []
+      let fts = []
+      const flush = () => {
+        if (files.length > 0) {
+          contentStatement('INSERT INTO content_files (id, path, kind, size, mtime, ctime, ino, hash) VALUES ' + files.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(','))
+            .run(...files.flat())
+          files = []
+        }
+        if (chunks.length > 0) {
+          contentStatement('INSERT INTO content_chunks (id, file_id, start_line, kind) VALUES ' + chunks.map(() => '(?, ?, ?, ?)').join(','))
+            .run(...chunks.flat())
+          chunks = []
+        }
+        if (fts.length > 0) {
+          contentStatement('INSERT INTO content_fts (rowid, text) VALUES ' + fts.map(() => '(?, ?)').join(','))
+            .run(...fts.flat())
+          fts = []
+        }
+      }
+      for (const item of items) {
+        const text = String(item.text ?? '')
+        const size = Number.isFinite(Number(item.meta?.size)) ? Number(item.meta.size) : Buffer.byteLength(text, 'utf8')
+        const mtime = Number(item.meta?.mtime) || 0
+        const ctime = Number.isFinite(Number(item.meta?.ctime)) ? Number(item.meta.ctime) : null
+        const ino = item.meta?.ino == null ? null : String(item.meta.ino)
+        const hash = item.meta?.hash || null
+        const fileId = ++fileSeq
+        files.push([fileId, item.path, item.kind, size, mtime, ctime, ino, hash])
+        for (const chunk of chunkText(text)) {
+          const id = ++chunkSeq
+          chunks.push([id, fileId, chunk.startLine, item.kind])
+          fts.push([id, chunk.text])
+        }
+        if (files.length >= BATCH || chunks.length >= BATCH || fts.length >= BATCH) flush()
+      }
+      flush()
+      contentSeq = chunkSeq
+    })
+    return items.length
+  }
+
   /** Insert one parsed file; members are keyed by their owner fqn. */
   function writeFile(filePath, rel, size, mtime, parsed, inTransaction = false, existed = false, text = '', meta = {}) {
     const write = () => {
@@ -721,7 +777,7 @@ export function openStore(indexDir, roots) {
           if (nameId !== undefined) statements.insertAnnotation.run(fileId, memberOwnerId, member.name, member.kind, nameId, member.line || 1)
         }
       }
-      if (text) writeContent(filePath, 'java', text, { size, mtime, ...meta })
+      if (text && !meta.deferContent) writeContent(filePath, 'java', text, { size, mtime, ...meta })
     }
     if (inTransaction) write()
     else transaction(write)
@@ -774,7 +830,7 @@ export function openStore(indexDir, roots) {
           statements.insertTableRef.run(table, path, parsed.namespace || '', statement.id, statement.kind, statement.line, statement.col)
         }
       }
-      if (text) writeContent(path, 'xml', text, { size, mtime, ...meta })
+      if (text && !meta.deferContent) writeContent(path, 'xml', text, { size, mtime, ...meta })
       return fileId
     })
   }
@@ -819,6 +875,7 @@ export function openStore(indexDir, roots) {
     writeXmlFile,
     removeXmlFile,
     writeContentFile: (path, kind, text, meta = {}) => writeContent(path, kind, text, meta),
+    writeContentBulk,
     removeContent: path => clearContent(path),
     removeXmlByPath(path) {
       const row = statements.xmlFileByPath.get(path)
@@ -829,7 +886,9 @@ export function openStore(indexDir, roots) {
     /** Drop indexed text for config/Markdown/SQL files deleted from disk. */
     pruneContent() {
       try {
-        const rows = db.prepare('SELECT path FROM content_files').all()
+        // Java and XML rows are removed by their own file/mapper paths; only
+        // config/Markdown/SQL need a filesystem existence check here.
+        const rows = db.prepare("SELECT path FROM content_files WHERE kind NOT IN ('java', 'xml')").all()
         let removed = 0
         for (const row of rows) {
           if (row && row.path && !existsSync(row.path)) {

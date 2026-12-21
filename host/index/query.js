@@ -22,13 +22,16 @@ const TEXT_CACHE_LIMIT = 3000
 async function readTextCached(path) {
   const cached = textCache.get(path)
   const stat = await fs.stat(path)
-  if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) {
+  if (cached && cached.mtime === stat.mtimeMs && cached.ctime === stat.ctimeMs
+    && cached.size === stat.size && cached.ino === String(stat.ino || '')) {
     textCache.delete(path)
     textCache.set(path, cached)
     return cached.text
   }
   const text = decode(await fs.readFile(path))
-  textCache.set(path, { mtime: stat.mtimeMs, size: stat.size, text })
+  textCache.set(path, {
+    mtime: stat.mtimeMs, ctime: stat.ctimeMs, ino: String(stat.ino || ''), size: stat.size, text,
+  })
   if (textCache.size > TEXT_CACHE_LIMIT) {
     const oldest = textCache.keys().next().value
     if (oldest !== undefined) textCache.delete(oldest)
