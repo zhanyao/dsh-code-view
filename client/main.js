@@ -321,11 +321,92 @@ const JS_WORDS = new Set((
   'while with yield interface type enum namespace implements private protected public readonly declare abstract as satisfies'
 ).split(/\s+/))
 
+const PY_WORDS = new Set((
+  'and as assert async await break class continue def del elif else except finally for from global if import in is lambda ' +
+  'nonlocal not or pass raise return try while with yield match case'
+).split(/\s+/))
+const CS_WORDS = new Set((
+  'abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum ' +
+  'event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace ' +
+  'new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc ' +
+  'static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while ' +
+  'async await record var'
+).split(/\s+/))
+const C_WORDS = new Set((
+  'auto break case char const continue default do double else enum extern float for goto if inline int long register return short ' +
+  'signed sizeof static struct switch typedef union unsigned void volatile while class public private protected template typename ' +
+  'namespace using new delete override virtual constexpr nullptr true false'
+).split(/\s+/))
+const GO_WORDS = new Set((
+  'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return ' +
+  'select struct switch type var true false nil'
+).split(/\s+/))
+const RUST_WORDS = new Set((
+  'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref ' +
+  'return self Self static struct super trait true type unsafe use where while'
+).split(/\s+/))
+const PHP_WORDS = new Set((
+  'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare ' +
+  'endfor endforeach endif endswitch endwhile eval exit extends final finally fn for foreach function global goto if implements ' +
+  'include instanceof interface isset list match namespace new null or print private protected public readonly require return static ' +
+  'switch throw trait try unset use var while yield'
+).split(/\s+/))
+const RUBY_WORDS = new Set((
+  'alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry ' +
+  'return self super then true undef unless until when while yield'
+).split(/\s+/))
+const SWIFT_WORDS = new Set((
+  'associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public ' +
+  'rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat ' +
+  'return switch where while as Any catch false is nil super self Self throw throws true try'
+).split(/\s+/))
+const KOTLIN_WORDS = new Set((
+  'as break class continue do else false for fun if in interface is null object package return super this throw true try typealias ' +
+  'typeof val var when while by catch constructor delegate dynamic field file finally get import init param property receiver set ' +
+  'setparam where actual abstract annotation companion const crossinline data enum expect external final infix inline inner internal ' +
+  'lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg'
+).split(/\s+/))
+const LUA_WORDS = new Set((
+  'and break do else elseif end false for function goto if in local nil not or repeat return then true until while'
+).split(/\s+/))
+const CSS_WORDS = new Set((
+  'important media supports keyframes import charset namespace page font-face from to and not only screen print all'
+).split(/\s+/))
+
+const LANGUAGE_DEFS = {
+  python: { words: PY_WORDS, lineComment: '#', block: false, quotes: '"\'', identifiers: false },
+  csharp: { words: CS_WORDS, lineComment: '//', block: true, quotes: '"\'', identifiers: false },
+  c: { words: C_WORDS, lineComment: '//', block: true, quotes: '"\'', identifiers: false },
+  cpp: { words: C_WORDS, lineComment: '//', block: true, quotes: '"\'', identifiers: false },
+  go: { words: GO_WORDS, lineComment: '//', block: true, quotes: '"`', identifiers: false },
+  rust: { words: RUST_WORDS, lineComment: '//', block: true, quotes: '"\'', identifiers: false },
+  php: { words: PHP_WORDS, lineComment: '//', block: true, quotes: '"\'', identifiers: false },
+  ruby: { words: RUBY_WORDS, lineComment: '#', block: false, quotes: '"\'', identifiers: false },
+  swift: { words: SWIFT_WORDS, lineComment: '//', block: true, quotes: '"', identifiers: false },
+  kotlin: { words: KOTLIN_WORDS, lineComment: '//', block: true, quotes: '"\'', identifiers: false },
+  lua: { words: LUA_WORDS, lineComment: '--', block: false, quotes: '"\'', identifiers: false },
+  css: { words: CSS_WORDS, lineComment: '//', block: true, quotes: '"\'', identifiers: false },
+}
+
 function languageOf(value) {
   const ext = extname(String(value || '')).toLowerCase().replace(/^\./,'')
   const name = basename(String(value || '')).toLowerCase()
   if (ext === 'java') return 'java'
   if (['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx'].includes(ext)) return 'js'
+  if (ext === 'py') return 'python'
+  if (ext === 'cs') return 'csharp'
+  if (ext === 'c') return 'c'
+  if (['h', 'cpp', 'cc', 'cxx', 'hpp', 'hh', 'hxx'].includes(ext)) return 'cpp'
+  if (ext === 'go') return 'go'
+  if (ext === 'rs') return 'rust'
+  if (ext === 'php') return 'php'
+  if (ext === 'rb') return 'ruby'
+  if (ext === 'swift') return 'swift'
+  if (ext === 'kt' || ext === 'kts') return 'kotlin'
+  if (ext === 'lua') return 'lua'
+  if (ext === 'vue') return 'vue'
+  if (ext === 'svelte') return 'svelte'
+  if (['css', 'scss', 'less'].includes(ext)) return 'css'
   if (ext === 'xml' || ext === 'xsd' || ext === 'xsl') return 'xml'
   if (ext === 'html' || ext === 'htm') return 'html'
   if (ext === 'sql') return 'sql'
@@ -345,6 +426,7 @@ function tokenizePlain(text) {
 function tokenizeByLanguage(text, language) {
   if (language === 'java') return tokenize(text)
   if (language === 'js') return tokenizeJavaScript(text)
+  if (language === 'vue' || language === 'svelte') return tokenizeFramework(text)
   if (language === 'xml' || language === 'html') return tokenizeXml(text)
   if (language === 'sql') return tokenizeSql(text)
   if (language === 'json') return tokenizeJson(text)
@@ -352,7 +434,29 @@ function tokenizeByLanguage(text, language) {
   if (language === 'props') return tokenizeProps(text)
   if (language === 'md') return tokenizeMarkdown(text)
   if (language === 'shell') return tokenizeShell(text)
+  const def = LANGUAGE_DEFS[language]
+  if (def) return tokenizeCLike(text, def)
   return tokenizePlain(text)
+}
+
+function tokenizeFramework(text) {
+  const lines = text.split(/\r?\n/)
+  const output = lines.map(line => (line ? [{ v: line, cls: 'text', col: 1 }] : []))
+  let start = -1
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (start < 0 && /<script\b/i.test(line)) {
+      start = index
+      continue
+    }
+    if (start >= 0 && /<\/script>/i.test(line)) {
+      const block = lines.slice(start + 1, index).join('\n')
+      const scripted = tokenizeJavaScript(block)
+      for (let offset = 0; offset < scripted.length; offset += 1) output[start + 1 + offset] = scripted[offset]
+      start = -1
+    }
+  }
+  return output
 }
 
 function tokenizeJavaScript(text) {
